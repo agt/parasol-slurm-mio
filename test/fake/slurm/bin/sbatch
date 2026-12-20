@@ -26,4 +26,5 @@ with open(f"{FAKE}/jobs/{number}", "w") as f:
     json.dump({"args": o.given, "rest": o.rest[1:], "env": env, "cwd": os.getcwd(), "script": script, "extra": o.get("extra", "")}, f)
 if when == "after":
     sys.exit("sbatch: error: Batch job submission failed: Socket timed out on send/recv operation")
-print(number if "parsable" in o else f"Submitted batch job {number}")
+if "quiet" not in o:
+    print(number if "parsable" in o else f"Submitted batch job {number}")

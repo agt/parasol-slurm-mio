@@ -28,7 +28,17 @@ for body in re.findall(r"static slurm_cli_opt_t slurm_opt_\w+ = \{(.*?)\n\};", t
     if tools:
         rows.append((name, letter, TAKES[field.get("has_arg", "no_argument")], tools))
 
-print(f'"""The options of sbatch, salloc and srun in Slurm {version}. Made by tools/slurm-options.py; do not edit."""\n')
+# The other commands, each with a getopt table of its own
+KINDS = {"0": "nothing", "1": "value", "2": "maybe", **TAKES}
+others = {}
+for tool, file in (("squeue", "opts.c"), ("sinfo", "opts.c"), ("scancel", "opt.c"), ("scontrol", "scontrol.c")):
+    code = re.sub(r"/\*.*?\*/", "", (source / "src" / tool / file).read_text(), flags=re.S)
+    table = re.search(r"struct option long_options\[\] = \{(.*?)\n\s*\};", code, re.S).group(1)
+    for name, takes, value in re.findall(r'\{\s*"([\w-]+)",\s*(\w+),\s*0,\s*([^}]+?)\s*\}', table):
+        others.setdefault((name, value.strip("'") if value.startswith("'") else "", KINDS[takes]), []).append(tool)
+rows += [(*row, tuple(tools)) for row, tools in others.items()]
+
+print(f'"""The options of the commands of Slurm {version}. Made by tools/slurm-options.py; do not edit."""\n')
 print("# name, letter, takes (nothing, maybe, value), commands\nTABLE = (")
 for row in sorted(rows):
     print(f"    {row!r},")

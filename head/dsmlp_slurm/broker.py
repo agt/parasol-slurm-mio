@@ -358,10 +358,16 @@ class Broker:
                 text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", refusals[0])
                 if "exceeded quota" in text:
                     return "Waiting for quota: " + text, False
+                if quota := re.search(r"GPU quota exceeded\. Wanted (\d+) but with (\d+) already in use, the quota of (\d+)", text):     # the webhook's own words
+                    asked, used, most = map(int, quota.groups())
+                    return (f"Refused: one pod asks for {asked} GPUs, and your quota is {most}", True) if asked > most else (f"Waiting for your GPU quota: {used} of {most} in use", False)
                 return "Kubernetes refuses the pods: " + text, age > REFUSED_WAIT and any(w in text for w in ("denied the request", "forbidden", "Invalid"))
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:
                 if c["type"] == "PodScheduled" and c["status"] == "False":
+                    if "Insufficient nvidia.com/gpu" in c.get("message", ""):
+                        wants, kind = pod["spec"]["containers"][0]["resources"]["limits"].get("nvidia.com/gpu"), pod["metadata"]["labels"].get("gpu-class", "small")
+                        return f"Waiting for free GPUs: no machine of class {kind} has {wants} free now", False
                     return "Waiting for Kubernetes: " + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
             for c in (pod["status"].get("initContainerStatuses") or []) + (pod["status"].get("containerStatuses") or []):
                 state = c["state"].get("waiting") or {}

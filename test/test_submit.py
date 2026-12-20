@@ -2,7 +2,7 @@ import unittest
 
 from dsmlp_slurm import submit
 
-CLASSES = ["small", "medium", "large", "xlarge"]
+SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
 HOME, ROOT = "/home/u", "/dsmlp/x-fs1/ORG_A/home/u"
 
 
@@ -12,7 +12,7 @@ def prepare(tool, *args, script=None, env=None, inside="work", in_pod=False, mis
         word = next((str(i) for i, a in enumerate(args) if a.endswith(".sh")), "-")
         script = script.encode()
     place = submit.Place(HOME, inside, in_pod, ROOT)
-    return submit.prepare(submit.Typed(tool, list(args), place, env or {}, "tok123456", script, word), CLASSES, lambda d: d not in missing)
+    return submit.prepare(submit.Typed(tool, list(args), place, env or {}, "tok123456", script, word), SETTINGS, lambda d: d not in missing)
 
 
 class Export(unittest.TestCase):
@@ -84,6 +84,35 @@ class Own(unittest.TestCase):
         with self.assertRaises(submit.NeedScript) as e:
             prepare("sbatch", "-n1")
         self.assertEqual(e.exception.word, "-")
+
+
+class Gpus(unittest.TestCase):
+    def test_models_in_small_letters(self):
+        r = prepare("sbatch", "--gpus=A5000:2", "a.sh", script="#!/bin/sh\n#SBATCH --gres=gpu:1080Ti:1 -n 1\n")
+        self.assertIn("--gpus=a5000:2", r.args)
+        self.assertEqual(r.script.decode(), "#!/bin/sh\n#SBATCH --gres=gpu:1080ti:1 --ntasks=1\n")
+        self.assertIn("--gpus-per-node=gpu:2", prepare("srun", "--gpus-per-node=gpu:2", "hostname").args)
+
+    def test_an_unknown_model(self):
+        for args in (["--gpus=k80:1"], ["--gres=gpu:k80"], ["--gpus-per-task=a5000:1,v100:1"]):
+            with self.subTest(args), self.assertRaises(submit.Refused) as e:
+                prepare("sbatch", *args, "a.sh", script="#!/bin/sh\n")
+            self.assertIn("There are: 1080, 1080ti, a5000", str(e.exception))
+
+    def test_a_class_without_a_gpu_gets_a_note(self):
+        self.assertIn("asks for no GPU", " ".join(prepare("sbatch", "-p", "medium", "a.sh", script="#!/bin/sh\n").notes))
+        for more in (["--gpus=1"], ["--gres=gpu:1"], ["--gpus-per-task=1"]):
+            self.assertNotIn("asks for no GPU", " ".join(prepare("sbatch", "-p", "medium", *more, "a.sh", script="#!/bin/sh\n").notes))
+
+
+class Memory(unittest.TestCase):
+    def test_the_last_memory_option_counts(self):
+        for args, text in ((["--mem=4G"], "#SBATCH --mem=0\n"), (["--mem-per-cpu=2G"], "#SBATCH --mem=0\n"), ([], "#SBATCH --mem=0 --mem-per-gpu=8G\n")):
+            with self.subTest(args, text=text):
+                prepare("sbatch", *args, "a.sh", script="#!/bin/sh\n" + text)
+        for args, text in ((["--mem=0"], "#SBATCH --mem-per-cpu=2G\n"), ([], "#SBATCH --mem-per-cpu=2G --mem=0\n")):
+            with self.subTest(args, text=text), self.assertRaises(submit.Refused):
+                prepare("sbatch", *args, "a.sh", script="#!/bin/sh\n" + text)
 
 
 class Paths(unittest.TestCase):

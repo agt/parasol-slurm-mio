@@ -3,7 +3,8 @@
 DSMLP's admission webhook does most of the work. The label dsmlp/course gives a
 pod the workspace as its home, the personal home under private/, the data sets,
 the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
-class; a nodeSelector for it would be replaced by "small".
+class; a nodeSelector for it would be replaced by "small". So a job that names a
+model must also name the class that has it, or its pods wait for ever.
 """
 
 DNS = "cluster.local"
@@ -15,8 +16,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     """"sid" is the Slurm job, "marks" what submit.py stored with it."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "dsmlp-slurm/cluster": cluster["name"], "dsmlp-slurm/role": "job", "dsmlp-slurm/job": sid.replace("_", "-"), "dsmlp-slurm/gang": name}
-    if marks.get("class"):
-        labels["gpu-class"] = marks["class"]
+    if gpu_class := marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
+        labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
     node = f"CPUs={shape.cpus} RealMemory={shape.memory_mb} {gres}Feature={','.join(['pod', name, *features])}"
     memory = shape.memory_mb + settings["overhead_mb"]          # for slurmd, which shares the pod with the job
@@ -29,6 +30,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     env = {"USER": cluster["user"], "SHELL": "/bin/bash", "DSMLP_SLURM_DATA": cluster["data"], "DSMLP_SLURM_NODE": node,
            "DSMLP_SLURM_PODS": shape.pods, "DSMLP_SLURM_GPUS": shape.gpus, "DSMLP_SLURM_GPU_TYPE": shape.gpu_type, "DSMLP_SLURM_JOB": sid,
            **settings["job_env"]}
+    if not shape.gpus:          # some images ask for all GPUs of the machine, and get them, also those of others
+        env["NVIDIA_VISIBLE_DEVICES"] = "void"
     container = {
         "name": "job",
         "image": marks.get("image") or settings["default_image"],

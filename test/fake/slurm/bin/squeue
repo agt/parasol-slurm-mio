@@ -1,2 +1,5 @@
 #!/bin/bash
-echo "squeue $*"; echo "to stderr" >&2; exit "${SQUEUE_FAKE_RC:-0}"
+echo "${0##*/} $*"; echo "to stderr" >&2
+[[ -z $SQUEUE_FAKE_ENDLESS ]] || yes
+[[ -z $SQUEUE_FAKE_SLEEP ]] || exec sleep "$SQUEUE_FAKE_SLEEP"
+exit "${SQUEUE_FAKE_RC:-0}"

@@ -1,4 +1,4 @@
-"""Read the options of sbatch, salloc and srun the way these commands do.
+"""Read the options of Slurm's commands the way these do.
 
 Every option that Slurm has is known here, whether or not DSMLP supports it.
 Only by knowing which ones take a value can one tell where the options end and
@@ -67,8 +67,9 @@ class Parser:
             raise OptionError(f"option '--{typed}' is ambiguous; it could be " + ", ".join("--" + n for n in found))
         raise OptionError(f"unrecognized option '--{typed}'")
 
-    def parse(self, args):
-        out, i = Options(), 0
+    def parse(self, args, mixed=False):
+        """"mixed": options may also stand after the other words, as with squeue and scancel."""
+        out, i, others = Options(), 0, []
         while i < len(args):
             arg, at = args[i], i
             if arg == "--":
@@ -100,9 +101,12 @@ class Parser:
                             raise OptionError(f"option '{arg}' needs a value")
                         value, i = args[i], i + 1
                     out.add(name, value, at)
+            elif mixed:
+                others.append(arg)
+                i += 1
             else:
                 break
-        out.rest, out.rest_at = list(args[i:]), i
+        out.rest, out.rest_at = others + list(args[i:]), i
         return out
 
 

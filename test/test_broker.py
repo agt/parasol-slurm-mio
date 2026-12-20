@@ -361,6 +361,40 @@ class Life(World):
         self.assertIn("slurm-1000-t1", self.kube.jobs)
 
 
+class Gpus(World):
+    QUOTA = ('Error creating: pods "slurm-1000-t1-0-abc" is forbidden: admission webhook "x" denied the request: '
+             "GPU quota exceeded. Wanted {} but with {} already in use, the quota of {} would be exceeded.")
+
+    def refused(self, *numbers, gpus=2):
+        self.slurm.job(1000, tres_per_node=f"gres/gpu:{gpus}")
+        self.rounds()
+        self.kube.pods, self.kube.events = [], [self.QUOTA.format(*numbers)]
+        self.rounds(broker.REFUSED_WAIT * 3)
+        return self.slurm.jobs["1000"]
+
+    def test_the_gpu_quota_is_waited_for(self):
+        job = self.refused(2, 1, 2)
+        self.assertEqual(job["admin_comment"], "Waiting for your GPU quota: 1 of 2 in use")
+        self.assertFalse(job["hold"])
+        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t1"])
+
+    def test_more_than_the_quota_is_refused(self):
+        job = self.refused(4, 0, 2, gpus=4)
+        self.assertTrue(job["hold"])
+        self.assertIn("one pod asks for 4 GPUs, and your quota is 2", job["admin_comment"])
+        self.assertEqual(self.kube.jobs, {})
+
+    def test_no_free_gpus(self):
+        self.slurm.job(1000, tres_per_node="gres/gpu:a5000:2")
+        self.rounds()
+        for p in self.kube.pods:
+            p["status"]["conditions"] = [{"type": "PodScheduled", "status": "False", "message": "0/40 nodes are available: 3 Insufficient "
+                                          "nvidia.com/gpu, 37 node(s) didn't match Pod's node affinity/selector. preemption: 0/40 nodes are available"}]
+        self.rounds(3)
+        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Waiting for free GPUs: no machine of class medium has 2 free now")
+        self.assertFalse(self.slurm.jobs["1000"]["hold"])
+
+
 class Manifest(unittest.TestCase):
     def make(self, marks=None, **more):
         s = shape.Shape(**{**dict(pods=1, cpus=3, memory_mb=8192, gpus=0), **more})
@@ -375,6 +409,20 @@ class Manifest(unittest.TestCase):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
         self.assertEqual((m["metadata"]["labels"]["dsmlp/course"], m["metadata"]["labels"]["gpu-class"]), ("ORG_A", "medium"))
         self.assertEqual((m["spec"]["nodeSelector"], m["spec"]["priorityClassName"], m["spec"]["containers"][0]["image"]), ({"gputype": "a30"}, "low", "img"))
+
+    def test_a_model_brings_its_class(self):
+        def gpu_class(marks=None, **more):
+            return self.make(marks, gpus=1, **more)["spec"]["template"]["metadata"]["labels"].get("gpu-class")
+        self.assertEqual(gpu_class(gpu_type="l40s"), "large")
+        self.assertEqual(gpu_class({"class": "xlarge"}, gpu_type="l40s"), "xlarge")      # what the user said counts more
+        self.assertIsNone(gpu_class(gpu_type="1080ti"))                                  # the webhook's default, small
+        self.assertIsNone(gpu_class())
+
+    def test_a_pod_without_gpus_sees_none(self):
+        def env(**more):
+            return {e["name"]: e["value"] for e in self.make(**more)["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env()["NVIDIA_VISIBLE_DEVICES"], "void")
+        self.assertNotIn("NVIDIA_VISIBLE_DEVICES", env(gpus=1))
 
     def test_what_it_takes_from_the_share(self):
         self.assertEqual(pods.shape_of(self.make(gpus=2, pods=2)), {"pods": 2, "cpus": 6, "memory_mb": 16584, "gpus": 4})

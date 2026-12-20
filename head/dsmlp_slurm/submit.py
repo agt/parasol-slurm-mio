@@ -9,6 +9,7 @@ import posixpath
 import re
 
 from . import options
+from .shape import MODEL
 
 # DSMLP's own options and values go into the job's Extra field, for the broker
 MARKS = ("tok", "image", "course", "class", "prio")
@@ -26,6 +27,7 @@ INPUT = {
 NEVER = re.compile(r"SLURM_(CONF|CONF_SERVER|JWT|SACK\w*|JOB\w*|STEP\w*|TASK_PID|PROCID|LOCALID|NODEID|GTIDS|LAUNCH\w*|SRUN_COMM\w*|SUBMIT\w*|PODENV)")
 # Options that name a file or directory of the job
 PATH_OPTIONS = ("chdir", "output", "error", "input", "export-file", "nodefile")
+GPU_OPTIONS = ("gres", "gpus", "gpus-per-node", "gpus-per-socket", "gpus-per-task")
 
 
 # Variables that stand for an option that is looked at here
@@ -46,11 +48,12 @@ class Refused(Exception):
 
 class NeedScript(Exception):
     """The text of the script has not come. "word" is its place among the
-    arguments, or "-" for standard input."""
+    arguments, or "-" for standard input. "directory" is where Slurm would look
+    for it first, if that is not the place where the command was typed."""
 
-    def __init__(self, word):
+    def __init__(self, word, directory=""):
         super().__init__(word)
-        self.word = word
+        self.word, self.directory = word, directory
 
 
 @dataclasses.dataclass
@@ -63,6 +66,7 @@ class Typed:
     token: str                  # marks the request, however often it is sent
     script: bytes = None        # the text of the job script, if it came along
     script_word: str = ""       # ... and which argument it is, "-": standard input
+    script_directory: str = ""  # ... and where else it was looked for first
 
 
 @dataclasses.dataclass
@@ -188,10 +192,20 @@ def mark_value(name, value):
     return value
 
 
-def prepare(typed, classes, is_dir):
+def gpu_models(name, value, known):
+    """GPUs as Slurm needs them: it knows the models in small letters only, and
+    says nothing about which ones there are."""
+    for model in re.findall(rf"(?:^|,)gpu:(?!gpu\b)({MODEL})" if name == "gres" else rf"(?:^|,)(?:gpu:)?(?!gpu\b)({MODEL})", value, re.I):
+        if model.lower() not in known:
+            raise Refused(f"--{name}={value}: there is no GPU model {model} here. There are: " + ", ".join(known))
+    return value.lower()
+
+
+def prepare(typed, settings, is_dir):
     """Turn what was typed into what to run. "is_dir" says whether the pods
     have a directory."""
     tool, place, notes = typed.tool, typed.place, []
+    classes = settings["gpu_classes"]
     parser = options.Parser(tool)
     try:
         line = parser.parse(typed.args)
@@ -200,8 +214,10 @@ def prepare(typed, classes, is_dir):
         script, lines = None, []
         if tool == "sbatch" and "wrap" not in line:
             word = str(line.rest_at) if line.rest else "-"
-            if typed.script is None or typed.script_word != word:
-                raise NeedScript(word)
+            # Slurm looks for a plain name in the directory of --chdir, then in PATH, then here
+            directory = line.get("chdir", "") if line.rest and line.rest[0][:1] not in "./" else ""
+            if typed.script is None or (typed.script_word, typed.script_directory) != (word, directory):
+                raise NeedScript(word, directory)
             script = typed.script.decode("utf-8", "surrogateescape")
             lines = options.script_lines(script)
         in_script = parser.parse([w for _, words in lines for w in words])
@@ -223,12 +239,13 @@ def prepare(typed, classes, is_dir):
             found["wait"] = True
         elif name == "extra":
             notes.append("ignoring --extra: DSMLP uses it itself")
-        elif name == "mem" and re.fullmatch(r"0+[KMGT]?", value, re.I):
-            raise Refused("--mem=0 (all the memory of a node) means nothing here: a pod is made as large as the job asks. "
-                          "Say how much the job needs")
         else:
             if name in PATH_OPTIONS:
                 found[name] = value
+            elif name in ("mem", "mem-per-cpu", "mem-per-gpu"):         # the last of them counts
+                found["mem"] = value if name == "mem" else ""
+            elif name in GPU_OPTIONS:
+                found["gpu"], value = True, gpu_models(name, value, settings["gpu_types"])
             return name, value
         return None
 
@@ -237,7 +254,7 @@ def prepare(typed, classes, is_dir):
     starts = [number for number, words in lines for _ in words]
     for (name, value), at in zip(in_script.given, in_script.at):
         new = adjust(name, value)
-        changed = changed or new is None
+        changed = changed or new != (name, value)
         kept.setdefault(starts[at], []).extend([options.spell(*new)] if new else [])
     if changed:
         text = script.split("\n")
@@ -253,6 +270,10 @@ def prepare(typed, classes, is_dir):
     for name, value in line.given:
         if new := adjust(name, value):
             args.append(options.spell(*new))
+
+    if re.fullmatch(r"0+[KMGT]?", found.get("mem", ""), re.I):
+        raise Refused("--mem=0 (all the memory of a node) means nothing here: a pod is made as large as the job asks. "
+                      "Say how much the job needs")
 
     inside = "jobid" in line                    # srun --jobid: a step in a job that exists
     if "chdir" in found:
@@ -279,6 +300,8 @@ def prepare(typed, classes, is_dir):
         marks = {"tok": typed.token, "image": found.get("image"), "course": found.get("course"), "prio": found.get("prio")}
         if found.get("partition"):
             marks["class"] = gpu_class(found["partition"], classes, notes)
+            if marks["class"] and "gpu" not in found:
+                notes.append(f"this job asks for no GPU, and will get none on a machine of class {marks['class']}. For one GPU: --gpus=1")
             env["DSMLP_PARTITION"] = found["partition"]
         args.append("--extra=" + " ".join(f"{k}={marks[k]}" for k in MARKS if marks.get(k)))
     if tool != "salloc":

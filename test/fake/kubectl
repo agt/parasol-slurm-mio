@@ -4,6 +4,7 @@ head's program here, and faults can be ordered in $FAKE/faults, one word for
 each exec to come (see test_client.py)."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -40,8 +41,21 @@ while args and args[0] in ("-n",):
     args = args[2:]
 note(" ".join(args)[:200])
 verb = args[0]
+
+
+def before(name):
+    """Is it earlier than the time in this file?"""
+    try:
+        with open(f"{FAKE}/{name}") as f:
+            return time.time() < float(f.read())
+    except FileNotFoundError:
+        return False
+
+
+if before("down-until"):
+    sys.exit("Unable to connect to the server: dial tcp 10.0.0.1:443: connect: connection refused")
 if verb == "get" and args[1] == "pods":
-    if os.path.exists(f"{FAKE}/pod"):
+    if os.path.exists(f"{FAKE}/pod") and not before("ready-at"):
         with open(f"{FAKE}/pod") as f:
             print(f.read().strip() + "##True")
 elif verb == "get" and args[1] == "job":
@@ -53,7 +67,10 @@ elif verb == "create":
     with open(f"{FAKE}/pod", "w") as f:
         f.write("head-1")
 elif verb == "wait":
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(1))            # an ordinary exit status, as from the real one
     time.sleep(0.2)
+    while before("ready-at"):
+        time.sleep(0.1)
 elif verb == "exec":
     command = args[args.index("--") + 1:]
     pod, mode = args[args.index("--") - 1], command[1]
@@ -64,8 +81,16 @@ elif verb == "exec":
         sys.exit("error: unable to upgrade connection: container not found")
     env = {**os.environ, "PYTHONPATH": ROOT + "/head"}
     program = [sys.executable, "-m", "dsmlp_slurm.run", *command[1:]]
-    if not what:
+    if what in ("", "ok") and mode != "call":
         os.execve(program[0], program, env)
+    if what in ("", "ok"):              # an outage that begins cuts this connection too, as a restarting API server does
+        p = subprocess.Popen(program, env=env)
+        while p.poll() is None:
+            if before("down-until"):
+                p.kill()
+                sys.exit("error: error reading from error stream: connection reset by peer")
+            time.sleep(0.1)
+        sys.exit(p.returncode)
     kind, _, number = what.partition("=")
     if kind == "cut-request":           # the stream ends after so many bytes, and the head's side is left alone with it
         data = sys.stdin.buffer.read(int(number))
@@ -75,6 +100,11 @@ elif verb == "exec":
         r = subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(r.stdout[:int(number)])
         sys.stdout.flush()
+        sys.exit("error: unexpected EOF")
+    if kind == "down":                  # it runs, the reply is lost, and Kubernetes does not answer for so many seconds
+        subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.DEVNULL)
+        with open(f"{FAKE}/down-until", "w") as f:
+            f.write(str(time.time() + float(number)))
         sys.exit("error: unexpected EOF")
     if kind == "new-head":              # as cut-reply, and the head is replaced by another
         subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.DEVNULL)

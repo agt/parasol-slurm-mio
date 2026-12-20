@@ -236,6 +236,59 @@ As of 20 December 2026, on the production cluster, as a student, with Slurm
 not in; jobs and waits of hours; a real preemption or a lost node; the two
 Dockerfiles, because there is no Docker here (their script was run by hand).
 
+**Since the live checks.** The checks above have not been run again on the
+cluster since the following changes; the 114 unit tests pass.
+
+A review of the login script and the head found 14 faults. All are cured, each
+with a test:
+
+- Ctrl-C or `kill` while the head was starting was swallowed.
+- `scancel -i`, `scontrol` reading its standard input, and `squeue -i` or
+  `sinfo -i` ran inside the head and filled it with output. They now run live,
+  as `srun` does. Any other command is ended after 128 MB of output or 10
+  minutes.
+- `srun ... &` was stopped by the terminal, and killed a minute later.
+- A head for another workspace could start between the check and the command.
+- When the reply to `sbatch` was lost and Kubernetes was away, nothing said that
+  the job might exist.
+- `2> err.txt` at a terminal sent the errors to the screen.
+- `sbatch --wait -Q` returned at once; `--wait` gave up after a short outage.
+- `scontrol write batch_script` wrote into the head's directory.
+- `sbatch -D DIR job.sh`, and a script found in `PATH`, were looked for in the
+  wrong place.
+- `scontrol update TimeLimit=+10` could be applied twice after a lost reply.
+- `#SBATCH --mem=0` was refused even when the command line replaced it.
+- `srun` gave up after 7 seconds while the head was closing.
+
+From the GPU checks:
+
+- A pod without GPUs on a GPU machine got all of the machine's GPUs, when its
+  image asks for all (`NVIDIA_VISIBLE_DEVICES=all`), also those that others use.
+  The job's pods now say `void`. Other pods on DSMLP have the same hole; the
+  cure for all of them belongs in admission.
+- A job that names a model gets the class that has it, from the table
+  `gpu_type_class` in `settings.json`. **That table is a guess** from what the
+  checks saw (a5000 and h100 medium, l40s large); 2080ti, a100 and rtxtitan
+  matched no machine, and 1080 one without a class.
+- The webhook's "GPU quota exceeded" is a wait, not a refusal, unless one pod
+  asks for more than the whole quota. "Insufficient nvidia.com/gpu" says which
+  class has no free GPUs.
+- Models are accepted in capital letters; an unknown model is refused with the
+  list of known ones, which Slurm itself would not give.
+
+**Still open, for C1:**
+
+- Class medium hands out MIG slices. With two slices on one GPU, CUDA counts
+  them wrongly, so `CUDA_VISIBLE_DEVICES` must hold their UUIDs (from
+  `nvidia-smi -L`), and `gres.conf` should name them the same way.
+- A step started with `--gres=none` still sees the job's GPUs; `TaskProlog`
+  should set `CUDA_VISIBLE_DEVICES` empty for it.
+- `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm; the
+  model would have to be removed from `SLURM_GPUS*` in `TaskProlog`.
+- PyTorch in `parasol-nvidia-dl` fails on class small.
+- A head that is lost while its workspace is gone leaves the user unable to
+  start a new one.
+
 ## Checks before a release
 
 Before volunteers get it (C1):
@@ -267,6 +320,8 @@ Nextflow, run as written.
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
 | A look at what `$HOME` is on `dsmlp-login` | `~/.dsmlp-slurm` there has to be `~/private/.dsmlp-slurm` in the pods | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
+| The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines | A job that names a model gets a machine that has it | Before C1 |
+| `NVIDIA_VISIBLE_DEVICES=void` for pods without GPUs, in admission | No pod sees the GPUs of others | Any time |
 
 ## Rules from the old plan that the new code must keep
 
