@@ -1,4 +1,19 @@
 {
+    "default_image": "ghcr.io/ucsd-ets/scipy-ml-notebook:stable",
     "gpu_classes": ["small", "medium", "large", "xlarge"],
-    "live_commands": 30
+    "gpu_types": ["a100", "a30", "a5000", "h100", "l40s", "rtxa6000"],
+    "largest_pod": {"cpus": 128, "memory_mb": 655360, "gpus": 8},
+    "request_divisor": 2,
+    "default_mb_per_cpu": 2048,
+    "default_minutes": 360,
+    "longest_minutes": {"normal": 720, "low": 2880},
+    "job_limit": {"pods": 1, "cpus": 128, "memory_mb": 655360, "gpus": 8},
+    "user_limit": {"pods": 40, "cpus": 512, "memory_mb": 2097152, "gpus": 16},
+    "overhead_mb": 100,
+    "live_commands": 30,
+    "idle_seconds": 1800,
+    "notice_seconds": 30,
+    "partial_wait_seconds": 600,
+    "deadline_margin_seconds": 120,
+    "labels": {}
 }

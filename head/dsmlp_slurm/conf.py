@@ -1,0 +1,94 @@
+"""slurm.conf and the other files of a user's private Slurm."""
+import os
+import secrets
+
+VERSION = "26.11.1"
+
+
+def slurm_conf(cluster, settings):
+    """The same file for the head and for all pods. Each of them works on a copy:
+    the head puts its own host name in, a job pod the names of its gang."""
+    name, data, user = cluster["name"], cluster["data"], cluster["user"]
+    service = f"{name}.{cluster['namespace']}.svc.cluster.local"
+    scripts = f"{data}/job/{cluster['version']}"
+    most = settings["largest_pod"]
+    lines = [
+        f"ClusterName={name}",
+        f"SlurmctldHost={name}-head({service})",
+        f"SlurmUser={user}",
+        f"SlurmdUser={user}",
+        "AuthType=auth/slurm",
+        "CredType=cred/slurm",
+        f"StateSaveLocation={data}/state",
+        "SlurmdSpoolDir=/tmp/slurm/spool",
+        "SlurmctldPidFile=/tmp/slurm/slurmctld.pid",
+        "SlurmdPidFile=/tmp/slurm/slurmd.pid",
+        "ProctrackType=proctrack/linuxproc",
+        "TaskPlugin=task/none",
+        f"TaskProlog={scripts}/task-prolog.sh",
+        f"TaskEpilog={scripts}/task-epilog.sh",
+        "SelectType=select/cons_tres",
+        "SelectTypeParameters=CR_CPU_Memory",
+        f"DefMemPerCPU={settings['default_mb_per_cpu']}",
+        "GresTypes=gpu",
+        "SlurmdParameters=config_overrides",            # the node is as large as the pod says, not as the machine
+        "JobAcctGatherType=jobacct_gather/linux",
+        "JobAcctGatherFrequency=10",
+        "JobCompType=jobcomp/filetxt",
+        f"JobCompLoc={data}/jobcomp.txt",
+        "JobRequeue=0",                                 # requeue after a loss only with --requeue
+        "LaunchParameters=use_interactive_step",
+        # srun in a job needs no head: a step manager in the job's first pod answers it
+        "SlurmctldParameters=enable_stepmgr",
+        "PrologFlags=Contain",
+        # Not backfill: it does not save a job's start at once, so the job runs twice if slurmctld crashes. Each job has nodes of its own, so there is nothing to fill
+        "SchedulerType=sched/builtin",
+        "SchedulerParameters=sched_interval=5,requeue_delay=5",
+        "PropagateResourceLimits=NONE",
+        "ReturnToService=2",
+        "SlurmdTimeout=30",
+        "KillWait=10",
+        "MinJobAge=14400",
+        "FirstJobId=1000",
+        "MaxNodeCount=500",
+        "SlurmctldDebug=info",
+        "SlurmdDebug=info",
+        "DebugFlags=NO_CONF_HASH",                      # the copies may differ
+    ]
+    # Jobs wait in "batch", whose nodes are templates (State=FUTURE: never real, not shown). sbatch accepts what fits one of them.
+    # They run in "pods", on nodes that register themselves.
+    templates = []
+    for kind in ["any", *settings["gpu_types"]]:
+        count = settings["job_limit"]["pods"]
+        nodes = f"template-{kind}-[1-{count}]" if count > 1 else f"template-{kind}-1"
+        gres = f"gpu:{kind}:{most['gpus']}" if kind != "any" else f"gpu:{most['gpus']}"
+        lines.append(f"NodeName={nodes} NodeAddr=127.0.0.1 CPUs={most['cpus']} RealMemory={most['memory_mb']} Gres={gres} State=FUTURE")
+        templates.append(nodes)
+    lines += [
+        "NodeSet=podset Feature=pod",
+        f"PartitionName=batch Nodes={','.join(templates)} Default=YES DefaultTime={settings['default_minutes']} MaxTime=INFINITE State=UP",
+        "PartitionName=pods Nodes=podset MaxTime=INFINITE State=UP",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write(path, text, mode=0o600):
+    """Whole or not at all."""
+    data = text if isinstance(text, bytes) else text.encode()
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        os.fchmod(f.fileno(), mode)
+    os.rename(path + ".new", path)
+
+
+def prepare(cluster, settings):
+    """Make the directory of a private Slurm, or bring it up to date."""
+    data = cluster["data"]
+    for d in ("", "/state", "/log", "/job"):
+        os.makedirs(data + d, mode=0o700, exist_ok=True)
+    os.chmod(data, 0o700)
+    if not os.path.exists(data + "/slurm.key") or os.path.getsize(data + "/slurm.key") < 1024:
+        write(data + "/slurm.key", secrets.token_bytes(1024))
+    write(data + "/cgroup.conf", "CgroupPlugin=disabled\n")
+    write(data + "/slurm.conf", slurm_conf(cluster, settings))

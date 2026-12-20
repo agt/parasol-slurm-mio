@@ -20,8 +20,8 @@ here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 user=$(id -un)
 NAMESPACE=$user
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
-source "${DSMLP_SLURM_CLIENT_CONF:-$here/client.conf}" || exit 1
 RUN=(dsmlp-slurm-run)
+source "${DSMLP_SLURM_CLIENT_CONF:-$here/client.conf}" || exit 1
 
 say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -139,6 +139,8 @@ create_head() {
     text=$(<"$MANIFEST")
     text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user}
     text=${text//@UID@/$(id -u)} text=${text//@WORKSPACE@/$workspace} text=${text//@IMAGE@/$IMAGE}
+    # The pods of a job start a lost head from this copy
+    [[ $WHERE == pod ]] || { mkdir -p -m 700 "$DATA" && (umask 077; cat <<< "$text" > "$DATA/head.json"); }
     k create -f - <<< "$text" > /dev/null 2> "$tmp/err" && return
     grep -v AlreadyExists "$tmp/err" > "$tmp/refused" || return 0
     if (( ++refused >= 5 )) || grep -q 'denied the request\|is invalid\|(Forbidden)' "$tmp/refused"; then
@@ -307,6 +309,12 @@ live() {
 }
 
 # ---------------------------------------------------------------------------
+if [[ $name == dsmlp-slurm && ${1:-} == start ]]; then      # from job/node-entry.sh, when the head is lost
+    asked=kubernetes
+    start_head
+    echo "the head is $pod"
+    exit
+fi
 check_place
 case $tool in
     srun|salloc|sattach)

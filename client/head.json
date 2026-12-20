@@ -1,0 +1,176 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "@CLUSTER@",
+        "namespace": "@NAMESPACE@",
+        "labels": {
+          "dsmlp-slurm/cluster": "@CLUSTER@"
+        }
+      },
+      "spec": {
+        "selector": {
+          "dsmlp-slurm/cluster": "@CLUSTER@",
+          "dsmlp-slurm/role": "head"
+        },
+        "ports": [
+          {
+            "port": 6817
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "@CLUSTER@-nodes",
+        "namespace": "@NAMESPACE@",
+        "labels": {
+          "dsmlp-slurm/cluster": "@CLUSTER@"
+        }
+      },
+      "spec": {
+        "clusterIP": "None",
+        "selector": {
+          "dsmlp-slurm/cluster": "@CLUSTER@",
+          "dsmlp-slurm/role": "job"
+        },
+        "publishNotReadyAddresses": true,
+        "ports": [
+          {
+            "port": 6818
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "name": "@CLUSTER@-head",
+        "namespace": "@NAMESPACE@",
+        "labels": {
+          "dsmlp/user": "@USER@",
+          "dsmlp/course": "@WORKSPACE@",
+          "dsmlp-slurm/cluster": "@CLUSTER@",
+          "dsmlp-slurm/role": "head"
+        }
+      },
+      "spec": {
+        "backoffLimit": 20,
+        "ttlSecondsAfterFinished": 300,
+        "podReplacementPolicy": "Failed",
+        "template": {
+          "metadata": {
+            "labels": {
+              "dsmlp/user": "@USER@",
+              "dsmlp/course": "@WORKSPACE@",
+              "dsmlp-slurm/cluster": "@CLUSTER@",
+              "dsmlp-slurm/role": "head"
+            }
+          },
+          "spec": {
+            "restartPolicy": "Never",
+            "priorityClassName": "normal",
+            "activeDeadlineSeconds": 2592000,
+            "terminationGracePeriodSeconds": 40,
+            "enableServiceLinks": false,
+            "hostname": "@CLUSTER@-head",
+            "containers": [
+              {
+                "name": "head",
+                "image": "@IMAGE@",
+                "command": [
+                  "/opt/k8s-support/bin/tini",
+                  "--",
+                  "/opt/k8s-support/bin/initenv-createhomedir.sh",
+                  "dsmlp-slurm-head"
+                ],
+                "env": [
+                  {
+                    "name": "USER",
+                    "value": "@USER@"
+                  },
+                  {
+                    "name": "SHELL",
+                    "value": "/bin/bash"
+                  },
+                  {
+                    "name": "POD_NAME",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "metadata.name"
+                      }
+                    }
+                  },
+                  {
+                    "name": "DSMLP_SLURM_CLUSTER",
+                    "value": "@CLUSTER@"
+                  },
+                  {
+                    "name": "DSMLP_SLURM_WORKSPACE",
+                    "value": "@WORKSPACE@"
+                  },
+                  {
+                    "name": "DSMLP_SLURM_NAMESPACE",
+                    "value": "@NAMESPACE@"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "1Gi"
+                  },
+                  "limits": {
+                    "cpu": "2",
+                    "memory": "2Gi"
+                  }
+                },
+                "readinessProbe": {
+                  "tcpSocket": {
+                    "port": 6817
+                  },
+                  "periodSeconds": 1,
+                  "failureThreshold": 2
+                },
+                "volumeMounts": [
+                  {
+                    "name": "run-slurm",
+                    "mountPath": "/run/slurm"
+                  },
+                  {
+                    "name": "run-slurmctld",
+                    "mountPath": "/run/slurmctld"
+                  },
+                  {
+                    "name": "run-head",
+                    "mountPath": "/run/dsmlp-slurm"
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "run-slurm",
+                "emptyDir": {}
+              },
+              {
+                "name": "run-slurmctld",
+                "emptyDir": {}
+              },
+              {
+                "name": "run-head",
+                "emptyDir": {}
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

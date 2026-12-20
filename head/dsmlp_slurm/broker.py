@@ -1,0 +1,463 @@
+"""Pods made to the size of each Slurm job.
+
+A job waits in partition "batch", whose nodes are templates that never exist.
+When it waits for nothing but nodes, the broker makes a Kubernetes Job of
+exactly the pods it needs, its "gang". Each pod runs slurmd and registers as a
+node that has the gang's name as a feature. When all have registered, the job is
+let go: partition "pods", with that feature as its constraint. When it has
+ended, the Kubernetes Job is deleted.
+
+The broker keeps no state of its own. What it knows about a job stands in the
+job's Extra field, and AdminComment holds a text for the user, which squeue
+shows. So a new head carries on where the last one stopped.
+
+One rule stands above the others: pods are deleted only on evidence that their
+job has ended, never because a job is missing from an answer. While slurmctld
+restarts it can answer "no jobs" without an error.
+"""
+import calendar
+import re
+import time
+
+from . import pods as podlib
+from . import shape as shapes
+from . import slurm
+from .kube import Trouble
+from .shape import number
+
+WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
+LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
+BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
+OURS = ("tok", "image", "course", "class", "prio")      # stored by submit.py when the job was submitted; they stay
+
+TRIES = 3               # gangs that may fail before the job is held
+# Seconds
+START_WAIT = 20         # for a job to start on pods that have registered
+MUTE = 60               # for running pods to register
+REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
+GONE_WAIT = 2           # for a pod to be missing before it counts as lost
+UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
+
+
+def seconds_of(text):
+    return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def phase(pod):
+    return pod["status"].get("phase")
+
+
+def index_of(pod):
+    return int(pod["metadata"]["labels"].get("batch.kubernetes.io/job-completion-index", 0))
+
+
+def last_words(pod):
+    """Why a pod is dead, for people."""
+    if pod is None:
+        return "Pod lost: it was deleted, or its machine is gone"
+    ended = ((pod["status"].get("containerStatuses") or [{}])[0].get("state") or {}).get("terminated") or {}
+    why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
+    if why == "OOMKilled":
+        return f"Out of memory: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}. Ask for more with --mem"
+    return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')} {pod['status'].get('message') or ''}".strip()
+
+
+def marks_of(job):
+    return dict(re.findall(r"(\w+)=(.*?)(?= \w+=|$)", job["extra"] or ""))
+
+
+def marks_text(job, gang, serial, bad, features):
+    """The Extra field: "rq" is whether it was submitted with --requeue, "user" its own --constraint."""
+    old = marks_of(job)
+    new = {k: old[k] for k in OURS if old.get(k)}
+    new.update(gang=gang, serial=serial, bad=bad, restart=job["restart_cnt"], rq=old.get("rq", int(job["requeue"])), user=features)
+    return "extra=" + " ".join(f"{k}={v}" for k, v in new.items())
+
+
+def elements(text):
+    """The numbers in an array's task string, such as 1-3,7,10-20:5%4."""
+    for part in filter(None, re.sub(r"%\d+$", "", text).split(",")):
+        first, _, last = part.partition("-")
+        last, _, step = last.partition(":")
+        yield from range(int(first), int(last or first) + 1, int(step or 1))
+
+
+def name_of(job):
+    array = number(job["array_job_id"])
+    return f"{array}_{number(job['array_task_id'])}" if array else str(job["job_id"])
+
+
+class Slurm:
+    """What the broker needs of Slurm; the tests have another one."""
+
+    def __init__(self, env):
+        self.env = {**env, "SLURM_BITSTR_LEN": "0"}             # the numbers of an array's tasks in full
+
+    def show(self, what, name=None):
+        return slurm.show(what, name, self.env)
+
+    def command(self, *words, tool="scontrol"):
+        rc, out, err = slurm.run(tool, *words, env=self.env)
+        return "" if rc == 0 else (err or out).strip() or f"{tool} failed"
+
+    def script(self, job_id):
+        return slurm.run("scontrol", "write", "batch_script", str(job_id), "-", env=self.env)[1]
+
+
+class Broker:
+    def __init__(self, cluster, settings, slurm_, kube, log, now=time.time):
+        self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
+        self.labels = "dsmlp-slurm/cluster=" + cluster["name"]
+        self.said, self.true_since = {}, {}
+        self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
+
+    # ------------------------------------------------------------ small things
+    def lasting(self, key, true):
+        """Seconds for which this has been true in every round."""
+        if not true:
+            self.true_since.pop(key, None)
+            return 0
+        return self.now() - self.true_since.setdefault(key, self.now())
+
+    def update(self, what, *words):
+        """Returns "" or Slurm's reason."""
+        trouble = self.slurm.command("update", what, *words)
+        if trouble:
+            self.log(f"refused by Slurm: update {what} {' '.join(words)[:200]}: {trouble[:300]}")
+        return trouble
+
+    def say(self, sid, job, text):
+        kind, when = self.said.get(sid, ("", 0))
+        if job["admin_comment"] == text or kind == text.split(":")[0] and self.now() - when < 15:
+            return                                              # numbers in a message may change often
+        self.said[sid] = (text.split(":")[0], self.now())
+        self.update(f"jobid={sid}", f"admincomment={text}")
+        self.log(f"job {sid}: {text}")
+
+    def hold(self, sid, text):
+        self.log(f"job {sid} held: {text}")
+        self.slurm.command("hold", sid)
+        self.update(f"jobid={sid}", f"admincomment={text}. Held: change it (scontrol update) and release it, or cancel it")
+
+    def drop(self, gang, why):
+        self.log(f"delete {gang}: {why}")
+        self.kube.delete_job(gang)
+        self.going.pop(gang, None)
+
+    def shape(self, job):
+        return shapes.of(job, self.settings["largest_pod"], self.settings["default_mb_per_cpu"])
+
+    def eligible(self, job):
+        return not job["hold"] and not job["dependency"] and number(job["eligible_time"]) <= self.now() and job["state_reason"] in WAITS_FOR_NODES
+
+    # ------------------------------------------------------------ one round
+    def round(self):
+        """Look at everything once and do what is next. Raises Away or Trouble
+        when an answer is missing; then nothing was decided on half a view.
+        Returns whether there is anything to wait for."""
+        gangs = {k["metadata"]["name"]: k for k in self.kube.list_jobs(self.labels + ",dsmlp-slurm/role=job")}         # Kubernetes first, then Slurm
+        pods = {}
+        for p in self.kube.list_pods(self.labels + ",dsmlp-slurm/role=job"):
+            pods.setdefault(p["metadata"]["labels"].get("dsmlp-slurm/gang"), {})[index_of(p)] = p
+        everything = [j for j in self.slurm.show("job") if j["partition"] in ("batch", "pods")]
+        jobs = [j for j in everything if set(j["job_state"]) & LIVE]
+        self.nodes = {n["name"]: n for n in self.slurm.show("node") if "DYNAMIC_NORM" in n["state"]}
+        self.going = {k: g for k, g in gangs.items() if not g["metadata"].get("deletionTimestamp")}
+        self.pods, self.live, self.in_array = pods, set(), {}
+        waiting = []
+        for job in jobs:
+            gang = marks_of(job).get("gang", "-")
+            if gang != "-":
+                self.live.add(gang)
+                array = number(job["array_job_id"])
+                self.in_array[array] = self.in_array.get(array, 0) + 1
+            if "PENDING" in job["job_state"] and "COMPLETING" not in job["job_state"]:
+                waiting.append(job)
+            else:
+                self.running(job, gang)
+        waiting.sort(key=lambda j: (-number(j["priority"]), j["job_id"]))
+        self.used = self.share()
+        self.ahead = ""
+        for job in waiting:
+            gang = marks_of(job).get("gang", "-")
+            if gang != "-":
+                self.arriving(job, gang)
+            elif self.eligible(job):
+                self.ask(job)
+        self.sweep(everything)
+        self.alive = len(gangs) + len(self.nodes) + len(self.live)
+        return bool(waiting or gangs)
+
+    def share(self):
+        """What the user has now, with the pods that Kubernetes still has to make."""
+        used = {"pods": 0, "cpus": 0, "memory_mb": 0, "gpus": 0}
+        for gang in self.going.values():
+            for k, v in podlib.shape_of(gang).items():
+                used[k] += v
+        return used
+
+    # ------------------------------------------------------------ a job that runs
+    def running(self, job, gang):
+        """Tell Slurm what happened to the pods now, not after SlurmdTimeout.
+        All of it is decided from one list of pods: when one dies Kubernetes
+        deletes the others, and only this view shows which came first."""
+        sid, mine, down = name_of(job), self.pods.get(gang, {}), []
+        for node, n in self.nodes.items():
+            base, _, index = node.rpartition("-")
+            if base != gang or set(n["state"]) & BAD_NODE:
+                continue
+            pod = mine.get(int(index))
+            if self.lasting("missing " + node, pod is None) > GONE_WAIT or pod and phase(pod) in ("Failed", "Succeeded"):
+                down.append((node, last_words(pod)))
+        if "RUNNING" in job["job_state"]:
+            self.lower_deadline(job, mine.values())
+        leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
+        if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
+            text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
+            hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
+            self.log(f"job {sid}: {text}")
+            self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
+            for node, t in down:
+                self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
+        elif leaving and "RUNNING" in job["job_state"]:
+            self.notice(job, sid, gang, leaving)
+
+    def notice(self, job, sid, gang, leaving):
+        """Kubernetes ends a pod: preemption, a drained machine, a deletion.
+        First the job's own --signal, if it has one. "notice_seconds" before the
+        pod's grace period is over, TERM to the tasks on all its pods, which
+        then have Slurm's KillWait."""
+        why = next((c for p in leaving for c in p["status"].get("conditions") or [] if c["type"] == "DisruptionTarget"), None)
+        text = f"Kubernetes ends pod {index_of(leaving[0])}: " + (f"{why.get('reason')}: {why.get('message')}" if why else "it was deleted")
+        left = min(seconds_of(p["metadata"]["deletionTimestamp"]) for p in leaving) - self.now()
+        own = self.own_signal(job) if why else None
+        if "leaving " + gang not in self.true_since:
+            self.lasting("leaving " + gang, True)
+            self.log(f"job {sid}: {text}; {left:.0f} s left; its own signal: {own}")
+            self.update(f"jobid={sid}", f"admincomment={text}")
+            if own:
+                self.slurm.command(*own, sid, tool="scancel")
+        if own and left > self.settings["notice_seconds"]:
+            return
+        if job["requeue"]:
+            self.slurm.command("requeue", sid)
+        else:                   # Slurm sends the kill order to a node that is down, too, so the tasks there have their KillWait as well
+            self.update(f"jobid={sid}", "requeue=0")
+            for p in leaving:
+                self.update(f"nodename={gang}-{index_of(p)}", "state=down", "reason=" + text[:200])
+
+    def own_signal(self, job):
+        """scancel's options for the job's --signal=[B:]SIG[@time]. Slurm does not show it, so look in its command line and its script."""
+        found = re.search(r"--signal[= ](\S+)", job["submit_line"] or "") or re.search(r"^#SBATCH\s.*--signal[= ](\S+)", self.slurm.script(job["job_id"]), re.M)
+        if not found:
+            return None
+        flags, _, name = found.group(1).rpartition(":")
+        return ["--signal=" + name.partition("@")[0]] + (["--batch"] if "B" in flags else [])
+
+    def lower_deadline(self, job, pods):
+        """Pods are made with a long deadline, because its clock starts with the
+        pod and a gang may wait for its last one. Once the job runs it is
+        lowered, so that the pods end soon after the job's time limit, also
+        without a head."""
+        limit, start = number(job["time_limit"]), number(job["start_time"])
+        if not limit or not start:
+            return
+        for pod in pods:
+            if phase(pod) != "Running" or pod["metadata"].get("deletionTimestamp"):
+                continue
+            wanted = int(start + limit * 60 + self.settings["deadline_margin_seconds"] - seconds_of(pod["status"]["startTime"]))
+            now = pod["spec"].get("activeDeadlineSeconds") or 10**9
+            if 0 < wanted < now:
+                trouble = self.kube.set_deadline(pod["metadata"]["name"], wanted)
+                self.log(f"deadline of {pod['metadata']['name']}: {now} -> {wanted} s {trouble}")
+
+    # ------------------------------------------------------------ a waiting job that has a gang
+    def arriving(self, job, gang):
+        """Let it go when all its pods are there, or give the pods back. They
+        must never wait for anything but each other."""
+        sid, marks, shape, mine = name_of(job), marks_of(job), self.shape(job), self.pods.get(gang, {})
+        manifest, moved = self.going.get(gang), job["partition"] == "pods"
+        have = [f"{gang}-{i}" for i in range(shape.pods) if f"{gang}-{i}" in self.nodes]
+        dead = [p for p in mine.values() if phase(p) in ("Failed", "Succeeded")]
+        oom = next((t for t in map(last_words, dead) if t.startswith("Out of memory")), "")
+        broken = [n for n in have if set(self.nodes[n]["state"]) & BAD_NODE]
+        all_run = len(mine) == shape.pods and all(phase(p) == "Running" for p in mine.values())
+        features = " ".join(re.findall(r"[\w.-]+", marks.get("user", "")))
+        changed = manifest and manifest["metadata"]["annotations"]["dsmlp-slurm/request"] != f"{shape} {features}".strip()
+
+        why, fault, final, text = "", False, False, ""          # why the pods are given back; whether that counts as a failure; whether it is hopeless
+        if manifest and not moved:
+            text, final = self.explain(manifest, mine, shape.pods, len(have))
+        if int(marks.get("restart", job["restart_cnt"])) != job["restart_cnt"]:
+            why, final, text = f"requeued. {job['admin_comment']}".strip(), bool(oom), oom
+        elif moved and job["state_reason"] == "BadConstraints":
+            why, fault = "the pods do not fit the job", True
+        elif job["hold"]:
+            why = "held: the pods are given back, release the job to ask for new ones"
+        elif not moved and not self.eligible(job):
+            why = f"waits for something else now ({job['state_reason']})"
+        elif self.lasting("no gang " + gang, not manifest) > GONE_WAIT:
+            why, fault = "the Kubernetes Job is gone", True
+        elif not manifest:
+            return
+        elif dead or manifest.get("status", {}).get("failed"):
+            why, fault = last_words(dead[0]) if dead else "the Kubernetes Job failed", True
+        elif broken:
+            why, fault = f"Slurm rejects the pods: {self.nodes[broken[0]]['reason']}", True
+        elif final:
+            why = text
+        elif self.lasting("changed " + gang, not moved and changed) > 1:
+            why = f"the request was changed to {shape}"
+        elif self.lasting("mute " + gang, len(have) < shape.pods and all_run) > MUTE:
+            why, fault = "the pods run but did not register with Slurm", True
+        elif self.lasting("partial " + gang, 0 < len(have) < shape.pods and not moved) > self.settings["partial_wait_seconds"]:
+            why, fault = f"only {len(have)} of {shape.pods} pods came within {self.settings['partial_wait_seconds']} s of the first. {text}", True
+        elif self.lasting("moved " + gang, moved) > START_WAIT:
+            why, fault = f"not started {START_WAIT} s after its pods were ready ({job['state_reason']})", True
+        elif not moved and len(have) == shape.pods and all(self.ready(n) for n in have):
+            own = marks.get("user", "")
+            # With --ntasks-per-gpu the number of nodes alone would make Slurm count the tasks again
+            tasks = [f"numtasks={number(job['tasks'])}"] if number(job["tasks_per_tres"]) else []
+            trouble = self.update(f"jobid={sid}", "partition=pods", f"features={f'({own})&{gang}' if own else gang}", f"numnodes={shape.pods}", "admincomment=", *tasks)
+            if not trouble:
+                self.log(f"job {sid} let go to {' '.join(have)}")
+                return
+            why, fault = "Slurm refused the move: " + trouble, True
+        if not why:
+            self.say(sid, job, text)
+            return
+
+        bad = 0 if why.startswith("requeued") else int(marks.get("bad", 0)) + fault
+        give_up = bad >= TRIES
+        self.log(f"job {sid}: {why}; back to the queue")
+        requeue = marks.get("rq", str(int(job["requeue"])))
+        if self.update(f"jobid={sid}", "partition=batch", f"features={marks.get('user', '')}", f"requeue={requeue}",
+                       marks_text(job, "-", int(marks.get("serial", 0)), 0 if give_up or final else bad, marks.get("user", "")), f"admincomment={why[0].upper() + why[1:]}"):
+            return                                              # it has started, or is gone: the next round sees it
+        self.live.discard(gang)
+        if manifest:
+            self.drop(gang, f"job {sid} gave it back")
+        if final or give_up:
+            self.hold(sid, text if final else f"Given up after {bad} tries: {why}")
+        elif fault and job["hold"]:
+            self.slurm.command("release", sid)                  # Slurm itself holds a job whose constraints no node meets
+
+    def ready(self, node):
+        state = self.nodes[node]["state"]
+        return state[0] == "IDLE" and "NOT_RESPONDING" not in state
+
+    def explain(self, manifest, pods, wanted, registered):
+        """What the gang waits for, in Kubernetes' own words, and whether it will never get it."""
+        age = self.now() - seconds_of(manifest["metadata"]["creationTimestamp"])
+        if len(pods) < wanted and age > 2:
+            if refusals := self.kube.refusals(manifest["metadata"]["name"]):
+                text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", refusals[0])
+                if "exceeded quota" in text:
+                    return "Waiting for quota: " + text, False
+                return "Kubernetes refuses the pods: " + text, age > REFUSED_WAIT and any(w in text for w in ("denied the request", "forbidden", "Invalid"))
+        for pod in pods.values():
+            for c in pod["status"].get("conditions") or []:
+                if c["type"] == "PodScheduled" and c["status"] == "False":
+                    return "Waiting for Kubernetes: " + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
+            for c in (pod["status"].get("initContainerStatuses") or []) + (pod["status"].get("containerStatuses") or []):
+                state = c["state"].get("waiting") or {}
+                if state.get("reason") not in (None, "PodInitializing", "ContainerCreating"):
+                    return f"Waiting for the image: {state['reason']}: {state.get('message', '')}", False
+        if len(pods) == wanted and all(phase(p) == "Running" for p in pods.values()) and age > 30:
+            return f"The pods run, but Slurm knows only {registered} of {wanted}", False
+        return f"Pods starting: {registered} of {wanted} ready", False
+
+    # ------------------------------------------------------------ a waiting job without a gang
+    def ask(self, job):
+        array, rest = number(job["array_job_id"]), re.sub(r"%\d+$", "", job["array_task_string"] or "")
+        names = [f"{array}_{e}" for e in elements(rest)] if rest else [name_of(job)]
+        whole = f"{array}_[{rest}]" if len(names) > 1 else names[0]
+        shape, marks = self.shape(job), marks_of(job)
+        if text := self.too_big(job, shape, marks):
+            self.hold(whole, "Refused: " + text)
+            return
+        serial = int(marks.get("serial", 0)) + 1
+        own = marks.get("user", job["features"] or "")
+        for i, sid in enumerate(names):
+            if array and self.in_array.get(array, 0) >= (number(job["array_max_tasks"]) or 10**9):
+                return
+            # In strict order: a small job does not overtake
+            if text := f"job {self.ahead}, which comes first" if self.ahead else self.no_room(shape):
+                self.ahead = self.ahead or sid
+                left = [n.split("_")[1] for n in names[i:]] if len(names) > 1 else []
+                self.say(f"{array}_[{','.join(left)}]" if left else sid, job, "Waiting for " + text)
+                return
+            gang = f"{self.cluster['job_prefix']}-{sid.replace('_', '-')}-t{serial}"
+            # First the mark, then the gang. After a crash between them the job has a gang that does not exist, which repairs itself
+            if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
+                continue
+            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own))
+            refusal = self.kube.create_job(manifest)
+            self.log(f"job {sid} [{(job['submit_line'] or '')[:110]}] -> {gang}: {shape} {refusal}")
+            if refusal:
+                self.update(f"jobid={sid}", marks_text(job, "-", serial, 0, own))
+                self.hold(sid, "Kubernetes refuses the job: " + refusal)
+                continue
+            self.live.add(gang)
+            self.in_array[array] = self.in_array.get(array, 0) + 1
+            for k, v in podlib.shape_of(manifest).items():
+                self.used[k] += v
+
+    def too_big(self, job, shape, marks):
+        most, limit = self.settings["largest_pod"], self.settings["job_limit"]
+        kinds = self.settings["gpu_types"]
+        if shape.gpu_type and shape.gpu_type not in kinds:
+            return f"there is no GPU type {shape.gpu_type}; there are {', '.join(kinds)}"
+        prio = marks.get("prio", "normal")
+        longest, asked = self.settings["longest_minutes"][prio], job["time_limit"]
+        if asked.get("infinite") or number(asked) > longest:
+            return f"a job of {prio} priority can run for {longest // 60} hours at most" + (". With --priority=low it can run longer, but may be stopped to make room" if prio == "normal" else "")
+        for have, allowed, what in (
+                (shape.cpus, most["cpus"], "CPUs in one pod"), (shape.memory_mb, most["memory_mb"], "MB of memory in one pod"), (shape.gpus, most["gpus"], "GPUs in one pod"),
+                (shape.pods, limit["pods"], "pods (nodes) for one job"), (shape.pods * shape.cpus, limit["cpus"], "CPUs for one job"),
+                (shape.pods * shape.memory_mb, limit["memory_mb"], "MB of memory for one job"), (shape.pods * shape.gpus, limit["gpus"], "GPUs for one job")):
+            if have > allowed:
+                return f"it asks for {have} {what}, and the limit is {allowed}"
+        return ""
+
+    def no_room(self, shape):
+        adds = {"pods": shape.pods, "cpus": shape.pods * shape.cpus, "memory_mb": shape.pods * shape.memory_mb, "gpus": shape.pods * shape.gpus}
+        names = {"pods": "pods", "cpus": "CPUs", "memory_mb": "MB of memory", "gpus": "GPUs"}
+        for k, add in adds.items():
+            if add and self.used[k] + add > self.settings["user_limit"][k]:
+                return f"your limit of {self.settings['user_limit'][k]} {names[k]} (in use {self.used[k]}, this job needs {add})"
+        return ""
+
+    # ------------------------------------------------------------ what no live job owns
+    def sweep(self, everything):
+        """Delete the pods of jobs that have ended. Slurm keeps an ended job for
+        a while, so it says itself that it has ended, or that it has other pods
+        now. A job that is missing from its answer says nothing: perhaps
+        slurmctld was just starting."""
+        ended, array_known = {}, set()
+        for job in everything:
+            ended[name_of(job)] = job
+            array_known.add(number(job["array_job_id"]))
+        for gang, manifest in list(self.going.items()):
+            sid = manifest["metadata"]["labels"]["dsmlp-slurm/job"].replace("-", "_")
+            known = gang in self.live or sid in ended
+            unknown_for = self.lasting("unknown " + gang, not known)
+            if gang in self.live:
+                continue
+            if known:
+                self.drop(gang, f"job {sid} has ended" if not set(ended[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
+            elif unknown_for > UNKNOWN_WAIT and everything_is_well(self.slurm, sid):
+                self.drop(gang, f"Slurm has not known job {sid} for {unknown_for:.0f} s")
+            else:
+                self.live.add(gang)                             # in doubt: its nodes stay, too, and the head stays open
+                if unknown_for == 0:
+                    self.log(f"{gang}: job {sid} is not in Slurm's answer; asking again")
+        for name, node in self.nodes.items():
+            if name.rpartition("-")[0] not in self.live and not set(node["state"]) & {"ALLOCATED", "MIXED", "COMPLETING"}:
+                if not self.slurm.command("delete", "nodename=" + name):
+                    self.log("deleted node", name)
+
+
+def everything_is_well(slurm_, sid):
+    """Slurm answers for this one job, and says itself that there is none."""
+    return "Invalid job id" in slurm_.command("show", "job", sid)

@@ -1,0 +1,36 @@
+#!/bin/bash -p
+# Slurm's TaskProlog: what it prints changes the environment of the job's script.
+# The machine's variables come from the pod, the user's from the submission, and
+# what the submission lacks is filled in from the pod.
+
+# The addresses of the job's nodes, from slurmctld, which has them from their registration
+if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
+    timeout 5 scontrol -o show node "$SLURM_JOB_NODELIST" 2>/dev/null |
+        sed -nE 's/^NodeName=(\S+) .* NodeAddr=([0-9.]+) .*/\2 \1/p' > /tmp/slurm/hosts.$$
+    [[ -s /tmp/slurm/hosts.$$ ]] && mv /tmp/slurm/hosts.$$ /tmp/slurm/hosts
+    touch /tmp/slurm/hosts.all
+fi
+[[ -z ${DSMLP_IN_JOB:-} ]] || exit 0        # a step of the job's script: leave alone what the script set
+echo "export DSMLP_IN_JOB=1"
+
+for v in SLURM_SACK_SOCKET SLURM_JWT SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME; do echo "unset $v"; done
+[[ -z ${SLURM_EXPORT_ENV:-} ]] || echo "export SLURM_EXPORT_ENV=ALL"    # or every srun in the script would start with a nearly empty environment
+
+declare -A given=() named=()
+while IFS= read -r -d '' pair; do given[${pair%%=*}]=1; done < /proc/$$/environ
+# Variables from --export that would have disturbed sbatch itself (head/dsmlp_slurm/submit.py)
+for v in "${!given[@]}"; do
+    [[ $v == DSMLP_SET_* ]] && { named[${v#DSMLP_SET_}]=1; echo "export ${v#DSMLP_SET_}=${!v}"; echo "unset $v"; }
+done
+while IFS= read -r -d '' pair; do
+    v=${pair%%=*} x=${pair#*=}
+    [[ $x == *$'\n'* || $v == *[^A-Za-z0-9_]* || -n ${named[$v]:-} ]] && continue
+    case $v in
+        SLURM_CONF|PWD|OLDPWD|SHLVL|_|DSMLP_*) ;;
+        PATH|KUBERNETES_*|NSS_WRAPPER_*|LD_PRELOAD|LD_LIBRARY_PATH|HOSTNAME|HOME|USER|LOGNAME|SHELL|BASH_ENV|NVIDIA_*|CUDA_*)
+            [[ $v == CUDA_VISIBLE_DEVICES && -n ${given[$v]:-} ]] || echo "export $v=$x" ;;          # the machine's
+        *)  [[ -n ${given[$v]:-} ]] || echo "export $v=$x" ;;
+    esac
+done < /tmp/slurm/pod.env
+[[ -n ${named[TMPDIR]:-} ]] || echo "export TMPDIR=/tmp"
+exit 0
