@@ -394,6 +394,9 @@ class Shapes(unittest.TestCase):
     def test_forms(self):
         self.assertEqual(self.of(tasks=n(4), cpus_per_task=n(2), cpus=n(8)), shape.Shape(1, 8, 16384, 0))
         self.assertEqual(self.of(tres_per_node="gres/gpu:a30:2"), shape.Shape(1, 1, 2048, 2, "a30"))
+        self.assertEqual(self.of(tres_per_node="gres/gpu:2080ti:2"), shape.Shape(1, 1, 2048, 2, "2080ti"))
+        self.assertEqual(self.of(tres_per_node="gres/gpu:1080ti"), shape.Shape(1, 1, 2048, 1, "1080ti"))
+        self.assertEqual(self.of(tres_per_job="gres/gpu:1080:2"), shape.Shape(1, 1, 2048, 2, "1080"))
         self.assertEqual(self.of(tasks=n(2), cpus=n(2), tres_per_task="gres/gpu:1"), shape.Shape(1, 2, 4096, 2))
         self.assertEqual(self.of(node_count=n(2), flags=[], tres_per_job="gres/gpu:3", cpus=n(2)), shape.Shape(2, 1, 2048, 2))
         self.assertEqual(self.of(memory_per_node=n(1000), memory_per_cpu=UNSET), shape.Shape(1, 1, 1000, 0))

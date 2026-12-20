@@ -23,9 +23,13 @@ def number(x, default=0):
     return x or default
 
 
+# A model may begin with a digit (2080ti), or be a number if a count follows (1080:1)
+MODEL = r"(?:\w*[A-Za-z]\w*|\d+(?=[:=]\d))"
+
+
 def gpus(tres):
     """GPUs in a string such as gres/gpu:a100:2 or gres:gpu=1."""
-    return sum(int(m.group(1) or 1) for m in re.finditer(r"gres[/:]gpu(?::[A-Za-z]\w*)?(?:[:=](\d+))?(?=,|$)", tres or ""))
+    return sum(int(m.group(1) or 1) for m in re.finditer(rf"gres[/:]gpu(?::{MODEL})?(?:[:=](\d+))?(?=,|$)", tres or ""))
 
 
 def of(job, largest, default_mb_per_cpu):
@@ -34,7 +38,7 @@ def of(job, largest, default_mb_per_cpu):
     asked = {k: job.get("tres_per_" + k) or "" for k in ("task", "node", "job", "socket")}
     by_task, by_node, by_job, by_socket = (gpus(asked[k]) for k in ("task", "node", "job", "socket"))
     all_gpus = by_job or by_task * tasks
-    kind = re.search(r"gpu:([A-Za-z]\w*)", " ".join(asked.values()))
+    kind = re.search(rf"gpu:({MODEL})", " ".join(asked.values()))
     cpus = max(tasks * per_task, number(job["cpus"]))
     mb_per_cpu, per_node = number(job["memory_per_cpu"]), number(job["tasks_per_node"])
 

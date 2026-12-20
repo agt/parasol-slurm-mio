@@ -304,7 +304,7 @@ live() {
                             exit "${answer#exit }" ;;
             *unstarted)     lose_head ;;                    # so it may be tried again
             *started)       say "error: the connection broke, and the command was ended"; exit 255 ;;
-            *)              say "error: the head of your Slurm was lost. This command and its job ended with it"; exit 255 ;;
+            *)              say "error: the connection to your Slurm was lost. This command and its job end with it"; exit 255 ;;
         esac
     done
     exit "$stop"

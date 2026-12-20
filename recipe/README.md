@@ -5,7 +5,7 @@
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile` | job side: the stock tree as `/support/slurm`, to be copied into the k8s-support image. Not run yet |
 | `Dockerfile.head` | head pod: patched tree, kubectl, python3, bash, tini. Not run yet |
-| `patches/` | four small changes to slurmctld, only in the head |
+| `patches/` | five small changes to slurmctld, only in the head |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
@@ -50,6 +50,8 @@ Pods need a writable `/run/slurm` (all) and `/run/slurmctld` (head), for example
 3. `0003` a start by the backfill scheduler asks for a save. Stock: none is asked for, so after a crash the job runs a second time.
 
 4. `0004` a job that waits for pods is said to wait for "Resources". Stock: "nodes are down, drained or reserved", which frightens users and is wrong here.
+
+5. `0005` the end of a prolog asks for a save. Stock: none is asked for, and after a crash in that second the job shows as CONFIGURING until its end, without a time limit.
 
 They change slurmctld and `sched_backfill.so`, and nothing in the protocol: stock slurmd and commands work with the patched head.
 

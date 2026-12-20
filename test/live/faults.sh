@@ -34,25 +34,26 @@ trap 'rm -f "$dir/bin/kubectl" "$dir/break"' EXIT
 # 1. slurmctld is killed, again and again, while a job of two pods runs
 f_restart() {
     local j lost=0 i before deleted p
-    j=$(L sbatch $small -N "${NODES:-2}" --requeue --open-mode=append -o restart.out --wrap 'echo start $SLURM_RESTART_COUNT; srun sh -c "while [ ! -e stop ]; do date +%s >> beat.\$SLURM_PROCID; sleep 1; done"; echo end' | job)
+    j=$(L sbatch $small -N "${NODES:-2}" --requeue --open-mode=append -o restart.out --wrap 'echo start $SLURM_RESTART_COUNT; srun sh -c "while ls > /dev/null; [ ! -e stop ]; do date +%s >> beat.\$SLURM_PROCID; sleep 1; done"; echo end' | job)
     for i in {1..90}; do [[ -s beat.0 ]] && break; sleep 1; ls > /dev/null; done
     before=$(grep -c ' delete ' "$data/log/broker.log")
     for (( i = 0; i < COUNT; i++ )); do
-        kubectl exec -n "$user" "$(head_pod)" -c head -- pkill -KILL -x slurmctld || lost=$(( lost + 1 ))
+        until kubectl exec -n "$user" "$(head_pod)" -c head -- pkill -KILL -x slurmctld 2> /dev/null; do lost=$(( lost + 1 )); sleep 0.5; done
         sleep "$(( RANDOM % 3 )).$(( RANDOM % 10 ))"
     done
-    sleep 15; touch stop; sleep 10
+    sleep 15; squeue_says=$(L squeue -h -j "$j" -o '%i %t'); touch stop; sleep 15
     deleted=$(( $(grep -c ' delete ' "$data/log/broker.log") - before ))
     ls > /dev/null
     p=$(awk 'NR > 1 && $1 - last > 10 { gap++ } { last = $1 } END { print gap + 0 }' beat.0)
-    echo "        job $j: $(tr '\n' ' ' < restart.out)| state $(state "$j"), deletions $deleted (1 is its own end), gaps over 10 s $p, kills that missed $lost"
+    echo "        job $j: $(tr '\n' ' ' < restart.out)| state $(state "$j"), deletions $deleted (1 is its own end), gaps over 10 s $p, tries while the head itself was being replaced $lost"
+    [[ $squeue_says == "$j R" ]] || no "restart: squeue says $squeue_says"
     [[ $(cat restart.out) == $'start 0\nend' && $(state "$j") == COMPLETED && $deleted == 1 ]] && echo "ok      restart: $COUNT kills of slurmctld" || no restart
 }
 
 # 1b. the same with the whole head pod
 f_headloss() {
     local j i n=$(( (COUNT + 9) / 10 )) p
-    j=$(L sbatch $small --requeue --open-mode=append -o headloss.out --wrap 'echo start $SLURM_RESTART_COUNT; while [ ! -e stop2 ]; do sleep 1; done; echo end' | job)
+    j=$(L sbatch $small --requeue --open-mode=append -o headloss.out --wrap 'echo start $SLURM_RESTART_COUNT; while ls > /dev/null; [ ! -e stop2 ]; do sleep 1; done; echo end' | job)
     for i in {1..90}; do [[ -s headloss.out ]] && break; sleep 1; ls > /dev/null; done
     for (( i = 0; i < n; i++ )); do
         p=$(head_pod)
@@ -115,7 +116,7 @@ P
     srun_one() {
         local i=$1 rc n
         T=120 L srun $small -J "srun$i" ./once.sh "$i" > "srun$i.out" 2> "srun$i.err"; rc=$?
-        sleep 2; ls > /dev/null; n=$(wc -l < "ran.$i" 2>/dev/null || echo 0)
+        sleep 2; ls > /dev/null; n=$(cat "ran.$i" 2>/dev/null | wc -l)
         echo "$rc $n $(grep -c '^line' "srun$i.out")" > "srun$i.res"
     }
     for (( i = 0; i < COUNT; i++ )); do

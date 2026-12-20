@@ -2,8 +2,6 @@
 import os
 import secrets
 
-VERSION = "26.11.1"
-
 
 def slurm_conf(cluster, settings):
     """The same file for the head and for all pods. Each of them works on a copy:
@@ -46,6 +44,7 @@ def slurm_conf(cluster, settings):
         "SchedulerParameters=sched_interval=5,requeue_delay=5",
         "PropagateResourceLimits=NONE",
         "ReturnToService=2",
+        "MailProg=None",
         "SlurmdTimeout=30",
         "KillWait=10",
         "MinJobAge=14400",

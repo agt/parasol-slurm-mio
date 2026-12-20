@@ -230,6 +230,7 @@ class Head:
         self.lock()
         conf.write(self.data + "/owner", f"{os.environ['POD_NAME']} {time.strftime('%FT%TZ', time.gmtime())}\n")
         conf.prepare(self.cluster, self.settings)
+        conf.write(self.data + "/version", subprocess.run([slurm.PREFIX + "/sbin/slurmctld", "-V"], capture_output=True, text=True).stdout)     # for node-entry.sh
         self.job_scripts()
         self.local_conf()
         if not self.start_slurmctld():

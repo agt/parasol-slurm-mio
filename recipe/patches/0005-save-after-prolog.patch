@@ -1,0 +1,15 @@
+The end of a job's prolog asks for no save. If slurmctld is killed in the second
+after a job has started, the restored job stays CONFIGURING for as long as it runs:
+squeue shows "CF", and its time limit is not enforced.
+
+--- a/src/slurmctld/proc_req.c
++++ b/src/slurmctld/proc_req.c
+@@ -2396,6 +2396,8 @@
+ 	if (!(msg->flags & CTLD_QUEUE_PROCESSING))
+ 		lock_slurmctld(job_write_lock);
+ 	error_code = prolog_complete(comp_msg);
++	if (!error_code)
++		schedule_job_save();	/* DSMLP: or the job stays CONFIGURING after a crash */
+ 	if (!(msg->flags & CTLD_QUEUE_PROCESSING))
+ 		unlock_slurmctld(job_write_lock);
+ 

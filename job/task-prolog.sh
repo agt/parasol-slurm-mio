@@ -15,6 +15,18 @@ fi
 [[ -z ${DSMLP_IN_JOB:-} ]] || exit 0        # a step of the job's script: leave alone what the script set
 echo "export DSMLP_IN_JOB=1"
 
+# With a hosts file nss_wrapper hides all other names from gethostbyname, which older programs use. So the job gets none, and waits here until
+# DNS knows its pods: about two seconds after their start, and five more if somebody asked too early.
+hosts=""
+for (( i = 0; i < 40; i++ )); do
+    missing=""
+    while read -r _ node; do env -u NSS_WRAPPER_HOSTS getent ahostsv4 "$node" > /dev/null || { missing=$node; break; }; done < /tmp/slurm/hosts
+    [[ -n $missing ]] || break
+    sleep 0.5
+done
+[[ -z $missing ]] || { hosts=/tmp/slurm/hosts; echo "print DNS does not know the pod $missing. Names outside the job may not be found with gethostbyname"; }
+[[ -n $hosts ]] && echo "export NSS_WRAPPER_HOSTS=$hosts" || echo "unset NSS_WRAPPER_HOSTS"
+
 for v in SLURM_SACK_SOCKET SLURM_JWT SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME; do echo "unset $v"; done
 [[ -z ${SLURM_EXPORT_ENV:-} ]] || echo "export SLURM_EXPORT_ENV=ALL"    # or every srun in the script would start with a nearly empty environment
 
@@ -28,7 +40,7 @@ while IFS= read -r -d '' pair; do
     v=${pair%%=*} x=${pair#*=}
     [[ $x == *$'\n'* || $v == *[^A-Za-z0-9_]* || -n ${named[$v]:-} ]] && continue
     case $v in
-        SLURM_CONF|PWD|OLDPWD|SHLVL|_|DSMLP_*) ;;
+        SLURM_CONF|PWD|OLDPWD|SHLVL|_|DSMLP_*|NSS_WRAPPER_HOSTS) ;;
         PATH|KUBERNETES_*|NSS_WRAPPER_*|LD_PRELOAD|LD_LIBRARY_PATH|HOSTNAME|HOME|USER|LOGNAME|SHELL|BASH_ENV|NVIDIA_*|CUDA_*)
             [[ $v == CUDA_VISIBLE_DEVICES && -n ${given[$v]:-} ]] || echo "export $v=$x" ;;          # the machine's
         *)  [[ -n ${given[$v]:-} ]] || echo "export $v=$x" ;;

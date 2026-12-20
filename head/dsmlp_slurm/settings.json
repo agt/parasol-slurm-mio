@@ -16,5 +16,5 @@
     "partial_wait_seconds": 600,
     "deadline_margin_seconds": 120,
     "labels": {},
-    "job_env": {}
+    "job_env": {"TZ": "PST8PDT", "XDG_CACHE_HOME": "/tmp/xdg-cache"}
 }

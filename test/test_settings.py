@@ -34,6 +34,12 @@ class SameAsLaunchSh(unittest.TestCase):
         self.assertEqual(int(self.find(r"\$\(\( 3600 \* (6) \)\)", text)) * 60, self.ours["default_minutes"])
         self.assertEqual(int(self.find(r"may not exceed (\d+) hours", text)) * 60, self.ours["longest_minutes"]["normal"])
 
+    def test_time_zone(self):
+        zone = self.find(r'"TZ"\s+"([^"]+)"', "lib/init_podspec.sh")
+        self.assertEqual(zone, self.ours["job_env"]["TZ"])
+        with open(os.path.join(os.path.dirname(__file__), "../client/head.json")) as f:
+            self.assertIn(f'"value": "{zone}"', f.read())
+
     def test_requests(self):
         self.assertEqual(int(self.find(r"K8S_LIMIT_DIVISOR:-(\d+)", "lib/pod_resources.sh")), self.ours["request_divisor"])
 

@@ -6,9 +6,9 @@
 source "$(dirname "$0")/common.sh"
 find_slurm                                  # Slurm gives this program another PATH than the job's
 dead=()
-for node in $(scontrol show hostnames "$SLURM_JOB_NODELIST"); do
-    timeout 3 bash -pc ": < /dev/tcp/$node/6818" 2>/dev/null || dead+=("$node")
-done
+while read -r address node; do               # by address: a name that DNS does not know is not a dead pod
+    timeout 3 bash -pc ": < /dev/tcp/$address/6818" 2>/dev/null < /dev/null || dead+=("$node")
+done < /tmp/slurm/hosts
 (( ${#dead[@]} )) || exit 0
 echo "$(date -u +%T) job $SLURM_JOB_ID: pods gone at the end of the script: ${dead[*]}"
 sleep 4                                     # the broker knows why a pod died and ends the job with a message; this process is killed then

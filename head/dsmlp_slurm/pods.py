@@ -32,6 +32,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     container = {
         "name": "job",
         "image": marks.get("image") or settings["default_image"],
+        "imagePullPolicy": "IfNotPresent",
         "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", f"{scripts}/node-entry.sh"],
         "env": [{"name": k, "value": str(v)} for k, v in env.items()],
         "resources": {"limits": limits, "requests": requests},
@@ -42,6 +43,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
         "priorityClassName": marks.get("prio") or "normal",
         "activeDeadlineSeconds": WAITING_DEADLINE,
         "enableServiceLinks": False,                            # no variables for every Service of the namespace
+        "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [     # special machines only if nothing else is free
+            {"weight": 10, "preference": {"matchExpressions": [{"key": "dsmlp/unique-node", "operator": "DoesNotExist"}]}}]}},
         "subdomain": cluster["name"] + "-nodes",
         "dnsConfig": {"searches": [f"{cluster['name']}-nodes.{cluster['namespace']}.svc.{DNS}"]},
         "containers": [container],

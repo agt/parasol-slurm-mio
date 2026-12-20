@@ -101,6 +101,10 @@
                     "value": "/bin/bash"
                   },
                   {
+                    "name": "TZ",
+                    "value": "PST8PDT"
+                  },
+                  {
                     "name": "POD_NAME",
                     "valueFrom": {
                       "fieldRef": {
@@ -151,7 +155,8 @@
                     "name": "run-head",
                     "mountPath": "/run/dsmlp-slurm"
                   }
-                ]
+                ],
+                "imagePullPolicy": "IfNotPresent"
               }
             ],
             "volumes": [
@@ -167,7 +172,24 @@
                 "name": "run-head",
                 "emptyDir": {}
               }
-            ]
+            ],
+            "affinity": {
+              "nodeAffinity": {
+                "preferredDuringSchedulingIgnoredDuringExecution": [
+                  {
+                    "weight": 10,
+                    "preference": {
+                      "matchExpressions": [
+                        {
+                          "key": "dsmlp/unique-node",
+                          "operator": "DoesNotExist"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
           }
         }
       }

@@ -11,12 +11,20 @@ find_slurm || { log "this image has no Slurm: no slurmd in /opt/k8s-support/slur
 
 command -v kubectl > /dev/null && PATH=$here/bin:$PATH      # sbatch in a job: the head reads its options, as on the login node
 
+# A slurmd that is newer than the head never registers, and Slurm only says "Insane message length"
+theirs=$("$SLURM_PREFIX/sbin/slurmd" -V | grep -o '[0-9.]*$') ours=$(grep -o '[0-9.]*$' "$DATA/version")
+if [[ -n $theirs && -n $ours && $(printf '%s\n' "${theirs%.*}" "${ours%.*}" | sort -V | tail -n 1) != "${ours%.*}" ]]; then
+    why="Slurm $theirs in this image is newer than the $ours of your Slurm's head, which cannot work"
+    log "$why"; echo "$why" > /dev/termination-log; exit 1
+fi
+
 mkdir -p /tmp/slurm/spool
 echo "$SLURM_PREFIX" > /tmp/slurm/prefix    # for the prolog and the epilog, which have a small environment
 mkdir -p -m 700 /tmp/slurm/conf
 cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slurm/conf/slurm.key || exit 1
 {
     cat "$DATA/slurm.conf"
+    echo "MessageTimeout=60"                 # so that squeue or scancel in a job wait for a new head, which takes about ten seconds
     [[ -d $SLURM_PREFIX/lib/slurm ]] && echo "PluginDir=$SLURM_PREFIX/lib/slurm"    # where it is here, not where it was built to be
     # With the names of the gang as ordinary nodes, srun in the job asks DNS and the hosts file for addresses, and never the head
     echo "NodeName=$gang-[0-$(( DSMLP_SLURM_PODS - 1 ))] CPUs=1"

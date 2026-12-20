@@ -56,7 +56,28 @@ t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 
 t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc != 0 )) && ok || no "$out"; }
 t_absolute() { for o in "--chdir=/x" "-o /x/y" "-e /x/y"; do out=$(L sbatch $o $small --wrap true 2>&1) && { no "$o accepted"; return; }; done; ok; }
 
-all=$(declare -F | sed -n 's/^declare -f t_//p')
+t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
+t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
+t_no_such_image() { printf '#!/bin/bash\n#SBATCH --image=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
+
+# With GPUs; only when named: check.sh LOGIN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
+g="--mem=4G -t 5"
+t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap 'nvidia-smi -L | wc -l; echo $CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | wc -l; srun -n1 sh -c "echo \$CUDA_VISIBLE_DEVICES"' > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
+t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap 'nvidia-smi -L | wc -l; srun --gpus-per-task=1 sh -c "echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3" | sort' > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
+t_gpu_two_pods() { L sbatch $g --wait -o g3.out -N 2 --gres=gpu:1 --wrap 'srun sh -c "nvidia-smi -L | wc -l"; srun nvidia-smi --query-gpu=uuid --format=csv,noheader | sort -u | wc -l' > /dev/null; same "$(tr '\n' ' ' < g3.out)" "1 1 2 "; }
+t_gpu_none() { L sbatch $small --wait -o g4.out --wrap 'echo "[$CUDA_VISIBLE_DEVICES]"; ls /dev/nvidia[0-9]* 2>/dev/null | wc -l; scontrol show node $(hostname) | grep -i "^ *Gres="' > /dev/null; cat g4.out; [[ $(cat g4.out) == *"Gres=(null)"* ]] && ok || no "$(cat g4.out)"; }
+t_gpu_torch() { cat > t.py <<'P'
+import torch, os
+x = torch.randn(4096, 16, device="cuda"); y = x @ torch.randn(16, 1, device="cuda")
+m = torch.nn.Linear(16, 1).cuda(); o = torch.optim.Adam(m.parameters(), 0.05)
+for i in range(300):
+    loss = ((m(x) - y) ** 2).mean(); o.zero_grad(); loss.backward(); o.step()
+print("trained", loss.item() < 0.05, torch.cuda.device_count(), os.cpu_count())
+P
+    printf '#!/bin/bash\n#SBATCH --gres=gpu:1 --cpus-per-task=2 --mem=8G -t 10 -o t.out\npython t.py\n' > t.sh; L sbatch --wait t.sh > /dev/null; [[ $(cat t.out) == *"trained True 1 "* ]] && ok || no "$(tail -3 t.out)"; }
+t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --wrap true | job); sleep 6; c=$(kubectl get pods -l "dsmlp-slurm/job=$j" -o jsonpath='{.items[0].spec.nodeSelector.gpu-class}'); L scancel "$j"; same "$c" medium; }
+
+all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_')
 # the cases do not depend on each other: four at a time
 run_one() { case=$1; "t_$1"; }
 n=0
