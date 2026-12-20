@@ -1,0 +1,232 @@
+# Per-user Slurm on DSMLP: plan
+
+Status on 2026-12-20: adopted by Adam, building. This plan replaces stages 2 to
+7 of the staged plan (`launch-sh`, `docs/slurm-roadmap.md`), which stays as the
+record of how we got here and of what was measured. Numbers such as D8 or 3.7
+point to that document.
+
+Each user gets a small Slurm of their own. They type real Slurm commands on
+`dsmlp-login`. A small *head pod* runs Slurm's controller and a *broker*, which
+asks Kubernetes for exactly the pods that each job needs. The head starts when
+it is needed and closes when the queue is empty.
+
+## What was decided on 2026-12-20
+
+| Question | Decision |
+|---|---|
+| Go ahead? | Yes. The checks as a student, from `dsmlp-login`, with GPUs and in a workspace hold back the release, not the building. The fallback (a private Slurm inside each job, D21) and the date of 29 January are dropped. |
+| How pods are made | The broker creates Kubernetes objects itself. It does not use `launch.sh`, so that the two can change independently. |
+| Workspaces | Every head and job pod runs in a workspace. Without one, or with another than the head's, the command is refused with a message that says what to do. |
+| Where the head keeps its data | Under `private/`, the personal home, so that jobs can span workspaces later. At first one workspace serves the head and all its jobs. |
+| How job pods reach the head | A long-lived Service per user, which stays when the head closes or is replaced. |
+| Slurm in the images | Any image that a user names can be assumed to have it, from `/opt/k8s-support` or in the image itself. |
+| Version | Slurm 26.11.1 |
+| The build | A recipe in this repository. Adam builds and publishes it. |
+| The head's image | A small one of its own, under `ghcr.io/ucsd-ets`. Only this one has the patched `slurmctld`. |
+| `kubectl` in job pods | Yes, in `/opt/k8s-support`. A job's pods use it to bring back a lost head. |
+| Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `~/.dsmlp` is not read. |
+| GPU classes | `small`, `medium`, `large`, `xlarge` |
+| The finished wrappers | Not released. Of that branch only the `launch.sh` fix for small pods goes out. |
+| Tests | `agt` has a student's rights. Several GPUs may be used until 15 January 2027. The development cluster is set up like production, without GPUs. |
+
+Settled before and still in force: push, not cloud scale-up (D23); a broker in
+the user's own pod (D24); `kubectl exec` from the login node (D25); the broker
+makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
+
+## What this changes
+
+**Simpler than the old plan:**
+
+- No switch from old commands to new. The wrappers never reach users, so there
+  is nothing to migrate, no second set of job numbers, and no guide to rewrite.
+- No path through `launch.sh`. Both ways that gate 3 left open are gone, and so
+  is the need to merge `feature/launch-in-container` first.
+- No call to AWSEd, and no token handled, if the webhook sets a pod's groups by
+  itself *(being checked)*.
+- One kind of home. `$HOME` is always the workspace and `$HOME/private` the
+  personal home, so the rule for paths has two lines instead of five.
+- Job images need no patch, and the build has to work in the images, not be
+  built for each.
+- Most of stages 2 to 6 and all of D21 fall away.
+
+**New work, or work that moves forward:**
+
+- The broker must know what `launch.sh` knows: labels, limits, defaults, GPU
+  classes, priorities. When a policy changes in `launch.sh`, somebody has to
+  change it here too. A test compares the two, so that a difference is seen.
+- The 12-hour limit at normal priority is enforced by the broker alone.
+  Admission does not check it. A user who edits their own broker can get round
+  it, as they can today by calling `kubectl` directly.
+- Until this is released, users have no Slurm commands at all. Arrays, requeue
+  and `sacct` are common in published scripts, so the first version is for
+  volunteers, and everyone gets it one step later.
+- Whatever needs a GPU has to be tried before 15 January.
+
+**What carries over from the wrappers** (branch `feature/slurm-indexed-jobs` of
+`launch-sh`, kept locally): the option parser; the rules for GPU requests, GPU
+classes and unknown partitions; the notes about `--export=ALL` and
+`#!/bin/bash -l`; the `module` stand-in and the table of software by image; the
+thread counts; and their tests. The commands themselves do not.
+
+## How it works
+
+```
+dsmlp-login                     the user's namespace
+-----------                     ------------------------------------------------
+sbatch, squeue, ...             Service dsmlp-slurm  (stays)
+  one thin script                        |
+   1 start a head if         head pod    v
+     none is running   --exec-->  option parser -> Slurm's own commands
+   2 run the command                                     |
+     in it                                          slurmctld <-> state in
+                                  broker <- waiting jobs-+        private/
+                                    | one Kubernetes Job per Slurm job
+                                    v
+                                job pods: slurmd + the script and its steps
+                                Service dsmlp-slurm-nodes  (stays): their names
+```
+
+**Objects in the namespace.** Names do not begin with `slurm`: Kubernetes puts a
+variable for every Service into the user's other pods, and `SLURM_…` would
+confuse programs there.
+
+| Object | Life |
+|---|---|
+| Service `dsmlp-slurm`, port 6817 | Made once, by the first command. Never removed by us |
+| Service `dsmlp-slurm-nodes`, headless | The same. It gives job pods names that resolve |
+| Job `dsmlp-slurm-head`, one pod | From the first command until the queue has been empty for a while |
+| One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
+
+**Where things are.** `~/.dsmlp-slurm` on the login node and
+`$HOME/private/.dsmlp-slurm` in the pods are the same directory, readable only
+by the user. It holds the key, `slurm.conf`, Slurm's state, the logs, and the
+job-side scripts, in a directory for each version. The head writes those scripts
+there, so that a job never runs with scripts of another version than the head
+that started it. From the image or `/opt/k8s-support` a job pod needs only Slurm
+and `kubectl`.
+
+**Paths.**
+
+| On the login node | In the pods |
+|---|---|
+| the personal home, `~/x` | `$HOME/private/x` |
+| the workspace, `/dsmlp/<file system>/<workspace>/home/<user>/x` | `$HOME/x` |
+| anything else | refused, unless `--chdir` names a directory that exists |
+
+The login script sends the text of the job script with the command. The head
+never has to find it, which is simpler than the prototype and is needed once a
+job may run in another workspace than the head.
+
+**Versions.** The head must be at least as new as the Slurm of any job image;
+Slurm does not allow the reverse. So the head's image is upgraded first. If an
+image has no Slurm, or one that does not fit, the job is held with a message
+that names the image.
+
+**Service and head.** `slurm.conf` names the head by the Service, and job pods
+never need the address of a pod. When the head is replaced, the Service leads to
+the new one. *(Being checked: how many seconds that takes, and whether a Service
+without a pod behind it answers at once or lets the caller wait.)*
+
+## Build order
+
+| Step | Delivers | Released to |
+|---|---|---|
+| **C0** | The base: the broker makes real workspace pods by itself; the Slurm 26.11.1 build; the cures for the four faults that can lose a user's work, each shown by the test that found it; everything that needs a GPU, tried once | Nobody |
+| **C1** | Jobs of one pod: head, broker, login script, parser in front of `sbatch`, Kubernetes' refusals shown to the user, limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
+| **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning | Everyone |
+| **C3** | Jobs of several pods, as a plain Kubernetes Job, for users who opt in (D11) | Those who opt in |
+| **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27). The opt-in is no longer needed | Everyone, once production has v1.38 |
+
+**The four faults that come first:**
+
+1. The broker can delete the pods of running jobs, when a restarting
+   `slurmctld` answers "no jobs" without an error.
+2. `--export=NAME=value` can break a submission if the script in the head uses a
+   variable of that name itself.
+3. A connection that breaks while a large script is sent submits half of it.
+4. `srun` can run a second time beside the first, if the connection breaks and
+   the program had printed certain words.
+
+The other faults of the prototype, with their proposed cures, are in the old
+plan under "Faults still open". They belong to C1, except those of arrays and
+`salloc`, which belong to C2.
+
+**Dates.**
+
+| When | What |
+|---|---|
+| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model |
+| Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
+| Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
+
+## Checks before a release
+
+Before volunteers get it (C1):
+
+- a job from `dsmlp-login`, from the personal home and from the workspace;
+- the same with a student's rights and quota, and two users side by side;
+- a GPU job in the default image;
+- a job that waits for hours, and a job and an `srun` that run for hours;
+- each of the four faults above shown to be cured, 100 times where chance is
+  involved;
+- what waiting heads ask of the API server, for many users at once.
+
+Before everyone gets it (C2): the "Done when" lists of stages 3, 4 and 5 of the
+old plan, and the published recipes for Lightning, submitit, Snakemake and
+Nextflow, run as written.
+
+## What Adam provides
+
+| What | For | When |
+|---|---|---|
+| Push `fix/small-pod-requests` in `launch-sh` and open the pull request | The small-pod fix; nothing here depends on it | Any time |
+| A repository for this code, on a server | Review | Any time |
+| The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried from `dsmlp-login` |
+| Slurm and `kubectl` in the `k8s-support` image | Volunteers | The same |
+| The login script on `dsmlp-login`, and one run of a check script there | Volunteers | The same |
+| The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
+| The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
+| A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
+
+## Rules from the old plan that the new code must keep
+
+Slurm does not know these, so the parser or the broker keeps them.
+
+| Rule | Where |
+|---|---|
+| 2 GB for each CPU when nothing is said (D3) | `slurm.conf` |
+| Unknown partitions are ignored with a warning; a GPU class stays, also on a job without a GPU, with a notice (D4) | Parser |
+| Only named variables go to the job (D5) | Parser |
+| `--nodes` above 1 is refused until C3, and then needs the opt-in until C4 (D6, D11) | Parser |
+| Requeue after a loss only with `--requeue` (D8) | `slurm.conf`, broker |
+| At preemption the job's own signal first, `SIGTERM` later (D9) | Broker |
+| The pod's deadline is the job's limit plus two minutes (D13) | Broker |
+| A dependency that can never be met stays, until an age limit (D14) | Head |
+| Thread counts are set to the number of CPUs, unless set (D16) | `TaskProlog` |
+| A GPU array above the user's quota is refused, with a hint (D17) | Parser, broker |
+| Records 30 days, at most 1000 array elements, a default `%N` (D18) | Head, `slurm.conf` |
+| A job that loses a pod fails whole (D19) | Broker |
+
+## Later: jobs in other workspaces
+
+Prepared from the start: the data is under `private/`, which every workspace
+shows at the same path; each job carries its workspace; the login script sends
+the script's text. Still to solve then: the head cannot see the directories of
+another workspace, so checks of `--chdir` and `--output` move into the job's
+pod, and the same path means another directory in each workspace, which messages
+must say.
+
+## Risks
+
+- **Two sets of rules.** `launch.sh` and the broker can drift apart. The
+  comparing test is the guard.
+- **A private patch to `slurmctld`.** Three lines, carried to each version. The
+  tests that show why it is needed are run at each upgrade.
+- **Running Slurm in a way that SchedMD does not support:** not as root, without
+  cgroups.
+- **A listening daemon in each pod.** The key, readable only by the user, is the
+  only guard.
+- **The head is one more thing that can fail.** Steps go on without it, and jobs
+  are not lost; `srun` and `salloc` typed at the login node end with it.
+- **The API server carries every command** typed on the login node, with all
+  output of an `srun`.
