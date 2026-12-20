@@ -336,5 +336,5 @@ if [[ -n ${got[wait]:-} ]]; then                            # sbatch --wait: ask
     call
 fi
 # After sbatch --wait the job's files are there, but NFS may say for some seconds that they are not, unless the directory is read again
-[[ $tool == sbatch ]] && (( SECONDS > 3 )) && ls -U . > /dev/null 2>&1
+[[ $name == sbatch ]] && (( SECONDS > 3 )) && ls -U . > /dev/null 2>&1
 exit "${got[rc]}"

@@ -27,7 +27,8 @@ cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slur
     echo "MessageTimeout=60"                 # so that squeue or scancel in a job wait for a new head, which takes about ten seconds
     [[ -d $SLURM_PREFIX/lib/slurm ]] && echo "PluginDir=$SLURM_PREFIX/lib/slurm"    # where it is here, not where it was built to be
     # With the names of the gang as ordinary nodes, srun in the job asks DNS and the hosts file for addresses, and never the head
-    echo "NodeName=$gang-[0-$(( DSMLP_SLURM_PODS - 1 ))] CPUs=1"
+    # The GPUs belong there too, or slurmd drops them as "more than expected in slurm.conf"
+    echo "NodeName=$gang-[0-$(( DSMLP_SLURM_PODS - 1 ))] CPUs=1 $(grep -o 'Gres=[^ ]*' <<< "$DSMLP_SLURM_NODE")"
 } > "$SLURM_CONF"
 SLURM_HEAD=$(sed -n 's/^SlurmctldHost=.*(\(.*\))$/\1/p' "$SLURM_CONF")
 

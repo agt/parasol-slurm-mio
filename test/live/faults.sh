@@ -139,6 +139,23 @@ P
     (( silent + again == 0 )) && echo "ok      srun: $COUNT" || no srun
 }
 
+# The first command of the day, ten times at once; and idle closing. Needs IDLE=20 for cluster.sh, so it runs only when named
+f_open() {
+    local i n rc=0 j k
+    kubectl delete job -n "$user" -l "slurm-probe=$track,dsmlp-slurm/role=head" --ignore-not-found > /dev/null
+    for i in {1..10}; do { L squeue > "open$i.out" 2> "open$i.err"; echo $? > "open$i.rc"; } & done; wait
+    n=$(kubectl get pods -n "$user" -l "slurm-probe=$track,dsmlp-slurm/role=head" --field-selector=status.phase=Running -o name | wc -l)
+    [[ $(cat open*.rc | sort -u) == 0 && $n == 1 ]] && echo "ok      open: ten at once, one head" || no "open: $n heads; $(cat open*.err | sort | uniq -c)"
+    j=$(L sbatch $small -t 1 -o o.out --wrap 'echo first' | job)
+    for i in {1..90}; do [[ -e $data/closed ]] && break; sleep 2; ls "$data" > /dev/null; done
+    [[ -e $data/closed ]] || no "open: the head did not close when idle"
+    sleep 3; n=$(kubectl get pods -n "$user" -l "slurm-probe=$track" --field-selector=status.phase=Running -o name | wc -l)
+    (( n == 0 )) || no "open: $n pods run after closing"
+    [[ $(state "$j") == COMPLETED ]] || no "open: the job before is $(state "$j")"
+    k=$(L sbatch $small --wait -o o2.out --wrap 'echo second' | job)
+    [[ $k == $(( j + 1 )) && $(cat o2.out) == second ]] && echo "ok      open: closed when idle, opened again, job $j is remembered, the next is $k" || no "open: $j then $k"
+}
+
 for f in ${*:-export send srun restart headloss}; do "f_$f"; done
 echo "files in $work"
 (( bad == 0 ))
