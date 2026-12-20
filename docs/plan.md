@@ -150,14 +150,27 @@ right there and allowed. The pods use that script also to bring a lost head back
 selector from it, and replaces a selector that the pod brings.
 
 **Versions.** The head must be at least as new as the Slurm of any job image;
-Slurm does not allow the reverse. So the head's image is upgraded first. If an
-image has no Slurm, or one that does not fit, the job is held with a message
-that names the image.
+Slurm does not allow the reverse: a newer `slurmd` never registers. So the head's
+image is upgraded first, and heads that run from before have to close before the
+new Slurm goes into `/opt/k8s-support`, because that reaches new job pods at
+once. If an image has no Slurm, or a newer one than the head, the job is held
+with a message that says so.
+
+**The build.** One build runs in every course image with glibc 2.31 or newer (14
+of 14 tried). It is made on Ubuntu 20.04, is 25 MB, and takes nothing but glibc
+from the image. The head's copy has five small patches; without them a crash of
+`slurmctld` loses what was submitted or cancelled in the last seconds, or runs a
+job a second time.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
-never need the address of a pod. When the head is replaced, the Service leads to
-the new one. *(Being checked: how many seconds that takes, and whether a Service
-without a pod behind it answers at once or lets the caller wait.)*
+never need the address of a pod. It is an ordinary Service with an address of its
+own. Measured: a new head answers 7 to 10 seconds after the old one is lost, and
+job pods reach it 0.3 to 3.9 seconds later. With a headless Service it took 4 to
+5.5 seconds, and commands failed meanwhile. Commands in a job wait up to a
+minute for a head. A job's own steps do not need the head at all.
+
+The head itself must not go through the Service: the answer to a waiting `srun`
+would never arrive. Its copy of `slurm.conf` has its own host name.
 
 ## Build order
 
@@ -191,6 +204,14 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 | Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
 | Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
 
+## Where the building stands
+
+As of 20 December 2026, on the production cluster, as a student, with Slurm
+26.11.1. The login node was imitated from a pod; nothing has run on
+`dsmlp-login` itself yet.
+
+@@STATUS@@
+
 ## Checks before a release
 
 Before volunteers get it (C1):
@@ -219,6 +240,8 @@ Nextflow, run as written.
 | The login script on `dsmlp-login`, and one run of a check script there | Volunteers | The same |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
+| One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
+| A look at what `$HOME` is on `dsmlp-login` | `~/.dsmlp-slurm` there has to be `~/private/.dsmlp-slurm` in the pods | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
 
 ## Rules from the old plan that the new code must keep
@@ -254,8 +277,8 @@ another directory in each workspace, which messages must say.
 
 - **Two sets of rules.** `launch.sh` and the broker can drift apart. The
   comparing test is the guard.
-- **A private patch to `slurmctld`.** Three lines, carried to each version. The
-  tests that show why it is needed are run at each upgrade.
+- **Private patches to `slurmctld`.** Five, about fifteen lines, carried to each
+  version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.
 - **A listening daemon in each pod.** The key, readable only by the user, is the
