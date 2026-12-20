@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+FAKE = os.environ["FAKE"]
+with open(f"{FAKE}/scontrol.log", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1:4] == ["-o", "show", "jobs"]:
+    for n in sorted(os.listdir(f"{FAKE}/jobs")):
+        print(f"JobId={n} JobName=x JobState=RUNNING Extra={json.load(open(f'{FAKE}/jobs/{n}'))['extra']} Comment=")
+elif sys.argv[1:4] == ["-o", "show", "job"]:
+    print(f"JobId={sys.argv[4]} JobState=COMPLETED ExitCode=0:0")

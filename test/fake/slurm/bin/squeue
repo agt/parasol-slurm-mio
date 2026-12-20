@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "squeue $*"; echo "to stderr" >&2; exit "${SQUEUE_FAKE_RC:-0}"
