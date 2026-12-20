@@ -209,6 +209,12 @@ class Faults(Base):
         self.assertEqual([job["env"][n] for n in ("rc", "n", "m", "file", "tool", "args", "token")], ["0", "10", "3", "data.txt", "x", "y", "z"])
         self.assertEqual(job["env"]["DSMLP_SET_PATH"], "/nowhere")
 
+    def test_2_the_scripts_own_variables_do_not_change_the_users(self):
+        mine = {n: "mine " + n for n in ("name", "tool", "here", "user", "tmp", "args", "pod", "word", "token", "directory", "root", "workspace", "asked")}
+        r = self.type("sbatch", "--export=" + ",".join(mine), "run.sh", env=mine)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({n: self.jobs()[0]["env"].get(n) for n in mine}, mine)
+
     def test_3_half_a_script_is_never_submitted(self):
         big = "#!/bin/bash\n" + "echo line\n" * 300000
         self.write(self.workspace + "/work/run.sh", big)

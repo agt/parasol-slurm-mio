@@ -29,7 +29,7 @@ k() { kubectl -n "$NAMESPACE" "$@"; }
 
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-env -0 > "$tmp/env"
+cat /proc/$$/environ > "$tmp/env"           # as it was typed in: the variables of this script may have the same names
 args=( "$@" )
 pod="" sent_to="" word="" directory="" root="" term=""
 new_token() { token=${EPOCHREALTIME//[!0-9]/}.$$.$RANDOM; }

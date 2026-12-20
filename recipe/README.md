@@ -5,13 +5,13 @@
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile` | job side: the stock tree as `/support/slurm`, to be copied into the k8s-support image. Not run yet |
 | `Dockerfile.head` | head pod: patched tree, kubectl, python3, bash, tini. Not run yet |
-| `patches/` | three small changes to slurmctld, only in the head |
+| `patches/` | four small changes to slurmctld, only in the head |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
 
-    docker build -t slurm-tree:26.11.1 .                              # job side
-    docker build -f Dockerfile.head -t slurm-head:26.11.1 .           # head
+    docker build -t slurm-tree:26.11.1 recipe                         # job side
+    docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # head; both from the top of this repository
 
 Or without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
 
@@ -48,6 +48,8 @@ Pods need a writable `/run/slurm` (all) and `/run/slurmctld` (head), for example
 1. `0001` write a change of the state at once instead of after up to 5 s.
 2. `0002` a cancel asks for a save. Stock: none is asked for.
 3. `0003` a start by the backfill scheduler asks for a save. Stock: none is asked for, so after a crash the job runs a second time.
+
+4. `0004` a job that waits for pods is said to wait for "Resources". Stock: "nodes are down, drained or reserved", which frightens users and is wrong here.
 
 They change slurmctld and `sched_backfill.so`, and nothing in the protocol: stock slurmd and commands work with the patched head.
 

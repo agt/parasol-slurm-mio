@@ -7,7 +7,7 @@ export SLURM_CONF=/tmp/slurm/conf/slurm.conf
 # Slurm comes from /opt/k8s-support, or from the image itself
 find_slurm() {
     local slurmd
-    for slurmd in "${DSMLP_SLURM_PREFIX:-/none}/sbin/slurmd" /opt/k8s-support/slurm/sbin/slurmd "$(command -v slurmd)" /opt/slurm/sbin/slurmd /usr/sbin/slurmd; do
+    for slurmd in "$(cat /tmp/slurm/prefix 2>/dev/null)/sbin/slurmd" "${DSMLP_SLURM_PREFIX:-/none}/sbin/slurmd" /opt/k8s-support/slurm/sbin/slurmd "$(command -v slurmd)" /opt/slurm/sbin/slurmd /usr/sbin/slurmd; do
         [[ -x $slurmd ]] && { SLURM_PREFIX=$(dirname "$(dirname "$slurmd")"); export PATH=$SLURM_PREFIX/bin:$PATH; return; }
     done
     return 1

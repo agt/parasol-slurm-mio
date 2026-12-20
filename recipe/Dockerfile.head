@@ -1,12 +1,12 @@
-# The head pod: patched slurmctld and the Slurm commands, kubectl, python3, bash, tini. The broker's own files are added by its repository.
+# The head pod: patched slurmctld and the Slurm commands, kubectl, python3, bash, tini, and the broker with the scripts for the job pods.
 # NOT RUN YET: there was no Docker where this was written. Checked instead: every package name in Ubuntu 24.04's signed package index, and the
 # list of packages with "apt-get -s install" in an ubuntu:24.04 pod. kubectl's address has not been opened.
 #
-#   docker build -f Dockerfile.head -t slurm-head:26.11.1 .
+#   cd dsmlp-slurm && docker build -f recipe/Dockerfile.head -t ghcr.io/ucsd-ets/slurm-head:26.11.1 .
 
 FROM ubuntu:20.04 AS build
-COPY build-slurm.sh libjwt-base64.h /recipe/
-COPY patches /recipe/patches/
+COPY recipe/build-slurm.sh recipe/libjwt-base64.h /recipe/
+COPY recipe/patches /recipe/patches/
 RUN bash /recipe/build-slurm.sh --work /work --out /out --variant patched && rm -rf /work
 
 FROM ubuntu:24.04 AS kubectl
@@ -22,13 +22,20 @@ FROM ubuntu:24.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates coreutils libnss-wrapper procps python3 tini util-linux \
  && rm -rf /var/lib/apt/lists/*
-# The tree lies outside /opt/k8s-support, because pods like launch.sh's mount a volume there, which would hide it. The link is the place it was built for.
-# If such a volume is mounted, make the link again at the start of the pod:  ln -sfn /opt/slurm-head /opt/k8s-support/slurm
+# The tree lies outside /opt/k8s-support, because the webhook mounts a volume there, with the Slurm for job pods, which would hide it. The head
+# writes the PluginDir of this one into its slurm.conf.
 COPY --from=build /out/slurm-26.11.1-patched /opt/slurm-head
 COPY --from=kubectl /k/kubectl /usr/local/bin/kubectl
-# slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root.
-RUN mkdir -p /opt/k8s-support && chmod 1777 /opt/k8s-support && ln -s /opt/slurm-head /opt/k8s-support/slurm \
- && mkdir -p /run/slurm /run/slurmctld && chmod 1777 /run/slurm /run/slurmctld
-ENV PATH=/opt/k8s-support/slurm/bin:/opt/k8s-support/slurm/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY head/dsmlp_slurm /opt/dsmlp-slurm/head/dsmlp_slurm/
+COPY job /opt/dsmlp-slurm/job/
+COPY client/dsmlp-slurm /opt/dsmlp-slurm/client/
+RUN printf '#!/bin/sh\nexec python3 -m dsmlp_slurm.run "$@"\n' > /usr/local/bin/dsmlp-slurm-run \
+ && printf '#!/bin/sh\nexec python3 -m dsmlp_slurm.head "$@"\n' > /usr/local/bin/dsmlp-slurm-head \
+ && chmod 755 /usr/local/bin/dsmlp-slurm-run /usr/local/bin/dsmlp-slurm-head \
+ && PYTHONPATH=/opt/dsmlp-slurm/head python3 -m compileall -q /opt/dsmlp-slurm/head
+# slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root, and the
+# manifest of the head (client/head.json) mounts a volume on each of them.
+RUN mkdir -p /run/slurm /run/slurmctld /run/dsmlp-slurm && chmod 1777 /run/slurm /run/slurmctld /run/dsmlp-slurm
+ENV PYTHONPATH=/opt/dsmlp-slurm/head SLURM_PREFIX=/opt/slurm-head PATH=/opt/slurm-head/bin:/opt/slurm-head/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["bash"]
+CMD ["dsmlp-slurm-head"]
