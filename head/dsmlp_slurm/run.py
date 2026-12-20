@@ -215,7 +215,10 @@ def execute(request, ready, base, doubt):
             doubt = True                        # slurmctld went away under it, and nobody knows whether it got through
             time.sleep(1)
             continue
-        return submitted(ready, r.returncode, r.stdout, notes + r.stderr)
+        out = r.stdout
+        if tool == "squeue" and env.get("SQUEUE_FORMAT2", "") == base.get("SQUEUE_FORMAT2") and not any(a.startswith(("-o", "-O", "--format", "--Format", "--json", "--yaml")) for a in ready.args):
+            out = re.sub(rb" \(null\) *$", b"", out, flags=re.M)     # our own format, and a job without a message
+        return submitted(ready, r.returncode, out, notes + r.stderr)
 
 
 def submitted(ready, rc, out, err):
@@ -356,7 +359,7 @@ def attach(token):
         for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
             signal.signal(number, lambda *_: None)          # they are for the command; a handler is not inherited, "ignore" would be
         os.umask(int(request.meta.get("umask", "022"), 8))
-        child = subprocess.Popen([slurm.program(tool), *command_line(tool, ready)], cwd=ready.cwd, env={**base, **ready.env},
+        child = subprocess.Popen(command_line(tool, ready), cwd=ready.cwd, env={**base, **ready.env},
                                  preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
         request.put("pid", str(child.pid).encode())
     threading.Thread(target=keep_alive, daemon=True).start()
@@ -367,9 +370,11 @@ def attach(token):
 def command_line(tool, ready):
     """The command of "salloc COMMAND" would run in the head. It runs where
     salloc alone puts its shell, on the first node of the job."""
+    if tool == "squeue" and not os.isatty(1):           # squeue -i, which would keep its lists until it has 4 KB of them
+        return ["stdbuf", "-oL", slurm.program(tool), *ready.args]
     if tool == "salloc" and ready.rest:
-        return [*ready.args, slurm.program("srun"), "--interactive", "--preserve-env", *(["--pty"] if os.isatty(0) else []), *ready.rest]
-    return [*ready.args, *ready.rest]
+        return [slurm.program(tool), *ready.args, slurm.program("srun"), "--interactive", "--preserve-env", *(["--pty"] if os.isatty(0) else []), *ready.rest]
+    return [slurm.program(tool), *ready.args, *ready.rest]
 
 
 def keep_alive():

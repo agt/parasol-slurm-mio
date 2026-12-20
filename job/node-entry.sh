@@ -9,6 +9,8 @@ gang=${me%-*}
 
 find_slurm || { log "this image has no Slurm: no slurmd in /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
 
+command -v kubectl > /dev/null && PATH=$here/bin:$PATH      # sbatch in a job: the head reads its options, as on the login node
+
 mkdir -p /tmp/slurm/spool
 mkdir -p -m 700 /tmp/slurm/conf
 cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slurm/conf/slurm.key || exit 1

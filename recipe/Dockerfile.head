@@ -1,0 +1,34 @@
+# The head pod: patched slurmctld and the Slurm commands, kubectl, python3, bash, tini. The broker's own files are added by its repository.
+# NOT RUN YET: there was no Docker where this was written. Checked instead: every package name in Ubuntu 24.04's signed package index, and the
+# list of packages with "apt-get -s install" in an ubuntu:24.04 pod. kubectl's address has not been opened.
+#
+#   docker build -f Dockerfile.head -t slurm-head:26.11.1 .
+
+FROM ubuntu:20.04 AS build
+COPY build-slurm.sh libjwt-base64.h /recipe/
+COPY patches /recipe/patches/
+RUN bash /recipe/build-slurm.sh --work /work --out /out --variant patched && rm -rf /work
+
+FROM ubuntu:24.04 AS kubectl
+# One minor version above or below the server is supported: 1.37 fits a cluster of 1.36, 1.37 and 1.38. Take the newest 1.37.x.
+# The sum comes from the same site, so it only finds a broken download. To check who made it: kubectl.sig and kubectl.cert there, with cosign.
+ARG KUBECTL=v1.37.0
+ADD https://dl.k8s.io/release/${KUBECTL}/bin/linux/amd64/kubectl https://dl.k8s.io/release/${KUBECTL}/bin/linux/amd64/kubectl.sha256 /k/
+RUN cd /k && echo "$(cat kubectl.sha256)  kubectl" | sha256sum -c - && chmod 755 kubectl
+
+FROM ubuntu:24.04
+# tini: first process, reaps children.  libnss-wrapper: gives the pod's uid a name (SlurmUser needs one).  procps: pgrep, pkill.  util-linux: flock.
+# ca-certificates: for images or brokers that talk to anything but the Kubernetes API, whose own certificate is in the pod.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates coreutils libnss-wrapper procps python3 tini util-linux \
+ && rm -rf /var/lib/apt/lists/*
+# The tree lies outside /opt/k8s-support, because pods like launch.sh's mount a volume there, which would hide it. The link is the place it was built for.
+# If such a volume is mounted, make the link again at the start of the pod:  ln -sfn /opt/slurm-head /opt/k8s-support/slurm
+COPY --from=build /out/slurm-26.11.1-patched /opt/slurm-head
+COPY --from=kubectl /k/kubectl /usr/local/bin/kubectl
+# slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root.
+RUN mkdir -p /opt/k8s-support && chmod 1777 /opt/k8s-support && ln -s /opt/slurm-head /opt/k8s-support/slurm \
+ && mkdir -p /run/slurm /run/slurmctld && chmod 1777 /run/slurm /run/slurmctld
+ENV PATH=/opt/k8s-support/slurm/bin:/opt/k8s-support/slurm/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["bash"]

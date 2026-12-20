@@ -29,6 +29,7 @@ cat > "${data%/data}/in-head" <<I
 #!/bin/bash
 # in the head: in-head head|run ...
 export PYTHONPATH=$here/head PYTHONDONTWRITEBYTECODE=1 DSMLP_SLURM_SETTINGS=${data%/data}/settings.json SLURM_PREFIX=$HEAD_SLURM DSMLP_SLURM_DATA=$data
+export DSMLP_SLURM_RUN_COMMAND="/bin/bash ${data%/data}/in-head run"
 export DSMLP_SLURM_JOB_PREFIX=probe-$track-j PATH=/opt/conda/bin:/usr/local/bin:/usr/bin:/bin
 exec python3 -m dsmlp_slurm."\$@"
 I

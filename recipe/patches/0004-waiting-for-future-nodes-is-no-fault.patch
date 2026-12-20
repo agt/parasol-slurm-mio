@@ -1,0 +1,32 @@
+Jobs wait in a partition whose nodes are all State=FUTURE: templates for pods that
+are still to come. Slurm tells the user about each of them that nodes are "down,
+drained or reserved". Nothing is. Say what Slurm says about busy nodes: the job
+waits for resources.
+
+--- a/src/slurmctld/job_scheduler.c
++++ b/src/slurmctld/job_scheduler.c
+@@ -1744,6 +1744,9 @@
+ 			 */
+ 			job_ptr->state_reason = WAIT_RESOURCES;
+ 			xfree(job_ptr->state_desc);
++			/* DSMLP: nothing is down, the nodes are still to come */
++			if (!bit_overlap_any(job_ptr->part_ptr->node_bitmap,
++					     future_node_bitmap))
+ 			job_ptr->state_desc =
+ 				xstrdup_printf("Nodes required for job are DOWN, DRAINED%s or reserved for jobs in higher priority partitions",
+ 					       bit_overlap(rs_node_bitmap,
+--- a/src/slurmctld/node_scheduler.c
++++ b/src/slurmctld/node_scheduler.c
+@@ -2778,7 +2778,11 @@
+ 			error_code = ESLURM_REQUESTED_NODE_CONFIG_UNAVAILABLE;
+ 
+ 	} else if (!runable_avail && !nodes_busy) {
+-		error_code = ESLURM_NODE_NOT_AVAIL;
++		/* DSMLP: nothing is down, the nodes are still to come */
++		if (bit_overlap_any(part_ptr->node_bitmap, future_node_bitmap))
++			error_code = ESLURM_NODES_BUSY;
++		else
++			error_code = ESLURM_NODE_NOT_AVAIL;
+ 	} else if (job_ptr->details->req_node_bitmap &&
+ 		   bit_overlap_any(job_ptr->details->req_node_bitmap,
+ 				   rs_node_bitmap)) {

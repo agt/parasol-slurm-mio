@@ -85,7 +85,10 @@ def elements(text):
 
 def name_of(job):
     array = number(job["array_job_id"])
-    return f"{array}_{number(job['array_task_id'])}" if array else str(job["job_id"])
+    if not array:
+        return str(job["job_id"])
+    waiting = list(elements(job["array_task_string"] or ""))    # the last waiting element stays in the array's own record, without an array_task_id
+    return f"{array}_{waiting[0] if len(waiting) == 1 else number(job['array_task_id'])}"
 
 
 class Slurm:

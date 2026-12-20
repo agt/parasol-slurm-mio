@@ -17,6 +17,7 @@ it is needed and closes when the queue is empty.
 | Go ahead? | Yes. The checks as a student, from `dsmlp-login`, with GPUs and in a workspace hold back the release, not the building. The fallback (a private Slurm inside each job, D21) and the date of 29 January are dropped. |
 | How pods are made | The broker creates Kubernetes objects itself. It does not use `launch.sh`, so that the two can change independently. |
 | Workspaces | Every head and job pod runs in a workspace. Without one, or with another than the head's, the command is refused with a message that says what to do. |
+| Paths | Only relative ones. The login node shows a workspace at another place than the pods do, so an absolute path means nothing on the other side. While there is one workspace, the commands run only inside its directory, and say how to get there. |
 | Where the head keeps its data | Under `private/`, the personal home, so that jobs can span workspaces later. At first one workspace serves the head and all its jobs. |
 | How job pods reach the head | A long-lived Service per user, which stays when the head closes or is replaced. |
 | Slurm in the images | Any image that a user names can be assumed to have it, from `/opt/k8s-support` or in the image itself. |
@@ -41,10 +42,11 @@ makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
   is nothing to migrate, no second set of job numbers, and no guide to rewrite.
 - No path through `launch.sh`. Both ways that gate 3 left open are gone, and so
   is the need to merge `feature/launch-in-container` first.
-- No call to AWSEd, and no token handled, if the webhook sets a pod's groups by
-  itself *(being checked)*.
-- One kind of home. `$HOME` is always the workspace and `$HOME/private` the
-  personal home, so the rule for paths has two lines instead of five.
+- No call to AWSEd, and no token handled. The webhook reads two labels,
+  `dsmlp/course` and `dsmlp/user`, and adds the rest by itself: the mounts, the
+  groups, `/opt/k8s-support`, the priority and the deadline.
+- One kind of home and one rule for paths: relative to the directory that the
+  command is typed in, which is inside the workspace.
 - Job images need no patch, and the build has to work in the images, not be
   built for each.
 - Most of stages 2 to 6 and all of D21 fall away.
@@ -100,22 +102,52 @@ confuse programs there.
 **Where things are.** `~/.dsmlp-slurm` on the login node and
 `$HOME/private/.dsmlp-slurm` in the pods are the same directory, readable only
 by the user. It holds the key, `slurm.conf`, Slurm's state, the logs, and the
-job-side scripts, in a directory for each version. The head writes those scripts
+job-side scripts, in a directory for each version of them. The head writes those scripts
 there, so that a job never runs with scripts of another version than the head
 that started it. From the image or `/opt/k8s-support` a job pod needs only Slurm
 and `kubectl`.
 
-**Paths.**
+**Paths.** The workspace is `/dsmlp/<file system>/<workspace>/home/<user>` on the
+login node and `/home/<user>` in a pod. The commands run only from inside the
+workspace that the head uses. The login script sends the place relative to the
+top of the workspace, and the job starts there.
 
-| On the login node | In the pods |
+| Typed | What happens |
 |---|---|
-| the personal home, `~/x` | `$HOME/private/x` |
-| the workspace, `/dsmlp/<file system>/<workspace>/home/<user>/x` | `$HOME/x` |
-| anything else | refused, unless `--chdir` names a directory that exists |
+| in the workspace's directory, or below it | the job runs in the same directory |
+| anywhere else, also in the personal home | refused, with the directory to go to |
+| `--chdir`, `--output`, `--error` and the like with a relative path | used as they are |
+| the same with an absolute path | refused. In a job, where the paths are the right ones, it is allowed |
+| an absolute path inside the job script | cannot be seen reliably, so the guide has to say it |
 
-The login script sends the text of the job script with the command. The head
-never has to find it, which is simpler than the prototype and is needed once a
-job may run in another workspace than the head.
+The directory to go to is taken from the list that the `workspace` command keeps
+(`~/.dsmlp/courses.json`). If that has no path, the message says
+`workspace --cd <workspace>`.
+
+The head takes the user's default workspace when it starts, and keeps it until
+it closes. So somebody in another workspace, with no head running, is sent to
+the default one.
+
+The login script sends the text of the job script with the command, so the head
+never has to find it. Which of the words is the script depends on the options
+before it. The login script guesses, and the parser in the head, which knows all
+options, asks for another word if the guess was wrong.
+
+**A command is run once.** Each request has a number of its own, its length is
+checked, and the reply is kept. When a connection breaks, the login script asks
+again with the same number and gets the kept reply. A new head that finds a
+request sent to the one before it looks for the job with that number; for the few
+commands that cannot be looked up it says that it does not know. The exit status
+of `srun` comes over a connection of its own, and nothing that the user's program
+prints is read.
+
+**In a job** `squeue`, `srun`, `scancel` and the others are Slurm's own, and talk
+to the head through its Service. `sbatch` is the same script as on the login
+node, so that the same job script is accepted in both places; absolute paths are
+right there and allowed. The pods use that script also to bring a lost head back.
+
+**GPU classes.** A pod's class is a label, `gpu-class`. The webhook makes the node
+selector from it, and replaces a selector that the pod brings.
 
 **Versions.** The head must be at least as new as the Slurm of any job image;
 Slurm does not allow the reverse. So the head's image is upgraded first. If an
@@ -132,7 +164,7 @@ without a pod behind it answers at once or lets the caller wait.)*
 | Step | Delivers | Released to |
 |---|---|---|
 | **C0** | The base: the broker makes real workspace pods by itself; the Slurm 26.11.1 build; the cures for the four faults that can lose a user's work, each shown by the test that found it; everything that needs a GPU, tried once | Nobody |
-| **C1** | Jobs of one pod: head, broker, login script, parser in front of `sbatch`, Kubernetes' refusals shown to the user, limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
+| **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the login script and the parser; limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
 | **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning | Everyone |
 | **C3** | Jobs of several pods, as a plain Kubernetes Job, for users who opt in (D11) | Those who opt in |
 | **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27). The opt-in is no longer needed | Everyone, once production has v1.38 |
@@ -163,7 +195,8 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 Before volunteers get it (C1):
 
-- a job from `dsmlp-login`, from the personal home and from the workspace;
+- a job from `dsmlp-login`, in the workspace; and from the personal home the
+  message that says where to go;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
 - a job that waits for hours, and a job and an `srun` that run for hours;
@@ -210,11 +243,12 @@ Slurm does not know these, so the parser or the broker keeps them.
 ## Later: jobs in other workspaces
 
 Prepared from the start: the data is under `private/`, which every workspace
-shows at the same path; each job carries its workspace; the login script sends
-the script's text. Still to solve then: the head cannot see the directories of
-another workspace, so checks of `--chdir` and `--output` move into the job's
-pod, and the same path means another directory in each workspace, which messages
-must say.
+shows at the same path; the place is sent relative to the workspace, whose name
+is known; the login script sends the script's text. The rule "only inside the
+head's workspace" is one function in the login script (`check_place`). Still to
+solve then: the head cannot see the directories of another workspace, so checks
+of `--chdir` and `--output` move into the job's pod, and the same path means
+another directory in each workspace, which messages must say.
 
 ## Risks
 

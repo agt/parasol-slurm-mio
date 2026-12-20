@@ -81,10 +81,10 @@ class FakeSlurm:
         if not group or not element.isdigit():
             return None
         left = [e for e in broker.elements(group["array_task_string"]) if e != int(element)]
+        if not left:
+            return group                                    # as it is in Slurm: the last one keeps the array's own record
         one = {**copy.deepcopy(group), "job_id": int(array) * 100 + int(element), "array_task_string": "", "array_task_id": n(int(element))}
         group["array_task_string"] = ",".join(map(str, left))
-        if not left:
-            del self.jobs[f"{array}_[]"]
         self.jobs[name] = one
         return one
 
@@ -319,6 +319,15 @@ class Life(World):
         self.slurm.job(2000, array_job_id=n(2000), array_task_string="1-5%2", array_max_tasks=n(2))
         self.rounds(3)
         self.assertEqual(sorted(self.kube.jobs), ["slurm-2000-1-t1", "slurm-2000-2-t1"])
+
+    def test_the_last_one_of_an_array(self):
+        self.slurm.job(2000, array_job_id=n(2000), array_task_string="1,2", array_max_tasks=n(0))
+        self.rounds(3)
+        self.assertEqual(sorted(self.kube.jobs), ["slurm-2000-1-t1", "slurm-2000-2-t1"])
+        for gang in list(self.kube.jobs):
+            self.arrive(gang)
+        self.rounds(2)
+        self.assertEqual([j["partition"] for j in self.slurm.jobs.values()], ["pods", "pods"], self.messages)
 
     def test_the_users_share(self):
         self.settings["user_limit"] = {"pods": 2, "cpus": 100, "memory_mb": 10**6, "gpus": 2}

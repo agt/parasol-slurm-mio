@@ -1,0 +1,71 @@
+#!/bin/bash
+# test/live/check.sh LOGIN [CASE ...]: ordinary use, through DIR/login of
+# cluster.sh, on the real cluster. Prints "ok" or "NOT OK" for each case.
+# The private Slurm needs SETTINGS='.job_limit.pods=2'.
+set -u
+login=$(readlink -f "$1"); shift
+work=$HOME/slurm-probes/live-$$; mkdir -p "$work"; cd "$work" || exit 1
+export AT=slurm-probes/live-$$
+# NFS on this machine may say for some seconds that a new file does not exist, unless the directory is read again
+L() { timeout "${T:-120}" "$login" "$@"; local rc=$?; ls -U . > /dev/null; return $rc; }
+small="--mem=256M -t 5"
+bad=0
+ok() { echo "ok      $case"; }
+no() { echo "NOT OK  $case: $*"; bad=$(( bad + 1 )); }
+same() { [[ $1 == "$2" ]] && ok || no "expected $(printf %q "$2"), got $(printf %q "$1")"; }
+state() { L scontrol show job "$1" | grep -o 'JobState=[A-Z_]*' | cut -d= -f2; }
+job() { grep -o '[0-9]*$'; }                                    # from "Submitted batch job N"
+until_state() { local i; for (( i = 0; i < ${3:-60}; i++ )); do [[ $(state "$1") == $2 ]] && return; sleep 1; done; return 1; }
+
+t_wait_code() { L sbatch $small --wait --wrap 'exit 5' > /dev/null; same $? 5; }
+t_fail_state() { j=$(L sbatch $small --wait --wrap 'exit 5' | job); same "$(state "$j")" FAILED; }
+t_output_default() { j=$(L sbatch $small --wait --wrap 'echo hi; echo there >&2' | job); same "$(cat "slurm-$j.out")" $'hi\nthere'; }
+t_directory() { mkdir -p sub; j=$(AT=$AT/sub L sbatch $small --wait --wrap 'pwd' | job); same "$(cat "sub/slurm-$j.out")" "$work/sub"; }
+t_chdir() { mkdir -p sub2; L sbatch $small --wait --chdir sub2 -o out.txt --wrap 'pwd' > /dev/null; same "$(cat sub2/out.txt)" "$work/sub2"; }
+t_script_arguments() { printf '#!/bin/bash\nprintf "<%%s>" "$@"\n' > args.sh; L sbatch $small --wait -o args.out args.sh 'a b' '' "c'd" '$HOME' '*' > /dev/null; same "$(cat args.out)" "<a b><><c'd><\$HOME><*>"; }
+t_environment() { L env MY_VAR='x "y" $z' PATH_LIKE=1 LD_LIBRARY_PATH=/nowhere sbatch $small --export=MY_VAR,PATH_LIKE,LD_LIBRARY_PATH,FROM_LOGIN --wait -o env.out --wrap 'echo "$MY_VAR|$PATH_LIKE|$LD_LIBRARY_PATH|$FROM_LOGIN"' > /dev/null; same "$(cat env.out)" 'x "y" $z|1|/nowhere|yes'; }
+t_export_none() { L env MY_VAR=1 sbatch $small --wait --export=NONE -o none.out --wrap 'echo "[$MY_VAR]$HOME"' > /dev/null; same "$(cat none.out)" "[]$HOME"; }
+t_python() { printf '#!/usr/bin/env python3\nprint(6*7)\n' > p.py; L sbatch $small --wait -o p.out p.py > /dev/null; same "$(cat p.out)" 42; }
+t_script_is_a_copy() { printf '#!/bin/bash\necho first\n' > c.sh; L sbatch $small --wait -o c.out c.sh > /dev/null & sleep 2.5; printf '#!/bin/bash\necho second\n' > c.sh; wait; same "$(cat c.out)" first; }
+t_dependency() { a=$(L sbatch $small -o d1 --wrap 'sleep 3; date +%s%N' | job); L sbatch $small --wait -d "afterok:$a" -o d2 --wrap 'date +%s%N' > /dev/null; (( $(cat d2) > $(cat d1) )) && ok || no "$(cat d1 d2)"; }
+t_dependency_fails() { a=$(L sbatch $small --wrap 'exit 1' | job); b=$(L sbatch $small -d "afterok:$a" --kill-on-invalid-dep=yes --wrap true | job); until_state "$b" CANCELLED && ok || no "$(state "$b")"; }
+t_array() { L sbatch $small --wait -a 1-3 -o 'a%a.out' --wrap 'echo $SLURM_ARRAY_TASK_ID' > /dev/null; same "$(cat a1.out a2.out a3.out)" $'1\n2\n3'; }
+t_cancel_waiting() { j=$(L sbatch $small -H --wrap true | job); L scancel "$j"; same "$(state "$j")" CANCELLED; }
+t_cancel_running() { j=$(L sbatch $small -o can.out --wrap 'trap "echo got it; exit 0" TERM; echo up; sleep 300 & wait' | job); until_state "$j" RUNNING; sleep 2; L scancel "$j"; until_state "$j" CANCELLED 30; sleep 1; same "$(state "$j") $(head -1 can.out)" "CANCELLED up"; }
+t_time_limit() { j=$(L sbatch --mem=256M -t 1 --wait -o tl.out --wrap 'sleep 400' | job); same "$(state "$j")" TIMEOUT; }
+t_srun_code() { L srun $small bash -c 'exit 9' 2> /dev/null; same $? 9; }
+t_srun_streams() { L srun $small bash -c 'echo out; echo err >&2' > o 2> e; grep -qx out o && ! grep -q err o && grep -qx err e && ok || no "$(cat o) / $(cat e)"; }
+t_srun_binary() { head -c 30000000 /dev/urandom > bin.in; L srun $small cat < bin.in > bin.out 2> bin.err; cmp -s bin.in bin.out && ok || no "$(ls -l bin.in bin.out; tail -3 bin.err)"; }
+t_srun_interrupt() { ( exec timeout -s INT 25 "$login" srun $small bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n bash) ]] && ok || no "$(L squeue)"; }
+t_srun_killed() { "$login" srun $small -J killme sleep 300 > /dev/null 2>&1 & p=$!; for i in {1..40}; do [[ -n $(L squeue -h -t R -n killme) ]] && break; sleep 1; done; pkill -KILL -P $p; kill -KILL $p; for i in {1..60}; do [[ -z $(L squeue -h -n killme) ]] && { ok; return; }; sleep 1; done; no "$(L squeue)"; }
+t_pty() { out=$(TERM=vt220 T=90 script -qec "stty rows 33 cols 99; $login srun $small --pty bash -c 'tty; stty size; echo \$TERM'" /dev/null < /dev/null | tr -d '\r'); [[ $out == *"/dev/pts/"* && $out == *"33 99"* && $out == *vt220* ]] && ok || no "$out"; }
+t_salloc() { out=$(L salloc $small srun hostname 2> sal.err); [[ $out == *-0 ]] && ok || no "$out $(cat sal.err)"; }
+t_salloc_shell() { out=$(printf 'echo "in $SLURM_JOB_ID"; srun echo step; exit 4\n' | L salloc $small bash 2> sals.err); rc=$?; [[ $out == *"in 1"* && $out == *step* && $rc == 4 ]] && ok || no "rc=$rc $out $(cat sals.err)"; }
+t_two_pods() { L sbatch $small --wait -N 2 -o two.out --wrap 'srun hostname | sort; srun -N1 -n1 echo one' > /dev/null; same "$(sed 's/.*-//' two.out)" $'0\n1\none'; }
+t_steps() { L sbatch --mem=512M -c 1 -n 2 -t 5 --wait -o st.out --wrap 'srun -n1 --exact --mem=100M echo a & srun -n1 --exact --mem=100M echo b & wait' > /dev/null; same "$(sort st.out)" $'a\nb'; }
+t_from_a_job() { L sbatch $small --wait -o in.out --wrap 'squeue -h -j $SLURM_JOB_ID -o "%i %T"; echo "echo inner" > inner.sh; sed -i "1i #!/bin/bash" inner.sh; sbatch --mem=256M -t 5 -p nosuch -o $PWD/inner.out inner.sh; scontrol show job $SLURM_JOB_ID | grep -c ^JobId' > /dev/null; for i in {1..30}; do [[ -s inner.out ]] && break; sleep 1; done; [[ $(cat inner.out) == inner && $(cat in.out) == *RUNNING*Submitted*1 ]] && ok || no "$(cat in.out inner.out)"; }
+t_hold_release() { j=$(L sbatch $small -H -o h.out --wrap 'echo x' | job); sleep 4; [[ $(state "$j") == PENDING ]] || no "did not hold"; L scontrol release "$j"; until_state "$j" COMPLETED && ok || no "$(state "$j")"; }
+t_update() { j=$(L sbatch $small -H --wrap true | job); L scontrol update jobid="$j" jobname="new name" timelimit=7; r=$(L scontrol show job "$j"); L scancel "$j"; [[ $r == *"JobName=new name"* && $r == *TimeLimit=00:07:00* ]] && ok || no "$r"; }
+t_requeue() { j=$(L sbatch $small --requeue -o rq.out --open-mode=append --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 100' | job); until_state "$j" RUNNING; sleep 2; L scontrol requeue "$j"; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(grep ^run rq.out | tr '\n' '|')" "run 0|run 1|"; }
+t_memory() { j=$(L sbatch --mem=256M -t 5 --wait -o m.out --wrap 'python3 -c "x=bytearray(900000000); print(len(x))"' | job); s=$(state "$j"); r=$(L squeue -t all -h -j "$j"); [[ $s != COMPLETED && $r == *"Out of memory"* ]] && ok || no "$s $r"; }
+t_sattach() { j=$(L sbatch $small -o at.out --wrap 'srun -n1 bash -c "for i in {1..30}; do echo tick \$i; sleep 1; done"' | job); until_state "$j" RUNNING; sleep 3; out=$(T=10 L sattach "$j.0" 2>&1); L scancel "$j"; [[ $out == *tick* ]] && ok || no "$out"; }
+t_sstat() { j=$(L sbatch $small --wrap 'srun sleep 60' | job); until_state "$j" RUNNING; sleep 12; out=$(L sstat -n -j "$j.0" -o JobID,MaxRSS 2>&1); L scancel "$j"; [[ $out == *"$j.0"* ]] && ok || no "$out"; }
+t_sinfo() { out=$(L sinfo -h 2>&1); [[ $? == 0 && $out != *template* ]] && ok || no "$out"; }
+t_watch() { out=$(T=6 L squeue -i 2 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
+t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 0 )) && grep -q 'no-such-option' bo && ok || no "rc=$rc $(cat bo)"; }
+t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc != 0 )) && ok || no "$out"; }
+t_absolute() { for o in "--chdir=/x" "-o /x/y" "-e /x/y"; do out=$(L sbatch $o $small --wrap true 2>&1) && { no "$o accepted"; return; }; done; ok; }
+
+all=$(declare -F | sed -n 's/^declare -f t_//p')
+# the cases do not depend on each other: four at a time
+run_one() { case=$1; "t_$1"; }
+n=0
+for c in ${*:-$all}; do
+    while (( $(jobs -rp | wc -l) >= ${PARALLEL:-4} )); do wait -n; done
+    ( mkdir -p "$work/$c"; cd "$work/$c" || exit; work=$work/$c AT=$AT/$c; run_one "$c" ) > "$work/$c.result" 2>&1 &
+    n=$(( n + 1 ))
+done
+wait
+cat "$work"/*.result
+echo "$(cat "$work"/*.result | grep -c '^ok') of $n ok; files in $work"
+! grep -q '^NOT OK' "$work"/*.result

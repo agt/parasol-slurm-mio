@@ -5,6 +5,8 @@
 
 # The addresses of the job's nodes, from slurmctld, which has them from their registration
 if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
+    source "$(dirname "$0")/common.sh"
+    find_slurm                              # Slurm gives this program another PATH than the job's
     timeout 5 scontrol -o show node "$SLURM_JOB_NODELIST" 2>/dev/null |
         sed -nE 's/^NodeName=(\S+) .* NodeAddr=([0-9.]+) .*/\2 \1/p' > /tmp/slurm/hosts.$$
     [[ -s /tmp/slurm/hosts.$$ ]] && mv /tmp/slurm/hosts.$$ /tmp/slurm/hosts

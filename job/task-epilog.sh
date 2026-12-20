@@ -3,6 +3,8 @@
 # reported: are all pods of the job still there? mpirun returns 0 when it loses
 # one, and a ruined run would count as completed. Here the node goes down first.
 [[ ${SLURM_NNODES:-1} -gt 1 && -n ${SLURM_JOB_NODELIST:-} && -z ${SLURM_STEP_ID:-} ]] || exit 0        # srun's own steps notice by themselves
+source "$(dirname "$0")/common.sh"
+find_slurm                                  # Slurm gives this program another PATH than the job's
 dead=()
 for node in $(scontrol show hostnames "$SLURM_JOB_NODELIST"); do
     timeout 3 bash -pc ": < /dev/tcp/$node/6818" 2>/dev/null || dead+=("$node")

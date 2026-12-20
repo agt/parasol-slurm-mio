@@ -86,9 +86,12 @@ class Head:
             shutil.rmtree(to + ".new", ignore_errors=True)
             shutil.copytree(JOB_SCRIPTS, to + ".new")
             shutil.copy2(CLIENT, to + ".new/dsmlp-slurm")
+            os.mkdir(to + ".new/bin")                       # before Slurm's commands in a job's PATH: sbatch there has the same rules as on the login node
+            os.symlink("../dsmlp-slurm", to + ".new/bin/sbatch")
             os.rename(to + ".new", to)
         c = self.cluster
-        conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n")
+        conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n"
+                   f"RUN=({os.environ.get('DSMLP_SLURM_RUN_COMMAND', 'dsmlp-slurm-run')})\n")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state
