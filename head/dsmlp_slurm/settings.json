@@ -15,5 +15,6 @@
     "notice_seconds": 30,
     "partial_wait_seconds": 600,
     "deadline_margin_seconds": 120,
-    "labels": {}
+    "labels": {},
+    "job_env": {}
 }

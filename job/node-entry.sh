@@ -14,6 +14,7 @@ mkdir -p -m 700 /tmp/slurm/conf
 cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slurm/conf/slurm.key || exit 1
 {
     cat "$DATA/slurm.conf"
+    [[ -d $SLURM_PREFIX/lib/slurm ]] && echo "PluginDir=$SLURM_PREFIX/lib/slurm"    # where it is here, not where it was built to be
     # With the names of the gang as ordinary nodes, srun in the job asks DNS and the hosts file for addresses, and never the head
     echo "NodeName=$gang-[0-$(( DSMLP_SLURM_PODS - 1 ))] CPUs=1"
 } > "$SLURM_CONF"
@@ -35,7 +36,7 @@ export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
 env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
 
 run() {                                     # with default signals, or Ctrl-C would be dead in every job
-    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -Z -D -b -N "$me" --conf "$DSMLP_SLURM_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
+    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$DSMLP_SLURM_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
     slurmd=$!
 }
 steps() { pgrep -f '^slurmstepd: ' > /dev/null; }
@@ -80,5 +81,7 @@ while kill -0 $slurmd 2>/dev/null; do
     fi
 done
 wait $slurmd; rc=$?
-log "slurmd ended by itself with $rc: $(tail -2 "$DATA/log/slurmd.$me.log")"
+why="slurmd ended by itself with $rc: $(tail -n 2 "$DATA/log/slurmd.$me.log")"
+log "$why"
+echo "$why" > /dev/termination-log             # the broker shows it to the user
 exit 1

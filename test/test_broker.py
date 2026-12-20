@@ -92,6 +92,7 @@ class FakeSlurm:
 class FakeKube:
     def __init__(self, world):
         self.world, self.jobs, self.pods, self.deleted, self.refusal, self.away, self.events = world, {}, [], [], "", False, []
+        self.trouble = False
 
     def list_jobs(self, labels):
         if self.away:
@@ -105,6 +106,8 @@ class FakeKube:
         return self.events
 
     def create_job(self, manifest):
+        if self.trouble:
+            raise Trouble("503")
         if self.refusal:
             return self.refusal
         name = manifest["metadata"]["name"]
@@ -283,6 +286,15 @@ class Life(World):
         self.rounds(3)
         self.assertTrue(self.slurm.jobs["1000"]["hold"])
         self.assertIn("denied the request: no", self.slurm.jobs["1000"]["admin_comment"])
+
+    def test_an_outage_of_kubernetes_is_not_the_jobs_fault(self):
+        self.kube.trouble = True
+        self.slurm.job(1000)
+        self.rounds(50)
+        self.assertFalse(self.slurm.jobs["1000"]["hold"])
+        self.kube.trouble = False
+        self.rounds()
+        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t1"])
 
     def test_the_pods_are_refused_later(self):
         self.slurm.job(1000)

@@ -13,7 +13,7 @@
 #   DATA       its directory: $HOME/.dsmlp-slurm on the login node
 #   MANIFEST   the Kubernetes objects to create, with @NAMES@ to fill in
 #   IMAGE      of the head
-# and may set SLURM_USER, NAMESPACE, and WORKSPACES for tests.
+# and may set user, NAMESPACE, and WORKSPACES (for tests, and in pods).
 
 name=${0##*/} tool=$name
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -107,7 +107,7 @@ delete_job() {
 # Return when exactly one head is ready. The name of its Job is the lock: of
 # ten callers one creates it, and nine are told that it exists.
 start_head() {
-    local uid gone ended active ending failed until=$(( SECONDS + ${START_LIMIT:-300} )) told=""
+    local uid gone ended active ending failed until=$(( SECONDS + ${START_LIMIT:-300} )) told="" failures=0 why
     while :; do
         find_head && [[ -n $pod ]] && return 0
         (( SECONDS < until )) || die "your Slurm did not start within ${START_LIMIT:-300} seconds. $(k get pods -l "$labels" 2>&1 | tail -3)"
@@ -126,6 +126,8 @@ start_head() {
         elif [[ $ended == *Complete* || $ended == *Failed* ]]; then
             delete_job "$uid"
         elif (( ${active:-0} + ${ending:-0} == 0 && ${failed:-0} > 0 )); then
+            why=$(k get pods -l "$labels" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].state.terminated.message}{"\n"}{end}' 2>/dev/null | grep . | tail -5)
+            [[ -n $why ]] && (( ++failures >= 3 )) && die "your Slurm does not start: $why"
             delete_job "$uid"                               # Kubernetes would wait longer each time before it tries again
         else
             k wait "job/$CLUSTER-head" --for='jsonpath={.status.ready}=1' --timeout=10s >/dev/null 2>&1 && continue

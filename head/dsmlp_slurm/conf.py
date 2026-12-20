@@ -72,6 +72,11 @@ def slurm_conf(cluster, settings):
     return "\n".join(lines) + "\n"
 
 
+def plugin_dir(prefix):
+    """Slurm looks for its plugins where it was built to be. Ours may be elsewhere."""
+    return f"PluginDir={prefix}/lib/slurm\n" if os.path.isdir(prefix + "/lib/slurm") else ""
+
+
 def write(path, text, mode=0o600):
     """Whole or not at all."""
     data = text if isinstance(text, bytes) else text.encode()

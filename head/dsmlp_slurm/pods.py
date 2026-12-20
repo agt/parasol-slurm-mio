@@ -27,7 +27,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
         limits["nvidia.com/gpu"] = requests["nvidia.com/gpu"] = str(shape.gpus)
     scripts = f"{cluster['data']}/job/{cluster['version']}"
     env = {"USER": cluster["user"], "SHELL": "/bin/bash", "DSMLP_SLURM_DATA": cluster["data"], "DSMLP_SLURM_NODE": node,
-           "DSMLP_SLURM_PODS": shape.pods, "DSMLP_SLURM_GPUS": shape.gpus, "DSMLP_SLURM_GPU_TYPE": shape.gpu_type, "DSMLP_SLURM_JOB": sid}
+           "DSMLP_SLURM_PODS": shape.pods, "DSMLP_SLURM_GPUS": shape.gpus, "DSMLP_SLURM_GPU_TYPE": shape.gpu_type, "DSMLP_SLURM_JOB": sid,
+           **settings["job_env"]}
     container = {
         "name": "job",
         "image": marks.get("image") or settings["default_image"],

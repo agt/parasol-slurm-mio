@@ -6,6 +6,8 @@ Anything else: Kubernetes makes a new pod.
 """
 import contextlib
 import fcntl
+import glob
+import hashlib
 import json
 import os
 import re
@@ -86,7 +88,7 @@ class Head:
             shutil.copy2(CLIENT, to + ".new/dsmlp-slurm")
             os.rename(to + ".new", to)
         c = self.cluster
-        conf.write(to + "/client.conf", f"WHERE=pod CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n")
+        conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state
@@ -108,7 +110,7 @@ class Head:
             shutil.copy2(f"{self.data}/{name}", f"{LOCAL}/conf/{name}")
         # This pod's own name, not the Service's, or slurmctld could not call back a srun or salloc that waits in this pod
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
-        conf.write(LOCAL + "/conf/slurm.conf", text)
+        conf.write(LOCAL + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
         os.environ["SLURM_CONF"] = LOCAL + "/conf/slurm.conf"
 
     def start_slurmctld(self):
@@ -118,7 +120,10 @@ class Head:
         self.started = time.monotonic()
         while not slurm.answers():
             if self.ctld.poll() is not None:
-                log("slurmctld ended at its start:", "".join(open(self.data + "/log/slurmctld.log").readlines()[-5:]))
+                last = "".join(open(self.data + "/log/slurmctld.log").readlines()[-5:])
+                log("slurmctld ended at its start:", last)
+                with contextlib.suppress(OSError), open("/dev/termination-log", "w") as f:     # where the login script finds it
+                    f.write(last)
                 return False
             time.sleep(0.1)
         log("slurmctld answers")
@@ -150,7 +155,7 @@ class Head:
         keep = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "LD_PRELOAD", "SLURM_CONF", "POD_NAME")
         self.env = {k: v for k, v in os.environ.items() if k in keep or k.startswith("NSS_WRAPPER_")}
         # The last column is the broker's message: why the job waits, or why it failed
-        self.env["SQUEUE_FORMAT2"] = ("JobArrayID:.14 ,Partition:.6 ,Name:.10 ,StateCompact:.3 ,TimeUsed:.9 ,NumNodes:.6 ,ReasonList:30 ,admin_comment:200")
+        self.env["SQUEUE_FORMAT2"] = ("JobArrayID:.14 ,Partition:.6 ,Name:.10 ,StateCompact:.3 ,TimeUsed:.9 ,NumNodes:.6 ,NodeList:.20 ,Reason:16 ,admin_comment:-1")
         self.cancel_orphans()
         conf.write(f"{RUN}/env.json", json.dumps(self.env))
         conf.write(self.data + "/workspace", self.cluster["workspace"] + "\n")
@@ -242,8 +247,12 @@ class Head:
 
 
 def script_version():
-    with open(os.path.join(JOB_SCRIPTS, "VERSION")) as f:
-        return f.read().strip()
+    """Changes with every change of the scripts, so that nobody has to think of it."""
+    digest = hashlib.sha256()
+    for path in sorted(glob.glob(JOB_SCRIPTS + "/*")) + [CLIENT]:
+        with open(path, "rb") as f:
+            digest.update(f.read())
+    return digest.hexdigest()[:12]
 
 
 if __name__ == "__main__":

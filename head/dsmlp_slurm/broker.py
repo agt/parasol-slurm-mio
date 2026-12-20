@@ -59,7 +59,8 @@ def last_words(pod):
     why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
     if why == "OOMKilled":
         return f"Out of memory: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}. Ask for more with --mem"
-    return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')} {pod['status'].get('message') or ''}".strip()
+    message = " ".join((pod["status"].get("message") or ended.get("message") or "").split())[-300:]
+    return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')}{message and ': ' + message}"
 
 
 def marks_of(job):
@@ -392,7 +393,11 @@ class Broker:
             if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
                 continue
             manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own))
-            refusal = self.kube.create_job(manifest)
+            try:
+                refusal = self.kube.create_job(manifest)
+            except Trouble:                                     # not a verdict, and not the job's fault: the next round tries the same name again
+                self.update(f"jobid={sid}", marks_text(job, "-", serial - 1, int(marks.get("bad", 0)), own))
+                raise
             self.log(f"job {sid} [{(job['submit_line'] or '')[:110]}] -> {gang}: {shape} {refusal}")
             if refusal:
                 self.update(f"jobid={sid}", marks_text(job, "-", serial, 0, own))
