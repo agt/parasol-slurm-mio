@@ -210,7 +210,31 @@ As of 20 December 2026, on the production cluster, as a student, with Slurm
 26.11.1. The login node was imitated from a pod; nothing has run on
 `dsmlp-login` itself yet.
 
-@@STATUS@@
+**The four faults that could lose work** (`test/live/faults.sh`):
+
+| Fault | What was done | Result |
+|---|---|---|
+| 1. Running pods deleted when `slurmctld` restarts | `slurmctld` killed 100 times during one job of two pods | The job ended `COMPLETED`; no pod lost, no gap in its output |
+| | The whole head deleted 10 times | 10 of 10 jobs went on, and a new head took over |
+| 2. `--export=NAME=value` breaks a submission | 12 names that the scripts or Slurm use themselves, such as `PATH`, `HOME` and `BASH_ENV`, set on the command line and in the environment | All reach the job as given, and no submission is disturbed |
+| 3. Half a script is submitted | A script of 3 MB sent 100 times; 62 connections cut on the way | Each job exists once, with its whole script |
+| 4. `srun` runs twice | 100 runs, 82 cuts | None ran twice. 28 were not disturbed; 72 ended with a message that the connection was lost |
+
+**The rest:**
+
+| What | Result |
+|---|---|
+| 41 everyday cases: scripts, `--wrap`, standard input, steps, arrays, dependencies, `--wait`, `scancel`, `squeue` and `sinfo` formats, time limits, commands inside a job, messages for what is refused | All pass |
+| GPUs: one; two, one for each task; two pods with one each; none; a class; PyTorch computing on one | All pass |
+| Lost pods: killed, killed with `--requeue`, removed gently, one of two killed | All pass |
+| Ten first commands at once with no head running | One head; all ten answered |
+| The head closes when idle, and opens again with its history | Passes |
+| From a first command with no head to an accepted `sbatch` | About 18 seconds |
+| From the making of the pods to the running job, image already there | About 4 seconds |
+
+**Not tried yet:** `dsmlp-login` itself; a second user; a course that `agt` is
+not in; jobs and waits of hours; a real preemption or a lost node; the two
+Dockerfiles, because there is no Docker here (their script was run by hand).
 
 ## Checks before a release
 
