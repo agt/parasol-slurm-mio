@@ -6,16 +6,23 @@
 #
 # All its objects are called probe-TRACK-... and carry the label
 # slurm-probe=TRACK, its data is in ~/private/slurm-probes/TRACK/data. Settings:
-#   HEAD_SLURM, JOB_SLURM   directories with a Slurm, patched and as published
+#   HEAD_SLURM, JOB_SLURM   directories with a Slurm, patched and as published. By default
+#                           the newest ~/slurm-probes/t*/slurm-VERSION-patched, and slurm-VERSION beside it
 #   HEAD_IMAGE              any image with bash and python3
 #   IDLE                    seconds until the head closes (default 1800)
 #   SETTINGS                a jq filter for head/slurm_mio/settings.json
+#   COURSE                  the workspace. By default this pod's own label dsmlp/course
 set -euo pipefail
 track=$1 dir=$(mkdir -p "$2" && cd "$2" && pwd) here=$(cd "$(dirname "$0")/../.." && pwd)
 user=${PARASOL_TEST_USER:-$(basename "$HOME")} course=${COURSE:-$(sed -n 's/^dsmlp\/course="\(.*\)"/\1/p' /etc/podinfo/labels 2>/dev/null || true)}
+# The webhook may put only the annotations into /etc/podinfo; the pod's labels are still known to Kubernetes
+[[ -n $course ]] || course=$(kubectl get pod "$(hostname)" -o jsonpath='{.metadata.labels.dsmlp/course}' 2>/dev/null || true)
 course=${course:?set COURSE}
 probes=$HOME/slurm-probes
-HEAD_SLURM=${HEAD_SLURM:-$probes/t34/slurm-26.11.1-patched} JOB_SLURM=${JOB_SLURM:-$probes/t34/slurm-26.11.1}
+HEAD_SLURM=${HEAD_SLURM:-$(ls -d "$probes"/t*/slurm-*-patched 2>/dev/null | sort -V | tail -n 1 || true)}
+JOB_SLURM=${JOB_SLURM:-${HEAD_SLURM%-patched}}
+[[ -x $HEAD_SLURM/sbin/slurmctld && -x $JOB_SLURM/sbin/slurmd ]] || { echo "set HEAD_SLURM and JOB_SLURM: no Slurm builds found in $probes/t*/" >&2; exit 1; }
+echo "Slurm for the head: $HEAD_SLURM; for the jobs: $JOB_SLURM" >&2
 HEAD_IMAGE=${HEAD_IMAGE:-ghcr.io/ucsd-ets/scipy-ml-notebook:stable}
 data=$HOME/private/slurm-probes/$track/data
 mkdir -p "$dir/bin" "$dir/home" "$dir/dsmlp/fs/$course/home" "${data%/data}"

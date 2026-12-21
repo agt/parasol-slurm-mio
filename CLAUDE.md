@@ -31,7 +31,8 @@ tests wait 20 seconds or more. The four tests of `test_settings.SameAsLaunchSh` 
 about 200 characters; do not reformat.
 
 The live checks run only on the real cluster: from a pod in the user's namespace, with `kubectl`, with built Slurm trees
-in `HEAD_SLURM` and `JOB_SLURM`, and with `COURSE` set or `/etc/podinfo/labels` present.
+in `HEAD_SLURM` and `JOB_SLURM` (by default the newest `~/slurm-probes/t*/slurm-VERSION-patched` and `slurm-VERSION`),
+and with the workspace in `COURSE` (by default the pod's own label `dsmlp/course`).
 
 ```sh
 SETTINGS='.job_limit.pods=2' test/live/cluster.sh TRACK DIR   # a private Slurm from this working copy; prints DIR/login
