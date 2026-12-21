@@ -13,7 +13,7 @@ bad=0
 no() { echo "NOT OK  $*"; bad=$(( bad + 1 )); }
 job() { grep -o '[0-9]*$'; }
 state() { L scontrol show job "$1" | grep -o 'JobState=[A-Z_]*' | cut -d= -f2; }
-head_pod() { kubectl get pods -n "$user" -l "slurm-probe=$track,dsmlp-slurm/role=head" --field-selector=status.phase=Running -o name | head -1; }
+head_pod() { kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --field-selector=status.phase=Running -o name | head -1; }
 
 # A kubectl that breaks: the first line of DIR/break says after how many
 # milliseconds its connection is cut, and is used up. Without one it is the real one.
@@ -142,9 +142,9 @@ P
 # The first command of the day, ten times at once; and idle closing. Needs IDLE=20 for cluster.sh, so it runs only when named
 f_open() {
     local i n rc=0 j k
-    kubectl delete job -n "$user" -l "slurm-probe=$track,dsmlp-slurm/role=head" --ignore-not-found > /dev/null
+    kubectl delete job -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
     for i in {1..10}; do { L squeue > "open$i.out" 2> "open$i.err"; echo $? > "open$i.rc"; } & done; wait
-    n=$(kubectl get pods -n "$user" -l "slurm-probe=$track,dsmlp-slurm/role=head" --field-selector=status.phase=Running -o name | wc -l)
+    n=$(kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --field-selector=status.phase=Running -o name | wc -l)
     [[ $(cat open*.rc | sort -u) == 0 && $n == 1 ]] && echo "ok      open: ten at once, one head" || no "open: $n heads; $(cat open*.err | sort | uniq -c)"
     j=$(L sbatch $small -t 1 -o o.out --wrap 'echo first' | job)
     for i in {1..90}; do [[ -e $data/closed ]] && break; sleep 2; ls "$data" > /dev/null; done

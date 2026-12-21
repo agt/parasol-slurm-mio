@@ -111,7 +111,7 @@ class Slurm:
 class Broker:
     def __init__(self, cluster, settings, slurm_, kube, log, now=time.time):
         self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
-        self.labels = "dsmlp-slurm/cluster=" + cluster["name"]
+        self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
         self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
 
@@ -159,10 +159,10 @@ class Broker:
         """Look at everything once and do what is next. Raises Away or Trouble
         when an answer is missing; then nothing was decided on half a view.
         Returns whether there is anything to wait for."""
-        gangs = {k["metadata"]["name"]: k for k in self.kube.list_jobs(self.labels + ",dsmlp-slurm/role=job")}         # Kubernetes first, then Slurm
+        gangs = {k["metadata"]["name"]: k for k in self.kube.list_jobs(self.labels + ",slurm-mio/role=job")}         # Kubernetes first, then Slurm
         pods = {}
-        for p in self.kube.list_pods(self.labels + ",dsmlp-slurm/role=job"):
-            pods.setdefault(p["metadata"]["labels"].get("dsmlp-slurm/gang"), {})[index_of(p)] = p
+        for p in self.kube.list_pods(self.labels + ",slurm-mio/role=job"):
+            pods.setdefault(p["metadata"]["labels"].get("slurm-mio/gang"), {})[index_of(p)] = p
         everything = [j for j in self.slurm.show("job") if j["partition"] in ("batch", "pods")]
         jobs = [j for j in everything if set(j["job_state"]) & LIVE]
         self.nodes = {n["name"]: n for n in self.slurm.show("node") if "DYNAMIC_NORM" in n["state"]}
@@ -287,7 +287,7 @@ class Broker:
         broken = [n for n in have if set(self.nodes[n]["state"]) & BAD_NODE]
         all_run = len(mine) == shape.pods and all(phase(p) == "Running" for p in mine.values())
         features = " ".join(re.findall(r"[\w.-]+", marks.get("user", "")))
-        changed = manifest and manifest["metadata"]["annotations"]["dsmlp-slurm/request"] != f"{shape} {features}".strip()
+        changed = manifest and manifest["metadata"]["annotations"]["slurm-mio/request"] != f"{shape} {features}".strip()
 
         why, fault, final, text = "", False, False, ""          # why the pods are given back; whether that counts as a failure; whether it is hopeless
         if manifest and not moved:
@@ -453,7 +453,7 @@ class Broker:
             ended[name_of(job)] = job
             array_known.add(number(job["array_job_id"]))
         for gang, manifest in list(self.going.items()):
-            sid = manifest["metadata"]["labels"]["dsmlp-slurm/job"].replace("-", "_")
+            sid = manifest["metadata"]["labels"]["slurm-mio/job"].replace("-", "_")
             known = gang in self.live or sid in ended
             unknown_for = self.lasting("unknown " + gang, not known)
             if gang in self.live:

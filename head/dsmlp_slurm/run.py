@@ -1,6 +1,6 @@
 """The head's side of every command that a user types.
 
-The script on the login node (client/dsmlp-slurm) starts this with
+The script on the login node (client/slurm-mio) starts this with
 "kubectl exec", in one of three ways:
 
     call            The command, its environment and the job script come as one
@@ -32,7 +32,7 @@ import time
 
 from . import frames, options, settings, slurm, submit
 
-RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/dsmlp-slurm")
+RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/slurm-mio")
 LIVE = ("srun", "salloc", "sattach")
 COMMANDS = LIVE + ("sbatch", "squeue", "scancel", "scontrol", "sinfo", "sstat")
 LOOKING = ("squeue", "sinfo", "sstat")          # does not keep an idle head open

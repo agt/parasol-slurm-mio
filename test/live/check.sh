@@ -60,11 +60,11 @@ t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
 t_no_such_image() { printf '#!/bin/bash\n#SBATCH --image=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
 
-pod_of() { kubectl get pods -l "dsmlp-slurm/job=$1,slurm-probe=${TRACK:-$(basename "$(dirname "$login")")}" -o name | head -1; }
+pod_of() { kubectl get pods -l "slurm-mio/job=$1,slurm-probe=${TRACK:-$(basename "$(dirname "$login")")}" -o name | head -1; }
 t_pod_killed() { j=$(L sbatch $small -o pk.out --wrap 'echo up; sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING ]] && break; sleep 1; done; r=$(L squeue -t all -h -j "$j"); [[ $s == NODE_FAIL && $r == *"Pod lost"* || $r == *"it was deleted"* ]] && ok || no "$s $r"; }
 t_pod_killed_requeue() { j=$(L sbatch $small --requeue --open-mode=append -o pr.out --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep ^run pr.out | tr '\n' '|')" "COMPLETED run 0|run 1|"; }
 t_pod_deleted_gently() { j=$(L sbatch $small --requeue --open-mode=append -o pg.out --wrap 'trap "echo warned; exit 1" TERM; echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || { sleep 300 & wait; }' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --wait=false > /dev/null; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep -E '^(run|warned)' pg.out | tr '\n' '|')" "COMPLETED run 0|warned|run 1|"; }
-t_one_of_two_pods_killed() { j=$(L sbatch $small -N 2 -o p2.out --wrap 'srun sh -c "echo up; sleep 300"; echo after' | job); until_state "$j" RUNNING; sleep 5; kubectl delete "$(kubectl get pods -l "dsmlp-slurm/job=$j,batch.kubernetes.io/job-completion-index=1,slurm-probe=$(basename "$(dirname "$login")")" -o name)" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING && $s != COMPLETING ]] && break; sleep 1; done; sleep 8; [[ $s == NODE_FAIL && -z $(pod_of "$j") ]] && ok || no "$s $(pod_of "$j") $(cat p2.out)"; }
+t_one_of_two_pods_killed() { j=$(L sbatch $small -N 2 -o p2.out --wrap 'srun sh -c "echo up; sleep 300"; echo after' | job); until_state "$j" RUNNING; sleep 5; kubectl delete "$(kubectl get pods -l "slurm-mio/job=$j,batch.kubernetes.io/job-completion-index=1,slurm-probe=$(basename "$(dirname "$login")")" -o name)" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING && $s != COMPLETING ]] && break; sleep 1; done; sleep 8; [[ $s == NODE_FAIL && -z $(pod_of "$j") ]] && ok || no "$s $(pod_of "$j") $(cat p2.out)"; }
 
 # With GPUs; only when named: check.sh LOGIN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
 g="--mem=4G -t 5"
@@ -81,7 +81,7 @@ for i in range(300):
 print("trained", loss.item() < 0.05, torch.cuda.device_count(), os.cpu_count())
 P
     printf '#!/bin/bash\n#SBATCH --gres=gpu:1 --cpus-per-task=2 --mem=8G -t 10 -o t.out\npython t.py\n' > t.sh; L sbatch --wait t.sh > /dev/null; [[ $(cat t.out) == *"trained True 1 "* ]] && ok || no "$(tail -3 t.out)"; }
-t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --wrap true | job); sleep 6; c=$(kubectl get pods -l "dsmlp-slurm/job=$j" -o jsonpath='{.items[0].spec.nodeSelector.gpu-class}'); L scancel "$j"; same "$c" medium; }
+t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --wrap true | job); sleep 6; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.nodeSelector.gpu-class}'); L scancel "$j"; same "$c" medium; }
 
 all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_')
 # the cases do not depend on each other: four at a time

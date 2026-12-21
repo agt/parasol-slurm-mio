@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
         cls.server.close()
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="dsmlp-slurm-test.")
+        self.dir = tempfile.mkdtemp(prefix="slurm-mio-test.")
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         d = self.dir
         self.pod_home = f"{d}/pod/home"
@@ -50,7 +50,7 @@ class Base(unittest.TestCase):
         os.symlink(self.workspace, self.pod_home)
         self.fake = f"{d}/fake"
         for tool in ("sbatch", "squeue", "srun", "scancel", "scontrol", "salloc", "sinfo"):
-            os.symlink(HERE + "/../client/dsmlp-slurm", f"{d}/bin/{tool}")
+            os.symlink(HERE + "/../client/slurm-mio", f"{d}/bin/{tool}")
         self.write("data/workspace", "ORG_A\n")
         self.write("data/head", "head-1\n")
         self.write("fake/pod", "head-1")

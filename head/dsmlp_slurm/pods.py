@@ -13,7 +13,7 @@ DNS = "cluster.local"
 def job_manifest(name, sid, shape, marks, cluster, settings, features):
     """"sid" is the Slurm job, "marks" what submit.py stored with it."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
-              "dsmlp-slurm/cluster": cluster["name"], "dsmlp-slurm/role": "job", "dsmlp-slurm/job": sid.replace("_", "-"), "dsmlp-slurm/gang": name}
+              "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
     if gpu_class := marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
         labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
@@ -56,7 +56,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     return {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": name, "namespace": cluster["namespace"], "labels": labels,
-                     "annotations": {"dsmlp-slurm/shape": str(shape), "dsmlp-slurm/request": " ".join([str(shape), *features])}},
+                     "annotations": {"slurm-mio/shape": str(shape), "slurm-mio/request": " ".join([str(shape), *features])}},
         "spec": {
             "completionMode": "Indexed", "completions": shape.pods, "parallelism": shape.pods,
             "backoffLimit": 0,                                  # a job that loses a pod fails whole

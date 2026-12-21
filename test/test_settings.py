@@ -45,7 +45,7 @@ class SameAsLaunchSh(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
-    CLUSTER = {"name": "c", "namespace": "u", "user": "u", "data": "/home/u/private/.dsmlp-slurm", "version": "1"}
+    CLUSTER = {"name": "c", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "version": "1"}
 
     def test_each_gpu_model_has_a_template(self):
         text = conf.slurm_conf(self.CLUSTER, settings.load())

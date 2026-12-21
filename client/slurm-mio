@@ -10,7 +10,7 @@
 # client.conf beside it sets
 #   WHERE      login, or pod: is the workspace mounted here as it is in a job
 #   CLUSTER    name of the user's Slurm: of its Services, and of the head's Job
-#   DATA       its directory: $HOME/.dsmlp-slurm on the login node
+#   DATA       its directory: $HOME/.slurm-mio on the login node
 #   MANIFEST   the Kubernetes objects to create, with @NAMES@ to fill in
 #   IMAGE      of the head
 # and may set user, NAMESPACE, and WORKSPACES (for tests, and in pods).
@@ -20,7 +20,7 @@ here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 user=$(id -un)
 NAMESPACE=$user
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
-RUN=(dsmlp-slurm-run)
+RUN=(slurm-mio-run)
 source "${DSMLP_SLURM_CLIENT_CONF:-$here/client.conf}" || exit 1
 
 say() { echo "$name: $*" >&2; }
@@ -108,7 +108,7 @@ patient=""
 # ---------------------------------------------------------------------------
 # The head
 # ---------------------------------------------------------------------------
-labels="dsmlp-slurm/cluster=$CLUSTER,dsmlp-slurm/role=head"
+labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
 
 # Set pod to the head that is ready. The head writes its name into a file;
 # when that is out of date, kubectl fails and the next call asks Kubernetes.
@@ -193,7 +193,7 @@ request() {
     local part parts=(meta args env)
     [[ -z $word ]] || parts+=(script)
     {
-        echo "dsmlp-slurm request 1"
+        echo "slurm-mio request 1"
         for part in "${parts[@]}"; do echo "$part $(stat -c %s "$tmp/$part")"; done
         echo
         for part in "${parts[@]}"; do cat "$tmp/$part"; done
@@ -207,7 +207,7 @@ read_reply() {
     local line part size at total=0 i names=() sizes=() pair
     got=()
     exec 4< "$tmp/reply"
-    IFS= read -r line <&4 2>/dev/null && [[ $line == "dsmlp-slurm reply 1" ]] || return 1
+    IFS= read -r line <&4 2>/dev/null && [[ $line == "slurm-mio reply 1" ]] || return 1
     at=$(( ${#line} + 1 ))
     while IFS= read -r line <&4 && [[ -n $line ]]; do
         at=$(( at + ${#line} + 1 ))
@@ -379,7 +379,7 @@ live() {
 }
 
 # ---------------------------------------------------------------------------
-if [[ $name == dsmlp-slurm && ${1:-} == start ]]; then      # from job/node-entry.sh, when the head is lost
+if [[ $name == slurm-mio && ${1:-} == start ]]; then      # from job/node-entry.sh, when the head is lost
     asked=kubernetes
     start_head
     echo "the head is $pod"

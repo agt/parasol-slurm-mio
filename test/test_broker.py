@@ -8,7 +8,7 @@ from dsmlp_slurm import broker, conf, pods, settings, shape
 from dsmlp_slurm.kube import Trouble
 from dsmlp_slurm.slurm import Away
 
-CLUSTER = {"name": "dsmlp-slurm", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.dsmlp-slurm", "job_prefix": "slurm", "version": "1"}
+CLUSTER = {"name": "slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1"}
 
 
 def n(value):
@@ -124,7 +124,7 @@ class FakeKube:
     def delete_job(self, name):
         self.deleted.append(name)
         self.jobs.pop(name, None)
-        self.pods = [p for p in self.pods if p["metadata"]["labels"]["dsmlp-slurm/gang"] != name]
+        self.pods = [p for p in self.pods if p["metadata"]["labels"]["slurm-mio/gang"] != name]
 
     def set_deadline(self, pod, seconds):
         for p in self.pods:
@@ -154,7 +154,7 @@ class World(unittest.TestCase):
     def arrive(self, gang, state="IDLE"):
         """The pods of a gang start, and register."""
         for p in self.kube.pods:
-            if p["metadata"]["labels"]["dsmlp-slurm/gang"] == gang:
+            if p["metadata"]["labels"]["slurm-mio/gang"] == gang:
                 p["status"]["phase"] = "Running"
                 name = f"{gang}-{broker.index_of(p)}"
                 self.slurm.nodes[name] = {"name": name, "state": [state, "DYNAMIC_NORM"], "reason": ""}
@@ -272,7 +272,7 @@ class Life(World):
         self.rounds()
         self.slurm.jobs["1000"]["cpus_per_task"] = n(4)
         self.rounds(5)
-        self.assertEqual(self.kube.jobs["slurm-1000-t2"]["metadata"]["annotations"]["dsmlp-slurm/shape"], "1 x 4 CPU, 8192 MB, 0 GPU")
+        self.assertEqual(self.kube.jobs["slurm-1000-t2"]["metadata"]["annotations"]["slurm-mio/shape"], "1 x 4 CPU, 8192 MB, 0 GPU")
 
     def test_not_yet_eligible(self):
         self.slurm.job(1000, dependency="afterok:5(unfulfilled)", state_reason="Dependency")
@@ -433,7 +433,7 @@ class Manifest(unittest.TestCase):
     def test_the_configuration_has_no_backfill(self):
         text = conf.slurm_conf(CLUSTER, settings.load())
         self.assertIn("SchedulerType=sched/builtin\n", text)
-        self.assertIn("SlurmctldHost=dsmlp-slurm-head(dsmlp-slurm.u.svc.cluster.local)\n", text)
+        self.assertIn("SlurmctldHost=slurm-mio-head(slurm-mio.u.svc.cluster.local)\n", text)
         self.assertTrue(re.search(r"^NodeName=template-any-1 .*Gres=gpu:8 State=FUTURE$", text, re.M))
 
 

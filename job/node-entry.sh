@@ -80,7 +80,7 @@ while kill -0 $slurmd 2>/dev/null; do
             log "no head for $(( away * 5 )) s, and nothing runs here: leaving"
             kill -TERM $slurmd; wait $slurmd; exit 1
         fi
-        (( silent >= 4 )) && { silent=0; log "no head for 20 s: starting one"; "$here/dsmlp-slurm" start 2>&1 | tail -2 | while read -r line; do log "$line"; done; }
+        (( silent >= 4 )) && { silent=0; log "no head for 20 s: starting one"; "$here/slurm-mio" start 2>&1 | tail -2 | while read -r line; do log "$line"; done; }
         continue
     fi
     silent=0 away=0

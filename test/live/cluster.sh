@@ -20,7 +20,7 @@ HEAD_IMAGE=${HEAD_IMAGE:-ghcr.io/ucsd-ets/scipy-ml-notebook:stable}
 data=$HOME/private/slurm-probes/$track/data
 mkdir -p "$dir/bin" "$dir/home" "$dir/dsmlp/fs/$course/home" "${data%/data}"
 ln -sfn "$HOME" "$dir/dsmlp/fs/$course/home/$user"
-for t in sbatch squeue scancel scontrol sinfo srun salloc sattach sstat; do ln -sf "$here/client/dsmlp-slurm" "$dir/bin/$t"; done
+for t in sbatch squeue scancel scontrol sinfo srun salloc sattach sstat; do ln -sf "$here/client/slurm-mio" "$dir/bin/$t"; done
 
 jq --arg t "$track" --arg s "$JOB_SLURM" --argjson idle "${IDLE:-1800}" \
     '.labels["slurm-probe"]=$t | .job_env.DSMLP_SLURM_PREFIX=$s | .idle_seconds=$idle | '"${SETTINGS:-.}" "$here/head/dsmlp_slurm/settings.json" > "$dir/settings.json"

@@ -22,10 +22,10 @@ import time
 from . import conf, kube, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
-RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/dsmlp-slurm")
+RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/slurm-mio")
 LOCAL = "/tmp/slurm"
 JOB_SCRIPTS = os.environ.get("DSMLP_SLURM_JOB_SCRIPTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../job"))
-CLIENT = os.environ.get("DSMLP_SLURM_CLIENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../client/dsmlp-slurm"))
+CLIENT = os.environ.get("DSMLP_SLURM_CLIENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../client/slurm-mio"))
 AGAIN = 75
 STATE = ("job_state", "node_state", "part_state", "resv_state", "trigger_state", "last_tres", "assoc_mgr_state", "assoc_usage", "qos_usage", "fed_mgr_state")
 
@@ -43,7 +43,7 @@ class Head:
         self.home = env["HOME"]
         self.cluster = {
             "name": env["DSMLP_SLURM_CLUSTER"], "workspace": env["DSMLP_SLURM_WORKSPACE"], "namespace": env["DSMLP_SLURM_NAMESPACE"],
-            "user": env["USER"], "data": env.get("DSMLP_SLURM_DATA", self.home + "/private/.dsmlp-slurm"),
+            "user": env["USER"], "data": env.get("DSMLP_SLURM_DATA", self.home + "/private/.slurm-mio"),
             "job_prefix": env.get("DSMLP_SLURM_JOB_PREFIX", "slurm"), "version": script_version(),
         }
         self.data = self.cluster["data"]
@@ -85,13 +85,13 @@ class Head:
         if not os.path.isdir(to):
             shutil.rmtree(to + ".new", ignore_errors=True)
             shutil.copytree(JOB_SCRIPTS, to + ".new")
-            shutil.copy2(CLIENT, to + ".new/dsmlp-slurm")
+            shutil.copy2(CLIENT, to + ".new/slurm-mio")
             os.mkdir(to + ".new/bin")                       # before Slurm's commands in a job's PATH: sbatch there has the same rules as on the login node
-            os.symlink("../dsmlp-slurm", to + ".new/bin/sbatch")
+            os.symlink("../slurm-mio", to + ".new/bin/sbatch")
             os.rename(to + ".new", to)
         c = self.cluster
         conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n"
-                   f"RUN=({os.environ.get('DSMLP_SLURM_RUN_COMMAND', 'dsmlp-slurm-run')})\n")
+                   f"RUN=({os.environ.get('DSMLP_SLURM_RUN_COMMAND', 'slurm-mio-run')})\n")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state
