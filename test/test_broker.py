@@ -424,6 +424,9 @@ class Manifest(unittest.TestCase):
         self.assertEqual(env()["NVIDIA_VISIBLE_DEVICES"], "void")
         self.assertNotIn("NVIDIA_VISIBLE_DEVICES", env(gpus=1))
 
+    def test_a_waiting_pod_has_a_long_deadline(self):
+        self.assertEqual(self.make()["spec"]["template"]["spec"]["activeDeadlineSeconds"], settings.load()["waiting_deadline_seconds"])
+
     def test_what_it_takes_from_the_share(self):
         self.assertEqual(pods.shape_of(self.make(gpus=2, pods=2)), {"pods": 2, "cpus": 6, "memory_mb": 16584, "gpus": 4})
 

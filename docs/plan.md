@@ -206,9 +206,11 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 ## Where the building stands
 
-As of 20 December 2026, on the production cluster, as a student, with Slurm
-26.11.1. The login node was imitated from a pod; nothing has run on
-`dsmlp-login` itself yet.
+As of 21 December 2026, on the production cluster, as a student, with Slurm
+26.11.1. Every check below was run on 20 December and again on 21 December,
+after the changes listed under "Since the first live checks", with the same
+results; the figures are those of 21 December. The login node was imitated from
+a pod; nothing has run on `dsmlp-login` itself yet.
 
 **The four faults that could lose work** (`test/live/faults.sh`):
 
@@ -217,8 +219,8 @@ As of 20 December 2026, on the production cluster, as a student, with Slurm
 | 1. Running pods deleted when `slurmctld` restarts | `slurmctld` killed 100 times during one job of two pods | The job ended `COMPLETED`; no pod lost, no gap in its output |
 | | The whole head deleted 10 times | 10 of 10 jobs went on, and a new head took over |
 | 2. `--export=NAME=value` breaks a submission | 12 names that the scripts or Slurm use themselves, such as `PATH`, `HOME` and `BASH_ENV`, set on the command line and in the environment | All reach the job as given, and no submission is disturbed |
-| 3. Half a script is submitted | A script of 3 MB sent 100 times; 62 connections cut on the way | Each job exists once, with its whole script |
-| 4. `srun` runs twice | 100 runs, 82 cuts | None ran twice. 28 were not disturbed; 72 ended with a message that the connection was lost |
+| 3. Half a script is submitted | A script of 3 MB sent 100 times; 61 connections cut on the way | Each job exists once, with its whole script |
+| 4. `srun` runs twice | 100 runs, 83 cuts | None ran twice. 28 were not disturbed; 72 ended with a message that the connection was lost |
 
 **The rest:**
 
@@ -236,8 +238,10 @@ As of 20 December 2026, on the production cluster, as a student, with Slurm
 not in; jobs and waits of hours; a real preemption or a lost node; the two
 Dockerfiles, because there is no Docker here (their script was run by hand).
 
-**Since the live checks.** The checks above have not been run again on the
-cluster since the following changes; the 114 unit tests pass.
+**Since the first live checks.** The changes below were made after the run of
+20 December; the run of 21 December covers them, and the 115 unit tests pass.
+During the 100 kills of `slurmctld` the head pod was also replaced about every
+tenth kill, as it is built to do after 10 restarts; the job did not notice.
 
 A review of the login script and the head found 14 faults. All are cured, each
 with a test:
@@ -264,8 +268,10 @@ From the GPU checks:
 
 - A pod without GPUs on a GPU machine got all of the machine's GPUs, when its
   image asks for all (`NVIDIA_VISIBLE_DEVICES=all`), also those that others use.
-  The job's pods now say `void`. Other pods on DSMLP have the same hole; the
-  cure for all of them belongs in admission.
+  The job's pods now say `void`. Other pods on DSMLP have the same hole, and
+  a pod spec that says `all` gets them too: reproduced in
+  `~/slurm-probes/t42.md`, with what NVIDIA documents as the fix, which is on
+  the GPU machines; admission alone would not close it.
 - A job that names a model gets the class that has it, from the table
   `gpu_type_class` in `settings.json`. **That table is a guess** from what the
   checks saw (a5000 and h100 medium, l40s large); 2080ti, a100 and rtxtitan
@@ -321,7 +327,7 @@ Nextflow, run as written.
 | A look at what `$HOME` is on `dsmlp-login` | `~/.dsmlp-slurm` there has to be `~/private/.dsmlp-slurm` in the pods | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
 | The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines | A job that names a model gets a machine that has it | Before C1 |
-| `NVIDIA_VISIBLE_DEVICES=void` for pods without GPUs, in admission | No pod sees the GPUs of others | Any time |
+| The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
 
 ## Rules from the old plan that the new code must keep
 

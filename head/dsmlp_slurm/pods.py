@@ -8,8 +8,6 @@ model must also name the class that has it, or its pods wait for ever.
 """
 
 DNS = "cluster.local"
-# Longer than any wait for the other pods of a job. It is lowered when the job starts, since only that is allowed.
-WAITING_DEADLINE = 14 * 24 * 3600
 
 
 def job_manifest(name, sid, shape, marks, cluster, settings, features):
@@ -44,7 +42,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     spec = {
         "restartPolicy": "Never",
         "priorityClassName": marks.get("prio") or "normal",
-        "activeDeadlineSeconds": WAITING_DEADLINE,
+        "activeDeadlineSeconds": settings["waiting_deadline_seconds"],
         "enableServiceLinks": False,                            # no variables for every Service of the namespace
         "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [     # special machines only if nothing else is free
             {"weight": 10, "preference": {"matchExpressions": [{"key": "dsmlp/unique-node", "operator": "DoesNotExist"}]}}]}},

@@ -11,6 +11,7 @@
     "job_limit": {"pods": 1, "cpus": 128, "memory_mb": 655360, "gpus": 8},
     "user_limit": {"pods": 40, "cpus": 512, "memory_mb": 2097152, "gpus": 16},
     "overhead_mb": 100,
+    "waiting_deadline_seconds": 1209600,
     "live_commands": 30,
     "idle_seconds": 1800,
     "notice_seconds": 30,
