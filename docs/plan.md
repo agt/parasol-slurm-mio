@@ -34,6 +34,27 @@ Settled before and still in force: push, not cloud scale-up (D23); a broker in
 the user's own pod (D24); `kubectl exec` from the login node (D25); the broker
 makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
 
+## What was decided on 2026-12-21
+
+A review of what the plan still left open. Where these differ from what was
+decided on 20 December, these count; the text below has been changed to match.
+None of it is built yet.
+
+| Question | Decision |
+|---|---|
+| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little |
+| A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
+| `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers `salloc` too, whose shell is a step. To be looked at again with each new Slurm |
+| PyTorch in `parasol-nvidia-dl` fails on class small | One GPU run finds out why. If the image does not suit the machines, the image's maintainers get the report, and nothing changes here: `launch.sh` has the same problem |
+| A job names a model that has no class | Left as it is until Adam's table comes: the job waits, with Kubernetes' reason, up to the pods' deadline of 14 days |
+| A head is lost while its workspace is gone | Each job keeps its workspace as a mark from its submission. The message names a command, `slurm-mio reset`; after it, the next head cancels the jobs of any other workspace, with a message. Nothing is cancelled unless the user asks |
+| A user in two workspaces | A head without jobs gives way: a command typed in another workspace closes it at once and starts a head there. Only a head with jobs refuses. This replaces the rule that a new head takes the default workspace. Jobs in other workspaces stay for later |
+| GPUs after 15 January | Adam asks for GPU use until the C1 checks have run from `dsmlp-login`, and for the GPU gang in production in March |
+| Ports 6817 and 6818 are open to the whole cluster | A NetworkPolicy that lets in only the user's own namespace, before C2 |
+| The test that compares the settings with `launch.sh` | Run by hand before each release |
+| `~/.slurm-mio` on `dsmlp-login` | The login script keeps nothing there. The head writes the copy of its manifest that job pods use, and the login script learns the head's workspace from the head pod's label `dsmlp/course`. A new head that finds jobs of another workspace closes again and says where they are |
+| How only volunteers get C1 | The commands go in a directory that is not on the default PATH, and a volunteer adds it to theirs |
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -104,13 +125,14 @@ such variables at all (`enableServiceLinks: false`).
 | Job `slurm-mio-head`, one pod | From the first command until the queue has been empty for a while |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 
-**Where things are.** `~/.slurm-mio` on the login node and
-`$HOME/private/.slurm-mio` in the pods are the same directory, readable only
-by the user. It holds the key, `slurm.conf`, Slurm's state, the logs, and the
+**Where things are.** `$HOME/private/.slurm-mio` in the pods, readable only by
+the user, holds the key, `slurm.conf`, Slurm's state, the logs, and the
 job-side scripts, in a directory for each version of them. The head writes those scripts
 there, so that a job never runs with scripts of another version than the head
 that started it. From the image or `/opt/k8s-support` a job pod needs only Slurm
-and `kubectl`.
+and `kubectl`. The login node is to need none of it (decided on 21 December).
+Until that is built, the login script reads and writes `~/.slurm-mio`, which
+has to be the same directory.
 
 **Paths.** The workspace is `/dsmlp/<file system>/<workspace>/home/<user>` on the
 login node and `/home/<user>` in a pod. The commands run only from inside the
@@ -129,9 +151,11 @@ The directory to go to is taken from the list that the `workspace` command keeps
 (`~/.dsmlp/courses.json`). If that has no path, the message says
 `workspace --cd <workspace>`.
 
-The head takes the user's default workspace when it starts, and keeps it until
-it closes. So somebody in another workspace, with no head running, is sent to
-the default one.
+A head keeps its workspace while it has jobs. A head without jobs gives way: a
+command typed in another workspace closes it at once and starts a head there
+(decided on 21 December). Until that is built, the head takes the user's
+default workspace when it starts, and keeps it until it closes, so somebody in
+another workspace, with no head running, is sent to the default one.
 
 The login script sends the text of the job script with the command, so the head
 never has to find it. Which of the words is the script depends on the options
@@ -185,8 +209,8 @@ would never arrive. Its copy of `slurm.conf` has its own host name.
 | Step | Delivers | Released to |
 |---|---|---|
 | **C0** | The base: the broker makes real workspace pods by itself; the Slurm 26.11.1 build; the cures for the four faults that can lose a user's work, each shown by the test that found it; everything that needs a GPU, tried once | Nobody |
-| **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the login script and the parser; limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
-| **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning | Everyone |
+| **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the login script and the parser; limits, thread counts, `module`, the other open faults; what was decided on 21 December, except the NetworkPolicy | Volunteers, once the checks below have passed |
+| **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning; the NetworkPolicy | Everyone |
 | **C3** | Jobs of several pods, as a plain Kubernetes Job, for users who opt in (D11) | Those who opt in |
 | **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27). The opt-in is no longer needed | Everyone, once production has v1.38 |
 
@@ -208,7 +232,7 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 | When | What |
 |---|---|
-| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model |
+| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model, all tried. Still to try: the GPU cures of 21 December, and why PyTorch fails on class small. Adam asks for GPU use after this date |
 | Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
 | Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
 
@@ -290,18 +314,23 @@ From the GPU checks:
 - Models are accepted in capital letters; an unknown model is refused with the
   list of known ones, which Slurm itself would not give.
 
-**Still open, for C1:**
+**Still open, for C1.** The cures were chosen on 21 December (above):
 
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts
-  them wrongly, so `CUDA_VISIBLE_DEVICES` must hold their UUIDs (from
-  `nvidia-smi -L`), and `gres.conf` should name them the same way.
-- A step started with `--gres=none` still sees the job's GPUs; `TaskProlog`
-  should set `CUDA_VISIBLE_DEVICES` empty for it.
-- `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm; the
-  model would have to be removed from `SLURM_GPUS*` in `TaskProlog`.
-- PyTorch in `parasol-nvidia-dl` fails on class small.
+  them wrongly, and `gres.conf` cannot tell them apart. Cure: one slice per
+  pod; more than one GPU per pod on medium is refused, unless the job names a
+  model of whole GPUs.
+- A step started with `--gres=none` still sees the job's GPUs. Cure:
+  `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for it.
+- `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. Cure:
+  `TaskProlog` takes the model out of `SLURM_GPUS*`.
+- PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see
+  why.
 - A head that is lost while its workspace is gone leaves the user unable to
-  start a new one.
+  start a new one. Cure: `slurm-mio reset`, and each job's workspace as a mark.
+- `--course` is stored with the job and then ignored: the pods take the head's
+  workspace, so a job for another workspace runs in the head's without a word.
+  It has to be refused, as the decision on workspaces says.
 
 ## Checks before a release
 
@@ -314,11 +343,13 @@ Before volunteers get it (C1):
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;
-- what waiting heads ask of the API server, for many users at once.
+- what waiting heads ask of the API server, for many users at once;
+- `test_settings.SameAsLaunchSh`, beside a current copy of `launch-sh`.
 
 Before everyone gets it (C2): the "Done when" lists of stages 3, 4 and 5 of the
 old plan, and the published recipes for Lightning, submitit, Snakemake and
-Nextflow, run as written.
+Nextflow, run as written; `test_settings.SameAsLaunchSh` again; and the
+NetworkPolicy, tried from another namespace.
 
 ## What Adam provides
 
@@ -328,14 +359,16 @@ Nextflow, run as written.
 | A repository for this code, on a server | Review | Any time |
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried from `dsmlp-login` |
 | Slurm and `kubectl` in the `k8s-support` image | Volunteers | The same |
-| The login script on `dsmlp-login`, and one run of a check script there | Volunteers | The same |
+| The login script on `dsmlp-login`, in a directory that is not on the default PATH, and one run of a check script there | Volunteers, and only they | The same |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
-| A look at what `$HOME` is on `dsmlp-login` | `~/.slurm-mio` there has to be `~/private/.slurm-mio` in the pods | Before C1 |
+| A look at what `$HOME` is on `dsmlp-login` | `~/.slurm-mio` there has to be `~/private/.slurm-mio` in the pods. Not needed once the login script keeps no files there (decided on 21 December) | Before C1, unless that is built by then |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
-| The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines | A job that names a model gets a machine that has it | Before C1 |
+| The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines, and which models are cut into MIG slices | A job that names a model gets a machine that has it; one slice per pod on medium | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
+| GPU use after 15 January | The C1 checks from `dsmlp-login`, and the GPU gang in production in March | Before 15 January |
+| A NetworkPolicy in each user's namespace, or a rule in `expanded-student-perms` that lets users make one, so that only the namespace itself reaches ports 6817 and 6818 | No pod of another user talks to a user's Slurm | Before C2 |
 
 ## Rules from the old plan that the new code must keep
 
@@ -360,7 +393,8 @@ Slurm does not know these, so the parser or the broker keeps them.
 
 Prepared from the start: the data is under `private/`, which every workspace
 shows at the same path; the place is sent relative to the workspace, whose name
-is known; the login script sends the script's text. The rule "only inside the
+is known; the login script sends the script's text; from C1 each job keeps its
+workspace as a mark. The rule "only inside the
 head's workspace" is one function in the login script (`check_place`). Still to
 solve then: the head cannot see the directories of another workspace, so checks
 of `--chdir` and `--output` move into the job's pod, and the same path means
@@ -369,13 +403,16 @@ another directory in each workspace, which messages must say.
 ## Risks
 
 - **Two sets of rules.** `launch.sh` and the broker can drift apart. The
-  comparing test is the guard.
+  comparing test is the guard. It compares the GPU models, the time limits, the
+  time zone and the request divisor, not the limits on jobs and users, and it
+  runs only beside a copy of `launch-sh`, so it is run by hand before each
+  release.
 - **Private patches to `slurmctld`.** Five, about fifteen lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.
-- **A listening daemon in each pod.** The key, readable only by the user, is the
-  only guard.
+- **A listening daemon in each pod.** Until C2 the key, readable only by the
+  user, is the only guard. Then a NetworkPolicy keeps other namespaces out.
 - **The head is one more thing that can fail.** Steps go on without it, and jobs
   are not lost; `srun` and `salloc` typed at the login node end with it.
 - **The API server carries every command** typed on the login node, with all
