@@ -42,8 +42,8 @@ exec python3 -m slurm_mio."\$@"
 I
 chmod 755 "${data%/data}/in-head"
 jq --arg t "$track" --arg in "${data%/data}/in-head" '.items |= map(.metadata.labels["slurm-probe"]=$t) | .items[2].spec.template |= (
-    .metadata.labels["slurm-probe"]=$t | .spec.activeDeadlineSeconds=3600 | .spec.containers[0] |= (.imagePullPolicy="IfNotPresent" | .command[-1:]=["/bin/bash",$in,"head"]
-    | .resources={requests:{cpu:"500m",memory:"512Mi"},limits:{cpu:"2",memory:"2Gi"}}))' "$here/client/head.json" > "$dir/head.json"
+    .metadata.labels["slurm-probe"]=$t | .spec.activeDeadlineSeconds=3600 | .spec.containers[0] |= (.imagePullPolicy="IfNotPresent" | .command[-1:]=["/bin/bash",$in,"head"]))' \
+    "$here/client/head.json" > "$dir/head.json"                 # the head's resources as in production: Guaranteed
 cat > "$dir/client.conf" <<C
 WHERE=login user=$user NAMESPACE=$user CLUSTER=probe-$track DATA=$data MANIFEST=$dir/head.json IMAGE=$HEAD_IMAGE
 WORKSPACES='^($dir/dsmlp/[^/]+/([^/]+)/home/$user)(/.*)?\$'

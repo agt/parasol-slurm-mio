@@ -38,7 +38,7 @@ makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
 
 A review of what the plan still left open. Where these differ from what was
 decided on 20 December, these count; the text below has been changed to match.
-None of it is built yet.
+Only the head pod's requests are built so far.
 
 | Question | Decision |
 |---|---|
@@ -55,6 +55,7 @@ None of it is built yet.
 | `~/.slurm-mio` on `dsmlp-login` | The login script keeps nothing there. The head writes the copy of its manifest that job pods use, and the login script learns the head's workspace from the head pod's label `dsmlp/course`. A new head that finds jobs of another workspace closes again and says where they are |
 | How only volunteers get C1 | The commands go in a directory that is not on the default PATH, and a volunteer adds it to theirs |
 | The requests of a job's pods | Equal to the limits, so that each pod is Guaranteed: kubelet evicts it last when a machine runs short of memory, and the kernel's OOM killer takes the processes of Burstable pods first. A job that asks for `--oversubscribe` gets requests at half, as `launch.sh` gives, and starts sooner; GPU jobs stay Guaranteed whatever they ask, and `--exclusive` changes nothing. An exception to "the same values as `launch.sh`". The quota of a namespace counts requests, so where the quota is what limits a user, half as many jobs run at once as with requests at half |
+| The requests of the head pod | Equal to its limits, 2 CPUs and 2Gi, so that it is Guaranteed too: when a machine runs short of memory, the head no longer goes before the job pods, with every `srun` and `salloc` typed on the login node. It takes 1.5 CPUs and 1Gi more of the quota while a head runs. Done in `client/head.json`, and the live checks start their heads the same way; not yet seen on the cluster |
 
 ## What this changes
 
@@ -350,9 +351,6 @@ From the GPU checks:
   broker checks only `user_limit`, so it may make gangs that the quota then
   holds back: they wait in no fixed order, each until Kubernetes tries again.
   `user_limit` has to fit within the quota.
-- The head pod stays Burstable (requests 500m and 1Gi, limits 2 and 2Gi). When
-  a machine runs short of memory it goes before the job pods, and `srun` and
-  `salloc` typed on the login node end with it.
 - A pod whose machine ran out of memory most likely ends as `OOMKilled`, as
   when the job goes over its own limit. The broker then tells the user to ask
   for more `--mem`, and sets `requeue=0`, so a job submitted with `--requeue`
@@ -367,7 +365,8 @@ Before volunteers get it (C1):
   message that says where to go;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
-- job pods Guaranteed (`qosClass`), and Burstable with `--oversubscribe`;
+- the head pod and the job pods Guaranteed (`qosClass`), and job pods Burstable
+  with `--oversubscribe`;
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;

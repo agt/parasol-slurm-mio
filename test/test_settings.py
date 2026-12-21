@@ -84,6 +84,13 @@ class Manifest(unittest.TestCase):
                 prefix = name.upper().replace("-", "_")
                 self.assertFalse(prefix.startswith("SLURM"), f"the Service {name} would give {prefix}_SERVICE_HOST")
 
+    def test_the_head_is_guaranteed(self):
+        """Requests equal to the limits. When a machine runs short of memory, kubelet evicts first the pods that use more
+        than they asked for, and the kernel's OOM killer takes the processes of Burstable pods first. srun and salloc
+        typed on the login node end with the head."""
+        resources = next(i for i in self.items("probe-t1") if i["kind"] == "Job")["spec"]["template"]["spec"]["containers"][0]["resources"]
+        self.assertEqual(resources["requests"], resources["limits"])
+
     def test_the_head_is_told_the_name_of_its_service(self):
         for cluster in self.clusters():
             container = next(i for i in self.items(cluster) if i["kind"] == "Job")["spec"]["template"]["spec"]["containers"][0]
