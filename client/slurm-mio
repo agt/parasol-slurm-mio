@@ -9,7 +9,7 @@
 #
 # client.conf beside it sets
 #   WHERE      login, or pod: is the workspace mounted here as it is in a job
-#   CLUSTER    name of the user's Slurm: of its Services, and of the head's Job
+#   CLUSTER    name of the user's Slurm; the names of the objects in MANIFEST are made from it
 #   DATA       its directory: $HOME/.slurm-mio on the login node
 #   MANIFEST   the Kubernetes objects to create, with @NAMES@ to fill in
 #   IMAGE      of the head

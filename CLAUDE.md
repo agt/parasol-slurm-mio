@@ -17,7 +17,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                      # all unit tests (115), about 5 minutes
+test/run.sh                                                      # all unit tests (118), about 5 minutes
 test/run.sh test_options test_submit test_broker test_settings   # all but the client tests, under a second
 test/run.sh test_client.Faults                                   # one class
 test/run.sh test_client.Call.test_sbatch                         # one test
@@ -171,10 +171,12 @@ found is fixed together with the test that shows it.
 - PARASOL is the platform. Lower-case `dsmlp` stays where it names the platform's own labels, files, mounts and hosts
   (`dsmlp/course`, `dsmlp/user`, `dsmlp-login`, `~/.dsmlp`). This project's own variables are `SLURM_MIO_*` inside it,
   and `PARASOL_*` where a job sees them (`PARASOL_SET_*`, `PARASOL_IN_JOB`, `PARASOL_PARTITION`).
-- `docs/plan.md` says that names in the namespace must not begin with `slurm`, because Kubernetes puts variables for each
-  Service with an address into the user's other pods. The rename to `slurm-mio` broke that rule for the Service
-  `slurm-mio` (`SLURM_MIO_SERVICE_HOST`, `SLURM_MIO_PORT`, ...), and this is not settled. The head's and the jobs' own
-  pods set `enableServiceLinks: false`.
+- No Service with an address may have a name that begins with `slurm`: Kubernetes puts variables named after it into the
+  user's other pods, and Slurm takes every variable that begins with `SLURM` into each job, whatever `--export` says.
+  So the Service is `svc-CLUSTER` (`SVC_SLURM_MIO_SERVICE_HOST`, ...), and the manifest tells the head that name in
+  `SLURM_MIO_SERVICE`; without it, as in older manifests, the name is the cluster's. Headless Services, Jobs and pods give
+  no variables, so `CLUSTER-nodes`, `CLUSTER-head` and the gangs keep their names. `test_settings.Manifest` checks this.
+  The head's and the jobs' own pods set `enableServiceLinks: false`.
 - Comments, docstrings, documents, commit messages and messages to users are written in short, plain sentences with
   everyday words; keep to that. A message to a user says what happened and what to do: `TOOL: error: ...` or
   `TOOL: note: ...` from the client and the head, and a sentence that begins with a capital letter in `AdminComment`

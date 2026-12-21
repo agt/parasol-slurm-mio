@@ -6,7 +6,7 @@
       "apiVersion": "v1",
       "kind": "Service",
       "metadata": {
-        "name": "@CLUSTER@",
+        "name": "svc-@CLUSTER@",
         "namespace": "@NAMESPACE@",
         "labels": {
           "slurm-mio/cluster": "@CLUSTER@"
@@ -123,6 +123,10 @@
                   {
                     "name": "SLURM_MIO_NAMESPACE",
                     "value": "@NAMESPACE@"
+                  },
+                  {
+                    "name": "SLURM_MIO_SERVICE",
+                    "value": "svc-@CLUSTER@"
                   }
                 ],
                 "resources": {

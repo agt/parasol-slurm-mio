@@ -45,6 +45,8 @@ class Head:
             "name": env["SLURM_MIO_CLUSTER"], "workspace": env["SLURM_MIO_WORKSPACE"], "namespace": env["SLURM_MIO_NAMESPACE"],
             "user": env["USER"], "data": env.get("SLURM_MIO_DATA", self.home + "/private/.slurm-mio"),
             "job_prefix": env.get("SLURM_MIO_JOB_PREFIX", "slurm"), "version": script_version(),
+            # The manifest that made the Service gives its name. One older than SLURM_MIO_SERVICE gave it the cluster's name.
+            "service": env.get("SLURM_MIO_SERVICE", env["SLURM_MIO_CLUSTER"]),
         }
         self.data = self.cluster["data"]
         self.stopping = threading.Event()
