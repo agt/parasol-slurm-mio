@@ -54,6 +54,7 @@ None of it is built yet.
 | The test that compares the settings with `launch.sh` | Run by hand before each release |
 | `~/.slurm-mio` on `dsmlp-login` | The login script keeps nothing there. The head writes the copy of its manifest that job pods use, and the login script learns the head's workspace from the head pod's label `dsmlp/course`. A new head that finds jobs of another workspace closes again and says where they are |
 | How only volunteers get C1 | The commands go in a directory that is not on the default PATH, and a volunteer adds it to theirs |
+| The requests of a GPU job's pods | Equal to the limits, so that each pod is Guaranteed: kubelet evicts it last when a machine runs short of memory, and the kernel's OOM killer spares it. An exception to "the same values as `launch.sh`", whose requests are half the limits. CPU jobs stay at half until a rule for them is chosen (under "Still open, for C1") |
 
 ## What this changes
 
@@ -331,6 +332,21 @@ From the GPU checks:
 - `--course` is stored with the job and then ignored: the pods take the head's
   workspace, so a job for another workspace runs in the head's without a word.
   It has to be refused, as the decision on workspaces says.
+- Requests at half the limits, as in `launch.sh`, let Kubernetes promise a
+  machine's memory twice over. A batch job that uses all of its `--mem` is the
+  first that kubelet evicts when a machine runs short, and among the first that
+  the kernel kills, with its whole container. GPU jobs are to be Guaranteed
+  (above). Proposed for CPU jobs: memory requests equal to the limits; any form
+  of `--exclusive` makes the pod Guaranteed; `--oversubscribe` keeps both
+  requests at half. First to check: that a pod with requests equal to its
+  limits is still Guaranteed after the webhook, what size of pod `--exclusive`
+  gets today, whether a quota counts requests, and whether the kubelet gives a
+  Guaranteed pod cores of its own.
+- A pod whose machine ran out of memory most likely ends as `OOMKilled`, as
+  when the job goes over its own limit. The broker then tells the user to ask
+  for more `--mem`, and sets `requeue=0`, so a job submitted with `--requeue`
+  is not run again. The message has to allow for both causes, and such a job
+  should get at least one more run.
 
 ## Checks before a release
 
@@ -339,7 +355,7 @@ Before volunteers get it (C1):
 - a job from `dsmlp-login`, in the workspace; and from the personal home the
   message that says where to go;
 - the same with a student's rights and quota, and two users side by side;
-- a GPU job in the default image;
+- a GPU job in the default image, whose pod is Guaranteed (`qosClass`);
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;
