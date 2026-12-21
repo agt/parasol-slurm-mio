@@ -7,7 +7,7 @@ def slurm_conf(cluster, settings):
     """The same file for the head and for all pods. Each of them works on a copy:
     the head puts its own host name in, a job pod the names of its gang."""
     name, data, user = cluster["name"], cluster["data"], cluster["user"]
-    service = f"{name}.{cluster['namespace']}.svc.cluster.local"
+    service = f"{cluster['service']}.{cluster['namespace']}.svc.cluster.local"
     scripts = f"{data}/job/{cluster['version']}"
     most = settings["largest_pod"]
     lines = [

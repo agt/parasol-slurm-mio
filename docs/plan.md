@@ -75,7 +75,7 @@ thread counts; and their tests. The commands themselves do not.
 ```
 dsmlp-login                     the user's namespace
 -----------                     ------------------------------------------------
-sbatch, squeue, ...             Service slurm-mio  (stays)
+sbatch, squeue, ...             Service svc-slurm-mio  (stays)
   one thin script                        |
    1 start a head if         head pod    v
      none is running   --exec-->  option parser -> Slurm's own commands
@@ -88,13 +88,18 @@ sbatch, squeue, ...             Service slurm-mio  (stays)
                                 Service slurm-mio-nodes  (stays): their names
 ```
 
-**Objects in the namespace.** Names do not begin with `slurm`: Kubernetes puts a
-variable for every Service into the user's other pods, and `SLURM_…` would
-confuse programs there.
+**Objects in the namespace.** No Service with an address has a name that begins
+with `slurm`. Kubernetes puts variables for each such Service, named after it,
+into the user's other pods: a Service `slurm-mio` would give
+`SLURM_MIO_SERVICE_HOST`, `SLURM_MIO_PORT` and more. Slurm takes every variable
+that begins with `SLURM` into each job, whatever `--export` says, and
+`SLURM_MIO_` is this project's own. Headless Services, Jobs and pods give no
+variables, so their names may begin with `slurm`. The head and job pods take no
+such variables at all (`enableServiceLinks: false`).
 
 | Object | Life |
 |---|---|
-| Service `slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
+| Service `svc-slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
 | Service `slurm-mio-nodes`, headless | The same. It gives job pods names that resolve |
 | Job `slurm-mio-head`, one pod | From the first command until the queue has been empty for a while |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
@@ -163,11 +168,14 @@ from the image. The head's copy has five small patches; without them a crash of
 job a second time.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
-never need the address of a pod. It is an ordinary Service with an address of its
-own. Measured: a new head answers 7 to 10 seconds after the old one is lost, and
-job pods reach it 0.3 to 3.9 seconds later. With a headless Service it took 4 to
-5.5 seconds, and commands failed meanwhile. Commands in a job wait up to a
-minute for a head. A job's own steps do not need the head at all.
+never need the address of a pod. The manifest that makes the head and the
+Service also gives the head the Service's name, in `SLURM_MIO_SERVICE`. Older
+manifests named the Service like the cluster, and the head falls back to that.
+It is an ordinary Service with an address of its own. Measured: a new head
+answers 7 to 10 seconds after the old one is lost, and job pods reach it 0.3 to
+3.9 seconds later. With a headless Service it took 4 to 5.5 seconds, and
+commands failed meanwhile. Commands in a job wait up to a minute for a head. A
+job's own steps do not need the head at all.
 
 The head itself must not go through the Service: the answer to a waiting `srun`
 would never arrive. Its copy of `slurm.conf` has its own host name.

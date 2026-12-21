@@ -8,7 +8,7 @@ from slurm_mio import broker, conf, pods, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
-CLUSTER = {"name": "slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1"}
+CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1"}
 
 
 def n(value):
@@ -433,7 +433,7 @@ class Manifest(unittest.TestCase):
     def test_the_configuration_has_no_backfill(self):
         text = conf.slurm_conf(CLUSTER, settings.load())
         self.assertIn("SchedulerType=sched/builtin\n", text)
-        self.assertIn("SlurmctldHost=slurm-mio-head(slurm-mio.u.svc.cluster.local)\n", text)
+        self.assertIn("SlurmctldHost=slurm-mio-head(svc-slurm-mio.u.svc.cluster.local)\n", text)
         self.assertTrue(re.search(r"^NodeName=template-any-1 .*Gres=gpu:8 State=FUTURE$", text, re.M))
 
 
