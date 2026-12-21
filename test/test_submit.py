@@ -86,6 +86,42 @@ class Own(unittest.TestCase):
         self.assertEqual(e.exception.word, "-")
 
 
+class Share(unittest.TestCase):
+    """Job pods are Guaranteed, unless the job asks for --oversubscribe. Slurm keeps that option, but does not show it in
+    its JSON, so it leaves the mark "share" for the broker."""
+
+    def test_oversubscribe_stays_and_leaves_a_mark(self):
+        for option in ("--oversubscribe", "-s"):
+            with self.subTest(option):
+                r = prepare("sbatch", option, "a.sh", script="#!/bin/sh\n")
+                self.assertIn("--oversubscribe", r.args)
+                self.assertIn("--extra=tok=tok123456 share=1", r.args)
+
+    def test_from_the_script(self):
+        text = "#!/bin/sh\n#SBATCH --oversubscribe\necho\n"
+        r = prepare("sbatch", "a.sh", script=text)
+        self.assertIn("--extra=tok=tok123456 share=1", r.args)
+        self.assertEqual(r.script.decode(), text)                     # Slurm reads the line too
+
+    def test_the_last_of_exclusive_and_oversubscribe_counts(self):
+        for args, lines, shares in (((), "#SBATCH --oversubscribe\n#SBATCH --exclusive\n", False),
+                                    (("--exclusive",), "#SBATCH --oversubscribe\n", False),
+                                    (("--oversubscribe",), "#SBATCH --exclusive\n", True),
+                                    (("--exclusive", "-s"), "", True),
+                                    (("-s", "--exclusive=user"), "", False)):
+            with self.subTest(args=args, lines=lines):
+                r = prepare("sbatch", *args, "a.sh", script="#!/bin/sh\n" + lines)
+                self.assertEqual("share=1" in " ".join(r.args), shares)
+
+    def test_srun_and_salloc(self):
+        self.assertIn("--extra=tok=tok123456 share=1", prepare("srun", "-s", "hostname").args)
+        self.assertIn("--extra=tok=tok123456 share=1", prepare("salloc", "--oversubscribe").args)
+        self.assertFalse([a for a in prepare("srun", "--jobid=5", "-s", "hostname").args if a.startswith("--extra")])
+
+    def test_without_it_no_mark(self):
+        self.assertIn("--extra=tok=tok123456", prepare("sbatch", "a.sh", script="#!/bin/sh\n").args)
+
+
 class Gpus(unittest.TestCase):
     def test_models_in_small_letters(self):
         r = prepare("sbatch", "--gpus=A5000:2", "a.sh", script="#!/bin/sh\n#SBATCH --gres=gpu:1080Ti:1 -n 1\n")

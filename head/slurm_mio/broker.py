@@ -28,7 +28,7 @@ from .shape import number
 WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
 LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
-OURS = ("tok", "image", "course", "class", "prio")      # stored by submit.py when the job was submitted; they stay
+OURS = ("tok", "image", "course", "class", "prio", "share")     # stored by submit.py when the job was submitted; they stay
 
 TRIES = 3               # gangs that may fail before the job is held
 # Seconds

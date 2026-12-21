@@ -17,7 +17,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                      # all unit tests (118), about 5 minutes
+test/run.sh                                                      # all unit tests (126), about 5 minutes
 test/run.sh test_options test_submit test_broker test_settings   # all but the client tests, under a second
 test/run.sh test_client.Faults                                   # one class
 test/run.sh test_client.Call.test_sbatch                         # one test
@@ -89,7 +89,9 @@ functions do not reach them.
    26.11.1. PARASOL's own options (`--image`, `--course`, `--priority=low|normal`, and `-p` as a GPU class) are taken out,
    also from `#SBATCH` lines, which become `# (read by PARASOL)`, and stored with `--extra`. `--export` passes only named
    variables; names that would disturb sbatch itself travel as `PARASOL_SET_NAME`, and `task-prolog.sh` puts them back.
-   From the login node, absolute paths are refused.
+   From the login node, absolute paths are refused. `--oversubscribe` stays for Slurm, and leaves the mark `share`:
+   a job without GPUs that has it gets pods whose requests are a part of their limits (`request_divisor`, as
+   `launch.sh`). Every other job pod, and the head, has requests equal to its limits, and is Guaranteed.
 5. The job waits in partition `batch`, whose nodes are `State=FUTURE` templates, one for each GPU type, that never exist
    (`conf.py`).
 6. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. It takes eligible jobs in strict
@@ -111,7 +113,7 @@ Much of the design is there to cure the faults in `docs/plan.md`, and these poin
 found is fixed together with the test that shows it.
 
 - **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `tok image course
-  class prio` from `submit.py`, then `gang serial bad restart rq user` from the broker. `AdminComment` holds the message
+  class prio share` from `submit.py`, then `gang serial bad restart rq user` from the broker. `AdminComment` holds the message
   for the user, which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.py`). The mark is written before the
   gang is made, so a crash between the two repairs itself. A new head carries on where the old one stopped.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
@@ -150,7 +152,7 @@ found is fixed together with the test that shows it.
   shared, and closing takes it whole), `used` (its time keeps the head open) and `requests/`.
 - `head/slurm_mio/settings.json` has the limits and defaults, with the same values as `launch.sh` in the `launch-sh`
   repository; when a policy changes there, it has to change here. `job_limit.pods` is 1 until jobs of several pods
-  (C3). `gpu_type_class` is a guess. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+  (C3). `request_divisor` counts only for pods that share. `gpu_type_class` is a guess. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 
 ## The tests
 

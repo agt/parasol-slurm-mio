@@ -38,7 +38,7 @@ makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
 
 A review of what the plan still left open. Where these differ from what was
 decided on 20 December, these count; the text below has been changed to match.
-Only the head pod's requests are built so far.
+Of these, the requests of the head pod and of the job pods are built; the rest is not yet.
 
 | Question | Decision |
 |---|---|
@@ -54,7 +54,7 @@ Only the head pod's requests are built so far.
 | The test that compares the settings with `launch.sh` | Run by hand before each release |
 | `~/.slurm-mio` on `dsmlp-login` | The login script keeps nothing there. The head writes the copy of its manifest that job pods use, and the login script learns the head's workspace from the head pod's label `dsmlp/course`. A new head that finds jobs of another workspace closes again and says where they are |
 | How only volunteers get C1 | The commands go in a directory that is not on the default PATH, and a volunteer adds it to theirs |
-| The requests of a job's pods | Equal to the limits, so that each pod is Guaranteed: kubelet evicts it last when a machine runs short of memory, and the kernel's OOM killer takes the processes of Burstable pods first. A job that asks for `--oversubscribe` gets requests at half, as `launch.sh` gives, and starts sooner; GPU jobs stay Guaranteed whatever they ask, and `--exclusive` changes nothing. An exception to "the same values as `launch.sh`". The quota of a namespace counts requests, so where the quota is what limits a user, half as many jobs run at once as with requests at half |
+| The requests of a job's pods | Equal to the limits, so that each pod is Guaranteed: kubelet evicts it last when a machine runs short of memory, and the kernel's OOM killer takes the processes of Burstable pods first. A job that asks for `--oversubscribe` gets requests at half, as `launch.sh` gives, and starts sooner; GPU jobs stay Guaranteed whatever they ask, and `--exclusive` changes nothing. An exception to "the same values as `launch.sh`". The quota of a namespace counts requests, so where the quota is what limits a user, half as many jobs run at once as with requests at half. Done in `pods.py`, with the mark `share` that `submit.py` leaves for `--oversubscribe`; not yet seen on the cluster |
 | The requests of the head pod | Equal to its limits, 2 CPUs and 2Gi, so that it is Guaranteed too: when a machine runs short of memory, the head no longer goes before the job pods, with every `srun` and `salloc` typed on the login node. It takes 1.5 CPUs and 1Gi more of the quota while a head runs. Done in `client/head.json`, and the live checks start their heads the same way; not yet seen on the cluster |
 
 ## What this changes
@@ -336,8 +336,9 @@ From the GPU checks:
 - Requests at half the limits, as in `launch.sh`, let Kubernetes promise a
   machine's memory twice over. A batch job that uses all of its `--mem` is the
   first that kubelet evicts when a machine runs short, and among the first that
-  the kernel kills, with its whole container. Cure: Guaranteed job pods
-  (decided above); today every pod gets requests at half (`request_divisor`).
+  the kernel kills, with its whole container. Cure, built: Guaranteed job pods
+  (above). `request_divisor` now applies only to a job without GPUs that asks
+  for `--oversubscribe`.
 - Checked on 21 December, without GPUs (`~/slurm-probes/qos-dec21/notes.md`):
   the webhook keeps a pod with requests equal to its limits Guaranteed, as its
   own init container has requests equal to its limits too, and with
@@ -346,7 +347,7 @@ From the GPU checks:
   -997 and the job's tasks 0; in a Burstable pod everything has about 999. No
   machine tried gives a Guaranteed pod cores of its own, so `nproc` shows all of
   the machine's cores either way. Slurm's JSON does not show `--oversubscribe`
-  (`shared` is always empty), so `submit.py` has to leave a mark for it.
+  (`shared` is always empty), so `submit.py` leaves the mark `share` for it.
 - The quota of a namespace counts requests, and the head cannot read it. The
   broker checks only `user_limit`, so it may make gangs that the quota then
   holds back: they wait in no fixed order, each until Kubernetes tries again.
@@ -366,7 +367,7 @@ Before volunteers get it (C1):
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
 - the head pod and the job pods Guaranteed (`qosClass`), and job pods Burstable
-  with `--oversubscribe`;
+  with `--oversubscribe` (the cases `qos` and `gpu_class` of `check.sh`);
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;

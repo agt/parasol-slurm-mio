@@ -19,9 +19,12 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
     node = f"CPUs={shape.cpus} RealMemory={shape.memory_mb} {gres}Feature={','.join(['pod', name, *features])}"
     memory = shape.memory_mb + settings["overhead_mb"]          # for slurmd, which shares the pod with the job
-    divisor = settings["request_divisor"]
     limits = {"cpu": str(shape.cpus), "memory": f"{memory}Mi"}
-    requests = {"cpu": f"{shape.cpus * 1000 // divisor}m", "memory": f"{memory // divisor}Mi"}
+    # Requests equal to the limits make the pod Guaranteed: when a machine runs short of memory, kubelet evicts it last,
+    # and the kernel's OOM killer takes the processes of Burstable pods first. A job without GPUs that asks for
+    # --oversubscribe gets requests as launch.sh makes them, a part of the limits, and starts sooner
+    divisor = settings["request_divisor"] if marks.get("share") and not shape.gpus else 1
+    requests = {"cpu": f"{shape.cpus * 1000 // divisor}m", "memory": f"{memory // divisor}Mi"} if divisor > 1 else dict(limits)
     if shape.gpus:
         limits["nvidia.com/gpu"] = requests["nvidia.com/gpu"] = str(shape.gpus)
     scripts = f"{cluster['data']}/job/{cluster['version']}"

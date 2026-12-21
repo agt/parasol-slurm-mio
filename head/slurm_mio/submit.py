@@ -11,8 +11,9 @@ import re
 from . import options
 from .shape import MODEL
 
-# PARASOL's own options and values go into the job's Extra field, for the broker
-MARKS = ("tok", "image", "course", "class", "prio")
+# PARASOL's own options and values go into the job's Extra field, for the broker. "share" is --oversubscribe, which
+# Slurm keeps too, but does not show in its JSON
+MARKS = ("tok", "image", "course", "class", "prio", "share")
 # Variables that would change how sbatch itself runs if they were set for it.
 # They travel under another name, and the TaskProlog sets them in the job.
 RISKY = re.compile(r"(PATH|HOME|USER|LOGNAME|SHELL|IFS|BASH_ENV|ENV|TMPDIR|(LD|NSS_WRAPPER|SLURM|SLURMD|SBATCH|SRUN|SALLOC|PARASOL|MALLOC|GLIBC)_.*)")
@@ -246,6 +247,8 @@ def prepare(typed, settings, is_dir):
                 found["mem"] = value if name == "mem" else ""
             elif name in GPU_OPTIONS:
                 found["gpu"], value = True, gpu_models(name, value, settings["gpu_types"])
+            elif name in ("oversubscribe", "exclusive"):               # the last of them counts, as in Slurm
+                found["share"] = name == "oversubscribe"
             return name, value
         return None
 
@@ -297,7 +300,8 @@ def prepare(typed, settings, is_dir):
     env.update(carried(variables))
 
     if not inside:
-        marks = {"tok": typed.token, "image": found.get("image"), "course": found.get("course"), "prio": found.get("prio")}
+        marks = {"tok": typed.token, "image": found.get("image"), "course": found.get("course"), "prio": found.get("prio"),
+                 "share": 1 if found.get("share") else None}
         if found.get("partition"):
             marks["class"] = gpu_class(found["partition"], classes, notes)
             if marks["class"] and "gpu" not in found:
