@@ -3,7 +3,7 @@
 # salloc, sattach and sstat, on the login node and in the pods of jobs.
 #
 # It finds the user's head pod, starts one if there is none, and hands the
-# command over word by word to head/dsmlp_slurm/run.py, which explains the
+# command over word by word to head/slurm_mio/run.py, which explains the
 # three ways to call it. This script knows no Slurm option. It needs bash and
 # kubectl.
 #
@@ -21,7 +21,7 @@ user=$(id -un)
 NAMESPACE=$user
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 RUN=(slurm-mio-run)
-source "${DSMLP_SLURM_CLIENT_CONF:-$here/client.conf}" || exit 1
+source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit 1
 
 say() { echo "$name: $*" >&2; }
 die() {
@@ -184,7 +184,7 @@ get_head() { [[ -n $pod ]] || { find_head && [[ -n $pod ]]; } || start_head; }
 lose_head() { pod="" asked=kubernetes; }
 
 # ---------------------------------------------------------------------------
-# Requests and replies: see head/dsmlp_slurm/frames.py
+# Requests and replies: see head/slurm_mio/frames.py
 # ---------------------------------------------------------------------------
 request() {
     printf '%s\0' "tool=$tool" "token=$token" "where=$WHERE" "directory=$directory" "root=$root" "umask=$(umask)" \

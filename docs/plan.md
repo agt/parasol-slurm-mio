@@ -1,4 +1,4 @@
-# Per-user Slurm on DSMLP: plan
+# Per-user Slurm on PARASOL: plan
 
 Status on 2026-12-20: adopted by Adam, building. This plan replaces stages 2 to
 7 of the staged plan (`launch-sh`, `docs/slurm-roadmap.md`), which stays as the
@@ -268,7 +268,7 @@ From the GPU checks:
 
 - A pod without GPUs on a GPU machine got all of the machine's GPUs, when its
   image asks for all (`NVIDIA_VISIBLE_DEVICES=all`), also those that others use.
-  The job's pods now say `void`. Other pods on DSMLP have the same hole, and
+  The job's pods now say `void`. Other pods on PARASOL have the same hole, and
   a pod spec that says `all` gets them too: reproduced in
   `~/slurm-probes/t42.md`, with what NVIDIA documents as the fix, which is on
   the GPU machines; admission alone would not close it.

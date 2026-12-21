@@ -16,7 +16,7 @@ Without effect with SchedulerType=sched/builtin, which has no scheduler of its o
  				launch_het_job_leader(job_ptr);
  		} else if (!IS_JOB_CONFIGURING(job_ptr))
  			launch_job(job_ptr);
-+		schedule_job_save();	/* DSMLP: a start must survive a crash, or the job runs twice */
++		schedule_job_save();	/* PARASOL: a start must survive a crash, or the job runs twice */
 +		schedule_node_save();
  		slurmctld_diag_stats.backfilled_jobs++;
  		slurmctld_diag_stats.last_backfilled_jobs++;

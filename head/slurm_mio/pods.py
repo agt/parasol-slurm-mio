@@ -1,6 +1,6 @@
 """The Kubernetes Job for one Slurm job.
 
-DSMLP's admission webhook does most of the work. The label dsmlp/course gives a
+PARASOL's admission webhook does most of the work. The label dsmlp/course gives a
 pod the workspace as its home, the personal home under private/, the data sets,
 the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
 class; a nodeSelector for it would be replaced by "small". So a job that names a
@@ -25,8 +25,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     if shape.gpus:
         limits["nvidia.com/gpu"] = requests["nvidia.com/gpu"] = str(shape.gpus)
     scripts = f"{cluster['data']}/job/{cluster['version']}"
-    env = {"USER": cluster["user"], "SHELL": "/bin/bash", "DSMLP_SLURM_DATA": cluster["data"], "DSMLP_SLURM_NODE": node,
-           "DSMLP_SLURM_PODS": shape.pods, "DSMLP_SLURM_GPUS": shape.gpus, "DSMLP_SLURM_GPU_TYPE": shape.gpu_type, "DSMLP_SLURM_JOB": sid,
+    env = {"USER": cluster["user"], "SHELL": "/bin/bash", "SLURM_MIO_DATA": cluster["data"], "SLURM_MIO_NODE": node,
+           "SLURM_MIO_PODS": shape.pods, "SLURM_MIO_GPUS": shape.gpus, "SLURM_MIO_GPU_TYPE": shape.gpu_type, "SLURM_MIO_JOB": sid,
            **settings["job_env"]}
     if not shape.gpus:          # some images ask for all GPUs of the machine, and get them, also those of others
         env["NVIDIA_VISIBLE_DEVICES"] = "void"

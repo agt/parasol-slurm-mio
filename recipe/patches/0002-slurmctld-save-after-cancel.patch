@@ -7,7 +7,7 @@ the disk only with the next other change, or after 300 s. Ask for one.
  		     slurm_strerror(cc));
  	} else {
  		slurmctld_diag_stats.jobs_canceled++;
-+		schedule_job_save();	/* DSMLP: a cancel must survive a crash */
++		schedule_job_save();	/* PARASOL: a cancel must survive a crash */
  	}
  
  	slurm_send_rc_msg(msg, cc);
@@ -15,7 +15,7 @@ the disk only with the next other change, or after 300 s. Ask for one.
  	}
  	END_TIMER2(__func__);
  
-+	schedule_job_save();	/* DSMLP: a cancel must survive a crash */
++	schedule_job_save();	/* PARASOL: a cancel must survive a crash */
  	if (rc != SLURM_SUCCESS) {
  		slurm_send_rc_msg(msg, rc);
  	} else {

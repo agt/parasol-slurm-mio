@@ -1,8 +1,8 @@
 #!/bin/bash -p
 # One pod of a job: one Slurm node, named like the pod's host (<gang>-<index>),
-# as large as DSMLP_SLURM_NODE says. The broker made the pod (head/dsmlp_slurm/pods.py).
+# as large as SLURM_MIO_NODE says. The broker made the pod (head/slurm_mio/pods.py).
 here=$(cd "$(dirname "$0")" && pwd)
-ls "$DSMLP_SLURM_DATA" > /dev/null          # or NFS goes on saying for a while that a new file does not exist
+ls "$SLURM_MIO_DATA" > /dev/null          # or NFS goes on saying for a while that a new file does not exist
 source "$here/common.sh"
 me=$(hostname)
 gang=${me%-*}
@@ -28,18 +28,18 @@ cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slur
     [[ -d $SLURM_PREFIX/lib/slurm ]] && echo "PluginDir=$SLURM_PREFIX/lib/slurm"    # where it is here, not where it was built to be
     # With the names of the gang as ordinary nodes, srun in the job asks DNS and the hosts file for addresses, and never the head
     # The GPUs belong there too, or slurmd drops them as "more than expected in slurm.conf"
-    echo "NodeName=$gang-[0-$(( DSMLP_SLURM_PODS - 1 ))] CPUs=1 $(grep -o 'Gres=[^ ]*' <<< "$DSMLP_SLURM_NODE")"
+    echo "NodeName=$gang-[0-$(( SLURM_MIO_PODS - 1 ))] CPUs=1 $(grep -o 'Gres=[^ ]*' <<< "$SLURM_MIO_NODE")"
 } > "$SLURM_CONF"
 SLURM_HEAD=$(sed -n 's/^SlurmctldHost=.*(\(.*\))$/\1/p' "$SLURM_CONF")
 
 # The GPUs that Kubernetes gave to this pod. Without AutoDetect=off slurmd finds all of the machine's, also in a pod that has none.
 echo "AutoDetect=off" > /tmp/slurm/conf/gres.conf
-if (( DSMLP_SLURM_GPUS > 0 )); then
+if (( SLURM_MIO_GPUS > 0 )); then
     for device in /dev/nvidia[0-9]*; do
-        [[ -c $device ]] && echo "Name=gpu ${DSMLP_SLURM_GPU_TYPE:+Type=$DSMLP_SLURM_GPU_TYPE }File=$device"
+        [[ -c $device ]] && echo "Name=gpu ${SLURM_MIO_GPU_TYPE:+Type=$SLURM_MIO_GPU_TYPE }File=$device"
     done >> /tmp/slurm/conf/gres.conf
     found=$(grep -c '^Name=gpu' /tmp/slurm/conf/gres.conf)
-    (( found == DSMLP_SLURM_GPUS )) || log "asked for $DSMLP_SLURM_GPUS GPUs, and the pod shows $found: $(ls /dev/nvidia* 2>&1 | tr '\n' ' ')"
+    (( found == SLURM_MIO_GPUS )) || log "asked for $SLURM_MIO_GPUS GPUs, and the pod shows $found: $(ls /dev/nvidia* 2>&1 | tr '\n' ' ')"
 fi
 
 # The addresses of the gang's nodes; task-prolog.sh adds the others'. DNS may lag, and one name that does not resolve blocks the whole job.
@@ -48,7 +48,7 @@ export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
 env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
 
 run() {                                     # with default signals, or Ctrl-C would be dead in every job
-    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$DSMLP_SLURM_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
+    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$SLURM_MIO_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
     slurmd=$!
 }
 steps() { pgrep -f '^slurmstepd: ' > /dev/null; }
@@ -58,7 +58,7 @@ job_steps() { pgrep -f '^slurmstepd: \[[0-9]+\.([0-9]|batch|interactive)' > /dev
 # TERM from Kubernetes: stay until the last step is gone, then leave at once, so as not to hold a GPU for the rest of the grace period.
 # The broker sees that the pod is ending and tells Slurm, so that the tasks on all pods get TERM, and KillWait seconds.
 trap 'ending=1; log "TERM from Kubernetes"' TERM
-log "slurmd for job $DSMLP_SLURM_JOB: $DSMLP_SLURM_NODE"
+log "slurmd for job $SLURM_MIO_JOB: $SLURM_MIO_NODE"
 run
 ending="" alone="" away=0 silent=0 unknown=0 ticks=0 since_term=0
 while kill -0 $slurmd 2>/dev/null; do

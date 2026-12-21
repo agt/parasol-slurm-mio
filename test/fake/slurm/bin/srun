@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.environ["FAKE_HEAD"])
-from dsmlp_slurm import options  # noqa: E402
+from slurm_mio import options  # noqa: E402
 
 with open(os.environ["FAKE"] + "/srun.log", "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")

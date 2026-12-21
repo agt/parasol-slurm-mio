@@ -113,15 +113,15 @@
                     }
                   },
                   {
-                    "name": "DSMLP_SLURM_CLUSTER",
+                    "name": "SLURM_MIO_CLUSTER",
                     "value": "@CLUSTER@"
                   },
                   {
-                    "name": "DSMLP_SLURM_WORKSPACE",
+                    "name": "SLURM_MIO_WORKSPACE",
                     "value": "@WORKSPACE@"
                   },
                   {
-                    "name": "DSMLP_SLURM_NAMESPACE",
+                    "name": "SLURM_MIO_NAMESPACE",
                     "value": "@NAMESPACE@"
                   }
                 ],

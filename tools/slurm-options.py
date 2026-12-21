@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
-"""Print head/dsmlp_slurm/option_table.py from the source of a Slurm release.
+"""Print head/slurm_mio/option_table.py from the source of a Slurm release.
 
-    tools/slurm-options.py /path/to/slurm-26.11.1 > head/dsmlp_slurm/option_table.py
+    tools/slurm-options.py /path/to/slurm-26.11.1 > head/slurm_mio/option_table.py
 
 Run it for each new version and read the difference: a new option may need a
 decision in submit.py.

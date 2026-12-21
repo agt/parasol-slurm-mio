@@ -22,10 +22,10 @@ import time
 from . import conf, kube, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
-RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/slurm-mio")
+RUN = os.environ.get("SLURM_MIO_RUN", "/run/slurm-mio")
 LOCAL = "/tmp/slurm"
-JOB_SCRIPTS = os.environ.get("DSMLP_SLURM_JOB_SCRIPTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../job"))
-CLIENT = os.environ.get("DSMLP_SLURM_CLIENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../client/slurm-mio"))
+JOB_SCRIPTS = os.environ.get("SLURM_MIO_JOB_SCRIPTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../job"))
+CLIENT = os.environ.get("SLURM_MIO_CLIENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../client/slurm-mio"))
 AGAIN = 75
 STATE = ("job_state", "node_state", "part_state", "resv_state", "trigger_state", "last_tres", "assoc_mgr_state", "assoc_usage", "qos_usage", "fed_mgr_state")
 
@@ -42,9 +42,9 @@ class Head:
         self.settings = settings.load()
         self.home = env["HOME"]
         self.cluster = {
-            "name": env["DSMLP_SLURM_CLUSTER"], "workspace": env["DSMLP_SLURM_WORKSPACE"], "namespace": env["DSMLP_SLURM_NAMESPACE"],
-            "user": env["USER"], "data": env.get("DSMLP_SLURM_DATA", self.home + "/private/.slurm-mio"),
-            "job_prefix": env.get("DSMLP_SLURM_JOB_PREFIX", "slurm"), "version": script_version(),
+            "name": env["SLURM_MIO_CLUSTER"], "workspace": env["SLURM_MIO_WORKSPACE"], "namespace": env["SLURM_MIO_NAMESPACE"],
+            "user": env["USER"], "data": env.get("SLURM_MIO_DATA", self.home + "/private/.slurm-mio"),
+            "job_prefix": env.get("SLURM_MIO_JOB_PREFIX", "slurm"), "version": script_version(),
         }
         self.data = self.cluster["data"]
         self.stopping = threading.Event()
@@ -91,7 +91,7 @@ class Head:
             os.rename(to + ".new", to)
         c = self.cluster
         conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n"
-                   f"RUN=({os.environ.get('DSMLP_SLURM_RUN_COMMAND', 'slurm-mio-run')})\n")
+                   f"RUN=({os.environ.get('SLURM_MIO_RUN_COMMAND', 'slurm-mio-run')})\n")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state

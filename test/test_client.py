@@ -61,8 +61,8 @@ class Base(unittest.TestCase):
         self.write("client.conf", f"WHERE=login CLUSTER=test DATA={d}/data MANIFEST={d}/manifest IMAGE=img\n"
                                   f"WORKSPACES='^({d}/dsmlp/[^/]+/([^/]+)/home/{USER})(/.*)?$'\n")
         self.env = {"PATH": f"{d}/bin:{HERE}/fake:{PATH}", "HOME": f"{d}/login", "USER": USER, "FAKE": self.fake,
-                    "DSMLP_SLURM_RUN": f"{self.fake}/run", "SLURM_PREFIX": HERE + "/fake/slurm", "DSMLP_SLURM_CLIENT_CONF": f"{d}/client.conf",
-                    "DSMLP_SLURM_WORKSPACE": "ORG_A", "SLURMCTLD_PORT": str(self.server.getsockname()[1]), "FROM_LOGIN": "1", "K8S_COURSE": "ORG_A", "TMPDIR": d}
+                    "SLURM_MIO_RUN": f"{self.fake}/run", "SLURM_PREFIX": HERE + "/fake/slurm", "SLURM_MIO_CLIENT_CONF": f"{d}/client.conf",
+                    "SLURM_MIO_WORKSPACE": "ORG_A", "SLURMCTLD_PORT": str(self.server.getsockname()[1]), "FROM_LOGIN": "1", "K8S_COURSE": "ORG_A", "TMPDIR": d}
         self.script = self.write("login.sh", "#!/bin/bash\necho hello\n")
         shutil.copy(self.script, self.workspace + "/work/run.sh")
 
@@ -205,10 +205,10 @@ class Call(Base):
         self.assertEqual(self.calls("control"), before + 1)
 
     def test_no_command_fills_the_head(self):
-        r = self.type("squeue", env={"SQUEUE_FAKE_ENDLESS": "1", "DSMLP_SLURM_LARGEST": str(1 << 20)})
+        r = self.type("squeue", env={"SQUEUE_FAKE_ENDLESS": "1", "SLURM_MIO_LARGEST": str(1 << 20)})
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertIn("printed more than 1 MB", r.stderr)
-        r = self.type("squeue", env={"SQUEUE_FAKE_SLEEP": "40", "DSMLP_SLURM_LONGEST": "3"})
+        r = self.type("squeue", env={"SQUEUE_FAKE_SLEEP": "40", "SLURM_MIO_LONGEST": "3"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("did not end within", r.stderr)
 
@@ -294,7 +294,7 @@ class Faults(Base):
         job = self.jobs()[0]
         self.assertEqual(job["script"], "#!/bin/bash\necho hello\n")
         self.assertEqual([job["env"][n] for n in ("rc", "n", "m", "file", "tool", "args", "token")], ["0", "10", "3", "data.txt", "x", "y", "z"])
-        self.assertEqual(job["env"]["DSMLP_SET_PATH"], "/nowhere")
+        self.assertEqual(job["env"]["PARASOL_SET_PATH"], "/nowhere")
 
     def test_2_the_scripts_own_variables_do_not_change_the_users(self):
         mine = {n: "mine " + n for n in ("name", "tool", "here", "user", "tmp", "args", "pod", "word", "token", "directory", "root", "workspace", "asked")}
@@ -468,7 +468,7 @@ class Live(Base):
         self.assertEqual(self.read(self.workspace + "/work/log"), "end\n")
 
     def test_ctrl_z_does_not_end_it(self):
-        env = {"DSMLP_SLURM_SILENCE": "8"}
+        env = {"SLURM_MIO_SILENCE": "8"}
         command = "set -m; srun bash -c 'sleep 14; echo end; exit 4' | cat; echo status ${PIPESTATUS[0]}; jobs; fg; echo after"
         rc, out = self.on_a_terminal("bash", "--norc", "-ic", command, send=[(3, b"\x1a")], env=env, limit=40)
         self.assertIn(b"end\r\n", out)

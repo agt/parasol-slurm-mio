@@ -4,7 +4,7 @@ import os
 import re
 import unittest
 
-from dsmlp_slurm import conf, settings
+from slurm_mio import conf, settings
 
 LAUNCH = os.environ.get("LAUNCH_SH", os.path.join(os.path.dirname(__file__), "../../launch-sh"))
 

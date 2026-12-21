@@ -4,9 +4,9 @@ import re
 import time
 import unittest
 
-from dsmlp_slurm import broker, conf, pods, settings, shape
-from dsmlp_slurm.kube import Trouble
-from dsmlp_slurm.slurm import Away
+from slurm_mio import broker, conf, pods, settings, shape
+from slurm_mio.kube import Trouble
+from slurm_mio.slurm import Away
 
 CLUSTER = {"name": "slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1"}
 

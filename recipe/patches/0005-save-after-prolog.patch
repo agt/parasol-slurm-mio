@@ -9,7 +9,7 @@ squeue shows "CF", and its time limit is not enforced.
  		lock_slurmctld(job_write_lock);
  	error_code = prolog_complete(comp_msg);
 +	if (!error_code)
-+		schedule_job_save();	/* DSMLP: or the job stays CONFIGURING after a crash */
++		schedule_job_save();	/* PARASOL: or the job stays CONFIGURING after a crash */
  	if (!(msg->flags & CTLD_QUEUE_PROCESSING))
  		unlock_slurmctld(job_write_lock);
  

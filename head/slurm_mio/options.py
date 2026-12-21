@@ -1,12 +1,12 @@
 """Read the options of Slurm's commands the way these do.
 
-Every option that Slurm has is known here, whether or not DSMLP supports it.
+Every option that Slurm has is known here, whether or not PARASOL supports it.
 Only by knowing which ones take a value can one tell where the options end and
 the script or command begins.
 """
 from .option_table import TABLE
 
-# DSMLP's own, and --container, which Slurm adds from a plugin
+# PARASOL's own, and --container, which Slurm adds from a plugin
 OURS = (
     ("course", "", "value", ("sbatch", "salloc", "srun")),
     ("image", "", "value", ("sbatch", "salloc", "srun")),

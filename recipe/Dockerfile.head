@@ -26,11 +26,11 @@ RUN apt-get update \
 # writes the PluginDir of this one into its slurm.conf.
 COPY --from=build /out/slurm-26.11.1-patched /opt/slurm-head
 COPY --from=kubectl /k/kubectl /usr/local/bin/kubectl
-COPY head/dsmlp_slurm /opt/slurm-mio/head/dsmlp_slurm/
+COPY head/slurm_mio /opt/slurm-mio/head/slurm_mio/
 COPY job /opt/slurm-mio/job/
 COPY client/slurm-mio /opt/slurm-mio/client/
-RUN printf '#!/bin/sh\nexec python3 -m dsmlp_slurm.run "$@"\n' > /usr/local/bin/slurm-mio-run \
- && printf '#!/bin/sh\nexec python3 -m dsmlp_slurm.head "$@"\n' > /usr/local/bin/slurm-mio-head \
+RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.run "$@"\n' > /usr/local/bin/slurm-mio-run \
+ && printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
  && chmod 755 /usr/local/bin/slurm-mio-run /usr/local/bin/slurm-mio-head \
  && PYTHONPATH=/opt/slurm-mio/head python3 -m compileall -q /opt/slurm-mio/head
 # slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root, and the

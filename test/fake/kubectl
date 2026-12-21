@@ -80,7 +80,7 @@ elif verb == "exec":
     if what == "refuse":
         sys.exit("error: unable to upgrade connection: container not found")
     env = {**os.environ, "PYTHONPATH": ROOT + "/head"}
-    program = [sys.executable, "-m", "dsmlp_slurm.run", *command[1:]]
+    program = [sys.executable, "-m", "slurm_mio.run", *command[1:]]
     if what in ("", "ok") and mode != "call":
         os.execve(program[0], program, env)
     if what in ("", "ok"):              # an outage that begins cuts this connection too, as a restarting API server does

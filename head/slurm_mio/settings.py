@@ -1,10 +1,10 @@
-"""DSMLP's limits and defaults. They are the same as launch.sh's, kept here in
+"""PARASOL's limits and defaults. They are the same as launch.sh's, kept here in
 settings.json; test/test_settings.py compares the two."""
 import functools
 import json
 import os
 
-FILE = os.environ.get("DSMLP_SLURM_SETTINGS", os.path.join(os.path.dirname(__file__), "settings.json"))
+FILE = os.environ.get("SLURM_MIO_SETTINGS", os.path.join(os.path.dirname(__file__), "settings.json"))
 
 
 @functools.lru_cache(maxsize=1)
