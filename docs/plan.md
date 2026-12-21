@@ -300,9 +300,15 @@ From the checks after the rename (21 December):
   times in 7. A missing pod now counts at once while the others of its gang are
   being deleted. Afterwards the case passed 11 times in 11; once, the pods went
   in the order that had failed before.
-- Still so: when the job's script ends after the lost pod is gone, the task
-  epilog marks that pod down and waits to be killed, and Slurm kills it only
-  after KillWait. The pod that is left then stays 10 seconds more.
+- When Slurm ended the job's script because a pod was lost, the task epilog
+  still ran. It found that pod gone, marked it down and waited to be killed,
+  and Slurm killed it only after KillWait. So the pod that was left stayed 10
+  seconds more. Now the epilog asks Slurm first, and leaves at once when the
+  job is ending already (`test_job.py`). On the cluster, the slurmd of pod 1
+  was killed, so that the epilog always finds that pod gone. Pod 0 then stayed
+  10.5 to 11 seconds after the loss with the old epilog, 5 times in 5, and 0.5
+  to 1.5 seconds with the new one, 5 times in 5. A script that ends by itself,
+  with 0, once pod 1 is gone still ends as NODE_FAIL, with either epilog.
 
 **Still open, for C1:**
 

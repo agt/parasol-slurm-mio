@@ -17,8 +17,8 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                      # all unit tests (120), about 5 minutes
-test/run.sh test_options test_submit test_broker test_settings   # all but the client tests, under a second
+test/run.sh                                                      # all unit tests (122), about 5 minutes
+test/run.sh test_options test_submit test_broker test_settings   # all but the client and job tests, under a second
 test/run.sh test_client.Faults                                   # one class
 test/run.sh test_client.Call.test_sbatch                         # one test
 test/run.sh -k wrong_guess                                       # by part of the name (case-sensitive)
@@ -160,9 +160,12 @@ found is fixed together with the test that shows it.
   `cut-reply=BYTES`, `down=SECONDS`, `new-head=1`, `break=SECONDS`.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`.
+- `test_job.py` runs `job/task-epilog.sh` as Slurm would, with the same fake Slurm commands. `$FAKE/jobs-run-until` and
+  `$FAKE/jobs-end-state` say what `scontrol show job` answers. It skips itself where the job scripts would find a real
+  Slurm, as in a job pod.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_MIO_RUN`, `SLURM_PREFIX`,
   `SLURMCTLD_PORT`, `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_SILENCE`, `SLURM_MIO_LONGEST`, `SLURM_MIO_LARGEST`,
-  `START_LIMIT`.
+  `START_LIMIT`, and in the job scripts `SLURM_MIO_PREFIX` and `SLURM_MIO_HOSTS`.
 - Tests named for a fault (`Fault1`, `test_2_...`, `test_3_...`, `test_4_...`) use the numbers of `docs/plan.md`: 1 pods
   deleted on an empty answer, 2 `--export` breaks a submission, 3 half a script submitted, 4 `srun` runs twice.
 

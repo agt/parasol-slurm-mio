@@ -14,4 +14,5 @@ if sys.argv[1:4] == ["-o", "show", "jobs"]:
         print(f"JobId={n} JobName=x JobState=RUNNING Extra={json.load(open(f'{FAKE}/jobs/{n}'))['extra']} Comment=")
 elif sys.argv[1:4] == ["-o", "show", "job"]:
     until = open(f"{FAKE}/jobs-run-until").read() if os.path.exists(f"{FAKE}/jobs-run-until") else "0"
-    print(f"JobId={sys.argv[4]} JobState={'RUNNING' if time.time() < float(until) else 'COMPLETED'} ExitCode=0:0")
+    after = open(f"{FAKE}/jobs-end-state").read().strip() if os.path.exists(f"{FAKE}/jobs-end-state") else "COMPLETED"
+    print(f"JobId={sys.argv[4]} JobState={'RUNNING' if time.time() < float(until) else after} ExitCode=0:0")
