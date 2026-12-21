@@ -250,6 +250,26 @@ class Life(World):
         self.rounds(4)
         self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
 
+    def test_a_pod_that_is_deleted(self):
+        gang = self.start()
+        self.kube.pods[0]["metadata"]["deletionTimestamp"] = stamp(self.time + 30)
+        self.rounds()
+        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Kubernetes ends pod 0: it was deleted")
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
+
+    def test_the_lost_pod_comes_first(self):
+        """One pod of two is lost, and Kubernetes deletes the other at once. Slurm
+        has to hear of the lost one first: else the job names the wrong pod, and
+        Slurm takes the pod that is left for dead while the job still ends there."""
+        gang = self.start(node_count=n(2), flags=[])
+        first, second = sorted(self.kube.pods, key=broker.index_of)
+        self.kube.pods.remove(second)
+        first["metadata"]["deletionTimestamp"] = stamp(self.time + 30)
+        self.rounds()
+        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Pod lost: it was deleted, or its machine is gone")
+        self.assertEqual(self.slurm.nodes[gang + "-1"]["state"][0], "DOWN")
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "ALLOCATED")      # Slurm ends the job there itself
+
     def test_out_of_memory(self):
         self.start(requeue=True)
         self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}

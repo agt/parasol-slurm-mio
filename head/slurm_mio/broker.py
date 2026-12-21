@@ -35,7 +35,7 @@ TRIES = 3               # gangs that may fail before the job is held
 START_WAIT = 20         # for a job to start on pods that have registered
 MUTE = 60               # for running pods to register
 REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
-GONE_WAIT = 2           # for a pod to be missing before it counts as lost
+GONE_WAIT = 2           # for a pod to be missing before it counts as lost; at once while Kubernetes deletes the others of its gang
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
 
 
@@ -204,18 +204,23 @@ class Broker:
     def running(self, job, gang):
         """Tell Slurm what happened to the pods now, not after SlurmdTimeout.
         All of it is decided from one list of pods: when one dies Kubernetes
-        deletes the others, and only this view shows which came first."""
+        deletes the others, and only this view shows which came first. So a
+        pod that is missing while the others are being deleted is the one that
+        died, and it counts at once. Else Slurm would hear first of a pod that
+        is still there: the job would name the wrong pod, and Slurm would take
+        that pod for dead while the job still ends on it."""
         sid, mine, down = name_of(job), self.pods.get(gang, {}), []
+        leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         for node, n in self.nodes.items():
             base, _, index = node.rpartition("-")
             if base != gang or set(n["state"]) & BAD_NODE:
                 continue
             pod = mine.get(int(index))
-            if self.lasting("missing " + node, pod is None) > GONE_WAIT or pod and phase(pod) in ("Failed", "Succeeded"):
+            missing = self.lasting("missing " + node, pod is None)
+            if pod is None and (missing > GONE_WAIT or leaving) or pod and phase(pod) in ("Failed", "Succeeded"):
                 down.append((node, last_words(pod)))
         if "RUNNING" in job["job_state"]:
             self.lower_deadline(job, mine.values())
-        leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
             text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
             hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again

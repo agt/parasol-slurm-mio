@@ -290,6 +290,20 @@ From the GPU checks:
 - Models are accepted in capital letters; an unknown model is refused with the
   list of known ones, which Slurm itself would not give.
 
+From the checks after the rename (21 December):
+
+- When one pod of a job of two was lost, Kubernetes deleted the other at once,
+  and the broker could take that one for the cause: it counted a pod that is
+  being deleted at once, but a missing pod only after two seconds. The job then
+  said "Kubernetes ends pod 0" when pod 1 was lost, and Slurm took pod 0 for
+  dead while the job was still ending there. `one_of_two_pods_killed` failed 3
+  times in 7. A missing pod now counts at once while the others of its gang are
+  being deleted. Afterwards the case passed 11 times in 11; once, the pods went
+  in the order that had failed before.
+- Still so: when the job's script ends after the lost pod is gone, the task
+  epilog marks that pod down and waits to be killed, and Slurm kills it only
+  after KillWait. The pod that is left then stays 10 seconds more.
+
 **Still open, for C1:**
 
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts
