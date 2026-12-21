@@ -1,7 +1,7 @@
 """What has to happen to a typed sbatch, srun or salloc before Slurm sees it.
 
-Slurm's own commands are stricter than DSMLP's old wrappers and do not know
-DSMLP. Here its names are taken out of the request and stored with the job, and
+Slurm's own commands are stricter than PARASOL's old wrappers and do not know
+PARASOL. Here its names are taken out of the request and stored with the job, and
 what would go wrong without a message is refused with one. Nothing is run here.
 """
 import dataclasses
@@ -11,12 +11,12 @@ import re
 from . import options
 from .shape import MODEL
 
-# DSMLP's own options and values go into the job's Extra field, for the broker
+# PARASOL's own options and values go into the job's Extra field, for the broker
 MARKS = ("tok", "image", "course", "class", "prio")
 # Variables that would change how sbatch itself runs if they were set for it.
 # They travel under another name, and the TaskProlog sets them in the job.
-RISKY = re.compile(r"(PATH|HOME|USER|LOGNAME|SHELL|IFS|BASH_ENV|ENV|TMPDIR|(LD|NSS_WRAPPER|SLURM|SLURMD|SBATCH|SRUN|SALLOC|DSMLP|MALLOC|GLIBC)_.*)")
-CARRIED = "DSMLP_SET_"
+RISKY = re.compile(r"(PATH|HOME|USER|LOGNAME|SHELL|IFS|BASH_ENV|ENV|TMPDIR|(LD|NSS_WRAPPER|SLURM|SLURMD|SBATCH|SRUN|SALLOC|PARASOL|MALLOC|GLIBC)_.*)")
+CARRIED = "PARASOL_SET_"
 # Slurm's own variables that are taken over from where the command was typed
 INPUT = {
     "sbatch": r"SBATCH_\w+|SLURM_(HINT|UMASK|DEBUG_FLAGS|EXIT_ERROR|EXIT_IMMEDIATE)",
@@ -179,7 +179,7 @@ def gpu_class(value, classes, notes):
     job scripts, so one that is not a class is left out, not refused."""
     names = [n for n in value.split(",") if n in classes]
     if not names:
-        notes.append(f"ignoring --partition={value}: DSMLP has no partition of that name, only GPU classes: " + " ".join(classes))
+        notes.append(f"ignoring --partition={value}: PARASOL has no partition of that name, only GPU classes: " + " ".join(classes))
         return ""
     if len(set(names)) > 1:
         notes.append(f"--partition={value}: using {names[0]}: a job here can name only one GPU class")
@@ -238,7 +238,7 @@ def prepare(typed, settings, is_dir):
         elif name == "wait" and tool == "sbatch":
             found["wait"] = True
         elif name == "extra":
-            notes.append("ignoring --extra: DSMLP uses it itself")
+            notes.append("ignoring --extra: PARASOL uses it itself")
         else:
             if name in PATH_OPTIONS:
                 found[name] = value
@@ -260,7 +260,7 @@ def prepare(typed, settings, is_dir):
         text = script.split("\n")
         for number, _ in lines:
             words = kept.get(number)
-            text[number] = options.join_line(words) if words else "# (read by DSMLP)"
+            text[number] = options.join_line(words) if words else "# (read by PARASOL)"
         script = "\n".join(text)
     args = []
     for variable, name in VARIABLES[tool].items():
@@ -302,7 +302,7 @@ def prepare(typed, settings, is_dir):
             marks["class"] = gpu_class(found["partition"], classes, notes)
             if marks["class"] and "gpu" not in found:
                 notes.append(f"this job asks for no GPU, and will get none on a machine of class {marks['class']}. For one GPU: --gpus=1")
-            env["DSMLP_PARTITION"] = found["partition"]
+            env["PARASOL_PARTITION"] = found["partition"]
         args.append("--extra=" + " ".join(f"{k}={marks[k]}" for k in MARKS if marks.get(k)))
     if tool != "salloc":
         args.append("--export=ALL")             # of the small environment that is made for it here

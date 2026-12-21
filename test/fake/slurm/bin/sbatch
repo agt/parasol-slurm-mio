@@ -6,7 +6,7 @@ import sys
 import time
 
 sys.path.insert(0, os.environ["FAKE_HEAD"])
-from dsmlp_slurm import options  # noqa: E402
+from slurm_mio import options  # noqa: E402
 
 FAKE = os.environ["FAKE"]
 if os.path.exists(f"{FAKE}/sbatch.away"):           # slurmctld goes away before, or after, it took the job

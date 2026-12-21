@@ -1,6 +1,6 @@
 slurmctld waits up to 5 s before it writes a change to StateSaveLocation. A crash
 in between loses accepted commands, and a job that had just started runs again.
-DSMLP has one small slurmctld per user: write at once.
+PARASOL has one small slurmctld per user: write at once.
 (t25 used -DSAVE_MAX_WAIT=0; the source still allows that in 26.11.1.)
 
 --- a/src/slurmctld/state_save.c
@@ -10,7 +10,7 @@ DSMLP has one small slurmctld per user: write at once.
  /* Maximum delay for pending state save to be processed, in seconds */
  #ifndef SAVE_MAX_WAIT
 -#define SAVE_MAX_WAIT	5
-+#define SAVE_MAX_WAIT	0	/* DSMLP: save at once, not up to 5 s later */
++#define SAVE_MAX_WAIT	0	/* PARASOL: save at once, not up to 5 s later */
  #endif
  
  #define SAVE_COUNT_DELAY \

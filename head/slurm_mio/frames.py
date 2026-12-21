@@ -4,7 +4,7 @@ A frame says how long its parts are and ends with a line of its own. So the
 reader knows whether all of it has come. A connection that breaks half way can
 then never pass for a shorter script or a shorter answer.
 
-    dsmlp-slurm request 1       or "reply"
+    slurm-mio request 1       or "reply"
     <name> <bytes>              one line for each part
                                 an empty line
     <the parts, one after the other>
@@ -48,7 +48,7 @@ class Reader:
 def read(fd, kind):
     """The parts of one frame, a dict of bytes."""
     source = Reader(fd)
-    if source.line() != f"dsmlp-slurm {kind} 1":
+    if source.line() != f"slurm-mio {kind} 1":
         raise Broken(f"this is not a {kind} of version 1")
     sizes = []
     while line := source.line():
@@ -65,7 +65,7 @@ def read(fd, kind):
 
 
 def pack(kind, parts):
-    head = f"dsmlp-slurm {kind} 1\n" + "".join(f"{n} {len(p)}\n" for n, p in parts.items()) + "\n"
+    head = f"slurm-mio {kind} 1\n" + "".join(f"{n} {len(p)}\n" for n, p in parts.items()) + "\n"
     return head.encode() + b"".join(parts.values()) + b"end\n"
 
 

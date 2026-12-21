@@ -12,8 +12,8 @@ if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
     [[ -s /tmp/slurm/hosts.$$ ]] && mv /tmp/slurm/hosts.$$ /tmp/slurm/hosts
     touch /tmp/slurm/hosts.all
 fi
-[[ -z ${DSMLP_IN_JOB:-} ]] || exit 0        # a step of the job's script: leave alone what the script set
-echo "export DSMLP_IN_JOB=1"
+[[ -z ${PARASOL_IN_JOB:-} ]] || exit 0        # a step of the job's script: leave alone what the script set
+echo "export PARASOL_IN_JOB=1"
 
 # With a hosts file nss_wrapper hides all other names from gethostbyname, which older programs use. So the job gets none, and waits here until
 # DNS knows its pods: about two seconds after their start, and five more if somebody asked too early.
@@ -32,15 +32,15 @@ for v in SLURM_SACK_SOCKET SLURM_JWT SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBEC
 
 declare -A given=() named=()
 while IFS= read -r -d '' pair; do given[${pair%%=*}]=1; done < /proc/$$/environ
-# Variables from --export that would have disturbed sbatch itself (head/dsmlp_slurm/submit.py)
+# Variables from --export that would have disturbed sbatch itself (head/slurm_mio/submit.py)
 for v in "${!given[@]}"; do
-    [[ $v == DSMLP_SET_* ]] && { named[${v#DSMLP_SET_}]=1; echo "export ${v#DSMLP_SET_}=${!v}"; echo "unset $v"; }
+    [[ $v == PARASOL_SET_* ]] && { named[${v#PARASOL_SET_}]=1; echo "export ${v#PARASOL_SET_}=${!v}"; echo "unset $v"; }
 done
 while IFS= read -r -d '' pair; do
     v=${pair%%=*} x=${pair#*=}
     [[ $x == *$'\n'* || $v == *[^A-Za-z0-9_]* || -n ${named[$v]:-} ]] && continue
     case $v in
-        SLURM_CONF|PWD|OLDPWD|SHLVL|_|DSMLP_*|NSS_WRAPPER_HOSTS) ;;
+        SLURM_CONF|PWD|OLDPWD|SHLVL|_|PARASOL_*|SLURM_MIO_*|NSS_WRAPPER_HOSTS) ;;
         PATH|KUBERNETES_*|NSS_WRAPPER_*|LD_PRELOAD|LD_LIBRARY_PATH|HOSTNAME|HOME|USER|LOGNAME|SHELL|BASH_ENV|NVIDIA_*|CUDA_*)
             [[ $v == CUDA_VISIBLE_DEVICES && -n ${given[$v]:-} ]] || echo "export $v=$x" ;;          # the machine's
         *)  [[ -n ${given[$v]:-} ]] || echo "export $v=$x" ;;

@@ -1,6 +1,6 @@
 """The Kubernetes Job for one Slurm job.
 
-DSMLP's admission webhook does most of the work. The label dsmlp/course gives a
+PARASOL's admission webhook does most of the work. The label dsmlp/course gives a
 pod the workspace as its home, the personal home under private/, the data sets,
 the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
 class; a nodeSelector for it would be replaced by "small". So a job that names a
@@ -13,7 +13,7 @@ DNS = "cluster.local"
 def job_manifest(name, sid, shape, marks, cluster, settings, features):
     """"sid" is the Slurm job, "marks" what submit.py stored with it."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
-              "dsmlp-slurm/cluster": cluster["name"], "dsmlp-slurm/role": "job", "dsmlp-slurm/job": sid.replace("_", "-"), "dsmlp-slurm/gang": name}
+              "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
     if gpu_class := marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
         labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
@@ -25,8 +25,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     if shape.gpus:
         limits["nvidia.com/gpu"] = requests["nvidia.com/gpu"] = str(shape.gpus)
     scripts = f"{cluster['data']}/job/{cluster['version']}"
-    env = {"USER": cluster["user"], "SHELL": "/bin/bash", "DSMLP_SLURM_DATA": cluster["data"], "DSMLP_SLURM_NODE": node,
-           "DSMLP_SLURM_PODS": shape.pods, "DSMLP_SLURM_GPUS": shape.gpus, "DSMLP_SLURM_GPU_TYPE": shape.gpu_type, "DSMLP_SLURM_JOB": sid,
+    env = {"USER": cluster["user"], "SHELL": "/bin/bash", "SLURM_MIO_DATA": cluster["data"], "SLURM_MIO_NODE": node,
+           "SLURM_MIO_PODS": shape.pods, "SLURM_MIO_GPUS": shape.gpus, "SLURM_MIO_GPU_TYPE": shape.gpu_type, "SLURM_MIO_JOB": sid,
            **settings["job_env"]}
     if not shape.gpus:          # some images ask for all GPUs of the machine, and get them, also those of others
         env["NVIDIA_VISIBLE_DEVICES"] = "void"
@@ -56,7 +56,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     return {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": name, "namespace": cluster["namespace"], "labels": labels,
-                     "annotations": {"dsmlp-slurm/shape": str(shape), "dsmlp-slurm/request": " ".join([str(shape), *features])}},
+                     "annotations": {"slurm-mio/shape": str(shape), "slurm-mio/request": " ".join([str(shape), *features])}},
         "spec": {
             "completionMode": "Indexed", "completions": shape.pods, "parallelism": shape.pods,
             "backoffLimit": 0,                                  # a job that loses a pod fails whole

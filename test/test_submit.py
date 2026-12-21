@@ -1,6 +1,6 @@
 import unittest
 
-from dsmlp_slurm import submit
+from slurm_mio import submit
 
 SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
 HOME, ROOT = "/home/u", "/dsmlp/x-fs1/ORG_A/home/u"
@@ -29,7 +29,7 @@ class Export(unittest.TestCase):
         r = prepare("sbatch", "--export=PATH=/x,LD_PRELOAD=y.so,SLURM_CONF=z,SBATCH_PARTITION=q,HOME=/h,TOKEN=t", "a.sh", script="#!/bin/sh\n")
         for name in ("PATH", "LD_PRELOAD", "SLURM_CONF", "SBATCH_PARTITION", "HOME"):
             self.assertNotIn(name, r.env)
-            self.assertIn("DSMLP_SET_" + name, r.env)
+            self.assertIn("PARASOL_SET_" + name, r.env)
         self.assertEqual(r.env["TOKEN"], "t")
 
     def test_quotes_and_all(self):
@@ -51,7 +51,7 @@ class Own(unittest.TestCase):
     def test_our_options_leave_the_script(self):
         text = "#!/bin/bash\n#SBATCH --image=ghcr.io/x/y:z --mem=4G\n#SBATCH -p small\n#SBATCH --priority=low -n 1\necho '#SBATCH --image=q'\n"
         r = prepare("sbatch", "a.sh", "--lr", "1", script=text)
-        self.assertEqual(r.script.decode(), "#!/bin/bash\n#SBATCH --mem=4G\n# (read by DSMLP)\n#SBATCH --ntasks=1\necho '#SBATCH --image=q'\n")
+        self.assertEqual(r.script.decode(), "#!/bin/bash\n#SBATCH --mem=4G\n# (read by PARASOL)\n#SBATCH --ntasks=1\necho '#SBATCH --image=q'\n")
         self.assertIn("--extra=tok=tok123456 image=ghcr.io/x/y:z class=small prio=low", r.args)
         self.assertEqual(r.rest, ["--lr", "1"])
 

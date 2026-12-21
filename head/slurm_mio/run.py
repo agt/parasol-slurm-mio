@@ -1,6 +1,6 @@
 """The head's side of every command that a user types.
 
-The script on the login node (client/dsmlp-slurm) starts this with
+The script on the login node (client/slurm-mio) starts this with
 "kubectl exec", in one of three ways:
 
     call            The command, its environment and the job script come as one
@@ -32,15 +32,15 @@ import time
 
 from . import frames, options, settings, slurm, submit
 
-RUN = os.environ.get("DSMLP_SLURM_RUN", "/run/dsmlp-slurm")
+RUN = os.environ.get("SLURM_MIO_RUN", "/run/slurm-mio")
 LIVE = ("srun", "salloc", "sattach")
 COMMANDS = LIVE + ("sbatch", "squeue", "scancel", "scontrol", "sinfo", "sstat")
 LOOKING = ("squeue", "sinfo", "sstat")          # does not keep an idle head open
-SILENCE = float(os.environ.get("DSMLP_SLURM_SILENCE", 60))             # seconds without a word from the login node before a live command is ended
+SILENCE = float(os.environ.get("SLURM_MIO_SILENCE", 60))             # seconds without a word from the login node before a live command is ended
 CONTROLLER = 60                                 # seconds to wait for slurmctld, which may be starting again
 # slurmctld lives in the same container, so no command may fill its memory or stay for ever
-LONGEST = float(os.environ.get("DSMLP_SLURM_LONGEST", 600))             # seconds for a command that ends by itself
-LARGEST = int(os.environ.get("DSMLP_SLURM_LARGEST", 128 << 20))         # bytes of its output
+LONGEST = float(os.environ.get("SLURM_MIO_LONGEST", 600))             # seconds for a command that ends by itself
+LARGEST = int(os.environ.get("SLURM_MIO_LARGEST", 128 << 20))         # bytes of its output
 
 
 class Closing(Exception):
@@ -104,7 +104,7 @@ class Request:
     def elsewhere(self):
         """The head's workspace, if the command was typed in another one. The login script checks it too, but a head for
         another workspace can start after that."""
-        typed, ours = self.meta.get("workspace", ""), os.environ.get("DSMLP_SLURM_WORKSPACE", "")
+        typed, ours = self.meta.get("workspace", ""), os.environ.get("SLURM_MIO_WORKSPACE", "")
         return ours if typed and ours and typed != ours else ""
 
 
@@ -465,7 +465,7 @@ def keep_alive():
     """A stream that is silent for four hours is cut. A NUL does not show on a
     terminal, and the login side takes it out of standard error elsewhere."""
     while True:
-        time.sleep(float(os.environ.get("DSMLP_SLURM_NUL", 1800)))
+        time.sleep(float(os.environ.get("SLURM_MIO_NUL", 1800)))
         write(2, b"\0")
 
 

@@ -1,4 +1,4 @@
-# Slurm 26.11.1 for DSMLP: one tree for every course image
+# Slurm 26.11.1 for PARASOL: one tree for every course image
 
 | File | What it is |
 |---|---|

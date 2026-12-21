@@ -1,4 +1,4 @@
-# Per-user Slurm on DSMLP: plan
+# Per-user Slurm on PARASOL: plan
 
 Status on 2026-12-20: adopted by Adam, building. This plan replaces stages 2 to
 7 of the staged plan (`launch-sh`, `docs/slurm-roadmap.md`), which stays as the
@@ -75,7 +75,7 @@ thread counts; and their tests. The commands themselves do not.
 ```
 dsmlp-login                     the user's namespace
 -----------                     ------------------------------------------------
-sbatch, squeue, ...             Service dsmlp-slurm  (stays)
+sbatch, squeue, ...             Service slurm-mio  (stays)
   one thin script                        |
    1 start a head if         head pod    v
      none is running   --exec-->  option parser -> Slurm's own commands
@@ -85,7 +85,7 @@ sbatch, squeue, ...             Service dsmlp-slurm  (stays)
                                     | one Kubernetes Job per Slurm job
                                     v
                                 job pods: slurmd + the script and its steps
-                                Service dsmlp-slurm-nodes  (stays): their names
+                                Service slurm-mio-nodes  (stays): their names
 ```
 
 **Objects in the namespace.** Names do not begin with `slurm`: Kubernetes puts a
@@ -94,13 +94,13 @@ confuse programs there.
 
 | Object | Life |
 |---|---|
-| Service `dsmlp-slurm`, port 6817 | Made once, by the first command. Never removed by us |
-| Service `dsmlp-slurm-nodes`, headless | The same. It gives job pods names that resolve |
-| Job `dsmlp-slurm-head`, one pod | From the first command until the queue has been empty for a while |
+| Service `slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
+| Service `slurm-mio-nodes`, headless | The same. It gives job pods names that resolve |
+| Job `slurm-mio-head`, one pod | From the first command until the queue has been empty for a while |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 
-**Where things are.** `~/.dsmlp-slurm` on the login node and
-`$HOME/private/.dsmlp-slurm` in the pods are the same directory, readable only
+**Where things are.** `~/.slurm-mio` on the login node and
+`$HOME/private/.slurm-mio` in the pods are the same directory, readable only
 by the user. It holds the key, `slurm.conf`, Slurm's state, the logs, and the
 job-side scripts, in a directory for each version of them. The head writes those scripts
 there, so that a job never runs with scripts of another version than the head
@@ -268,7 +268,7 @@ From the GPU checks:
 
 - A pod without GPUs on a GPU machine got all of the machine's GPUs, when its
   image asks for all (`NVIDIA_VISIBLE_DEVICES=all`), also those that others use.
-  The job's pods now say `void`. Other pods on DSMLP have the same hole, and
+  The job's pods now say `void`. Other pods on PARASOL have the same hole, and
   a pod spec that says `all` gets them too: reproduced in
   `~/slurm-probes/t42.md`, with what NVIDIA documents as the fix, which is on
   the GPU machines; admission alone would not close it.
@@ -324,7 +324,7 @@ Nextflow, run as written.
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
-| A look at what `$HOME` is on `dsmlp-login` | `~/.dsmlp-slurm` there has to be `~/private/.dsmlp-slurm` in the pods | Before C1 |
+| A look at what `$HOME` is on `dsmlp-login` | `~/.slurm-mio` there has to be `~/private/.slurm-mio` in the pods | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
 | The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines | A job that names a model gets a machine that has it | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |

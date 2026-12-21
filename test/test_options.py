@@ -1,6 +1,6 @@
 import unittest
 
-from dsmlp_slurm import options
+from slurm_mio import options
 
 
 class Parse(unittest.TestCase):

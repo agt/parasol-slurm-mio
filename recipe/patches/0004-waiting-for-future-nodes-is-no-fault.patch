@@ -9,7 +9,7 @@ waits for resources.
  			 */
  			job_ptr->state_reason = WAIT_RESOURCES;
  			xfree(job_ptr->state_desc);
-+			/* DSMLP: nothing is down, the nodes are still to come */
++			/* PARASOL: nothing is down, the nodes are still to come */
 +			if (!bit_overlap_any(job_ptr->part_ptr->node_bitmap,
 +					     future_node_bitmap))
  			job_ptr->state_desc =
@@ -22,7 +22,7 @@ waits for resources.
  
  	} else if (!runable_avail && !nodes_busy) {
 -		error_code = ESLURM_NODE_NOT_AVAIL;
-+		/* DSMLP: nothing is down, the nodes are still to come */
++		/* PARASOL: nothing is down, the nodes are still to come */
 +		if (bit_overlap_any(part_ptr->node_bitmap, future_node_bitmap))
 +			error_code = ESLURM_NODES_BUSY;
 +		else

@@ -9,13 +9,13 @@
         "name": "@CLUSTER@",
         "namespace": "@NAMESPACE@",
         "labels": {
-          "dsmlp-slurm/cluster": "@CLUSTER@"
+          "slurm-mio/cluster": "@CLUSTER@"
         }
       },
       "spec": {
         "selector": {
-          "dsmlp-slurm/cluster": "@CLUSTER@",
-          "dsmlp-slurm/role": "head"
+          "slurm-mio/cluster": "@CLUSTER@",
+          "slurm-mio/role": "head"
         },
         "ports": [
           {
@@ -31,14 +31,14 @@
         "name": "@CLUSTER@-nodes",
         "namespace": "@NAMESPACE@",
         "labels": {
-          "dsmlp-slurm/cluster": "@CLUSTER@"
+          "slurm-mio/cluster": "@CLUSTER@"
         }
       },
       "spec": {
         "clusterIP": "None",
         "selector": {
-          "dsmlp-slurm/cluster": "@CLUSTER@",
-          "dsmlp-slurm/role": "job"
+          "slurm-mio/cluster": "@CLUSTER@",
+          "slurm-mio/role": "job"
         },
         "publishNotReadyAddresses": true,
         "ports": [
@@ -57,8 +57,8 @@
         "labels": {
           "dsmlp/user": "@USER@",
           "dsmlp/course": "@WORKSPACE@",
-          "dsmlp-slurm/cluster": "@CLUSTER@",
-          "dsmlp-slurm/role": "head"
+          "slurm-mio/cluster": "@CLUSTER@",
+          "slurm-mio/role": "head"
         }
       },
       "spec": {
@@ -70,8 +70,8 @@
             "labels": {
               "dsmlp/user": "@USER@",
               "dsmlp/course": "@WORKSPACE@",
-              "dsmlp-slurm/cluster": "@CLUSTER@",
-              "dsmlp-slurm/role": "head"
+              "slurm-mio/cluster": "@CLUSTER@",
+              "slurm-mio/role": "head"
             }
           },
           "spec": {
@@ -89,7 +89,7 @@
                   "/opt/k8s-support/bin/tini",
                   "--",
                   "/opt/k8s-support/bin/initenv-createhomedir.sh",
-                  "dsmlp-slurm-head"
+                  "slurm-mio-head"
                 ],
                 "env": [
                   {
@@ -113,15 +113,15 @@
                     }
                   },
                   {
-                    "name": "DSMLP_SLURM_CLUSTER",
+                    "name": "SLURM_MIO_CLUSTER",
                     "value": "@CLUSTER@"
                   },
                   {
-                    "name": "DSMLP_SLURM_WORKSPACE",
+                    "name": "SLURM_MIO_WORKSPACE",
                     "value": "@WORKSPACE@"
                   },
                   {
-                    "name": "DSMLP_SLURM_NAMESPACE",
+                    "name": "SLURM_MIO_NAMESPACE",
                     "value": "@NAMESPACE@"
                   }
                 ],
@@ -153,7 +153,7 @@
                   },
                   {
                     "name": "run-head",
-                    "mountPath": "/run/dsmlp-slurm"
+                    "mountPath": "/run/slurm-mio"
                   }
                 ],
                 "imagePullPolicy": "IfNotPresent"
