@@ -12,7 +12,7 @@
     "user_limit": {"pods": 40, "cpus": 512, "memory_mb": 2097152, "gpus": 16},
     "overhead_mb": 100,
     "waiting_deadline_seconds": 1209600,
-    "live_commands": 30,
+    "inactive_seconds": 300,
     "idle_seconds": 1800,
     "notice_seconds": 30,
     "partial_wait_seconds": 600,

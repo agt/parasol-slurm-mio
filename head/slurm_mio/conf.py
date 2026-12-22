@@ -47,6 +47,8 @@ def slurm_conf(cluster, settings):
         "MailProg=None",
         "SlurmdTimeout=30",
         "KillWait=10",
+        # A job ends when its srun or salloc has not answered for about one and a half to two times as long: its pod is gone, or Ctrl-Z has stopped it
+        f"InactiveLimit={settings['inactive_seconds']}",
         "MinJobAge=14400",
         "FirstJobId=1000",
         "MaxNodeCount=500",

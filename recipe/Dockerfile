@@ -8,7 +8,8 @@
 #
 #   COPY --from=slurm-tree:26.11.1 /support/slurm /support/slurm
 #
-# The init container of launch.sh's pods ("cp -r /support/* /tmp/k8s-support") then brings it to /opt/k8s-support/slurm in every pod.
+# The init container of launch.sh's pods ("cp -r /support/* /tmp/k8s-support") then brings it to /opt/k8s-support/slurm in every pod. The commands
+# that users type go the same way: README.md, "Use".
 
 # The oldest glibc that the course images have (2.31). What is built here also runs on newer systems; the other way round it does not.
 FROM ubuntu:20.04 AS build

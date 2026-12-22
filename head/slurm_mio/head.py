@@ -8,7 +8,6 @@ import contextlib
 import fcntl
 import glob
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -22,11 +21,12 @@ import time
 from . import conf, kube, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
-RUN = os.environ.get("SLURM_MIO_RUN", "/run/slurm-mio")
 LOCAL = "/tmp/slurm"
-JOB_SCRIPTS = os.environ.get("SLURM_MIO_JOB_SCRIPTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../job"))
-CLIENT = os.environ.get("SLURM_MIO_CLIENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../client/slurm-mio"))
+PACKAGE = os.path.dirname(os.path.abspath(__file__))
+JOB_SCRIPTS = os.environ.get("SLURM_MIO_JOB_SCRIPTS", os.path.join(PACKAGE, "../../job"))
+CLIENT = os.environ.get("SLURM_MIO_CLIENT", os.path.join(PACKAGE, "../../client/slurm-mio"))
 AGAIN = 75
+LAST_CALL = 5           # seconds in which a closing head still takes the jobs that are on their way
 STATE = ("job_state", "node_state", "part_state", "resv_state", "trigger_state", "last_tres", "assoc_mgr_state", "assoc_usage", "qos_usage", "fed_mgr_state")
 
 
@@ -81,19 +81,23 @@ class Head:
             return ""
 
     def job_scripts(self):
-        """The scripts for job pods, in a directory for each version: a job never
-        runs with other scripts than those of the head that made its pods."""
-        to = f"{self.data}/job/{self.cluster['version']}"
+        """What runs in the user's other pods, in a directory for each version: a
+        job never runs with other scripts than those of the head that made its
+        pods. The commands that the user types take the "current" one."""
+        c = self.cluster
+        to = f"{self.data}/job/{c['version']}"
         if not os.path.isdir(to):
             shutil.rmtree(to + ".new", ignore_errors=True)
-            shutil.copytree(JOB_SCRIPTS, to + ".new")
+            shutil.copytree(JOB_SCRIPTS, to + ".new", symlinks=True)
+            shutil.copytree(PACKAGE, to + ".new/slurm_mio", ignore=shutil.ignore_patterns("__pycache__"))        # for sbatch, srun and salloc: typed.py
+            shutil.copy2(settings.FILE, to + ".new/slurm_mio/settings.json")
             shutil.copy2(CLIENT, to + ".new/slurm-mio")
-            os.mkdir(to + ".new/bin")                       # before Slurm's commands in a job's PATH: sbatch there has the same rules as on the login node
-            os.symlink("../slurm-mio", to + ".new/bin/sbatch")
             os.rename(to + ".new", to)
-        c = self.cluster
-        conf.write(to + "/client.conf", f"WHERE=pod user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json IMAGE=\n"
-                   f"RUN=({os.environ.get('SLURM_MIO_RUN_COMMAND', 'slurm-mio-run')})\n")
+        conf.write(to + "/client.conf", f"user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json WORKSPACE={c['workspace']}\n")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.data + "/job/current.new")
+        os.symlink(c["version"], self.data + "/job/current.new")
+        os.rename(self.data + "/job/current.new", self.data + "/job/current")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state
@@ -113,7 +117,7 @@ class Head:
         os.makedirs(LOCAL + "/conf", mode=0o700, exist_ok=True)
         for name in ("slurm.key", "cgroup.conf"):
             shutil.copy2(f"{self.data}/{name}", f"{LOCAL}/conf/{name}")
-        # This pod's own name, not the Service's, or slurmctld could not call back a srun or salloc that waits in this pod
+        # This pod's own name, not the Service's, which leads nowhere until Kubernetes has seen that slurmctld answers
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
         conf.write(LOCAL + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
         os.environ["SLURM_CONF"] = LOCAL + "/conf/slurm.conf"
@@ -127,7 +131,7 @@ class Head:
             if self.ctld.poll() is not None:
                 last = "".join(open(self.data + "/log/slurmctld.log").readlines()[-5:])
                 log("slurmctld ended at its start:", last)
-                with contextlib.suppress(OSError), open("/dev/termination-log", "w") as f:     # where the login script finds it
+                with contextlib.suppress(OSError), open("/dev/termination-log", "w") as f:     # where client/slurm-mio finds it
                     f.write(last)
                 return False
             time.sleep(0.1)
@@ -144,60 +148,37 @@ class Head:
                 self.ctld.wait()
         log("slurmctld ended with", self.ctld.returncode if self.ctld else None)
 
-    def cancel_orphans(self):
-        """srun and salloc live in the head. This head is new, so those of the
-        one before are dead, and pods would run for nobody."""
-        for job in slurm.show("job", env=self.env):
-            if job.get("batch_flag") or not set(job["job_state"]) & LIVE or "--no-shell" in (job["submit_line"] or ""):
-                continue
-            log(f"job {job['job_id']}: its srun or salloc ended with the head before")
-            slurm.run("scontrol", "update", f"jobid={job['job_id']}", "admincomment=Its srun or salloc ended together with the head pod", env=self.env)
-            slurm.run("scancel", str(job["job_id"]), env=self.env)
-
-    # ------------------------------------------------------------ open and close
-    def open(self):
-        """From here on commands are taken."""
-        keep = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "LD_PRELOAD", "SLURM_CONF", "POD_NAME")
-        self.env = {k: v for k, v in os.environ.items() if k in keep or k.startswith("NSS_WRAPPER_")}
-        # The last column is the broker's message: why the job waits, or why it failed
-        self.env["SQUEUE_FORMAT2"] = ("JobArrayID:.14 ,Partition:.6 ,Name:.10 ,StateCompact:.3 ,TimeUsed:.9 ,NumNodes:.6 ,NodeList:.20 ,Reason:16 ,admin_comment:-1")
-        self.cancel_orphans()
-        conf.write(f"{RUN}/env.json", json.dumps(self.env))
-        conf.write(self.data + "/workspace", self.cluster["workspace"] + "\n")
-        conf.write(self.data + "/head", os.environ["POD_NAME"] + "\n")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(self.data + "/closed")
-
+    # ------------------------------------------------------------ close
     def idle(self):
-        """Seconds for which nothing was alive and nobody used the head."""
+        """Seconds for which nothing was alive."""
         if time.time() - self.seen > 30 or time.monotonic() - self.started < 60:
             self.busy = time.time()
-        with contextlib.suppress(FileNotFoundError):
-            self.busy = max(self.busy, os.path.getmtime(f"{RUN}/used"))
         return time.time() - self.busy
 
     def close(self):
-        """Close, unless a command is running. While the lock is held every new
-        command is turned away, and starts the next head."""
-        with open(f"{RUN}/use.lock", "a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                self.busy = time.time()
-                return False
-            try:
-                if any(set(j["job_state"]) & LIVE for j in slurm.show("job", env=self.env)) or self.ctld.poll() is not None:
-                    self.busy = time.time()
-                    return False
-            except slurm.Away:
-                return False
-            log("idle: closing")
-            os.remove(f"{RUN}/env.json")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(self.data + "/head")
+        """Close, unless a job has come. The state of the partition tells the
+        commands. "Down": who asks now starts the next head, but a job that is
+        already on its way is still taken. "Drain": none is taken. So after the
+        second look there is none that could be lost."""
+        def job_comes(state, seconds):
+            rc, _, err = slurm.run("scontrol", "update", "partitionname=batch", "state=" + state)
+            if rc:
+                raise slurm.Away(err.strip())
+            time.sleep(seconds)
+            return any(set(j["job_state"]) & LIVE for j in slurm.show("job"))
+        try:
+            stay = "a job came" if job_comes("DOWN", LAST_CALL) or job_comes("DRAIN", 0) else ""
+        except slurm.Away as e:
+            stay = str(e)
+        if stay:
+            log("not closing:", stay)
+            slurm.run("scontrol", "update", "partitionname=batch", "state=UP")
+            self.busy = time.time()
+            return False
+        log("idle: closing")
         self.stopping.set()
         self.stop_slurmctld()
-        conf.write(self.data + "/closed", time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+        conf.write(self.data + "/workspace", "")            # the next head may take another one
         return True
 
     # ------------------------------------------------------------ the broker, in a thread of its own
@@ -206,7 +187,7 @@ class Head:
 
         def tell(*words):
             log(*words, file=out)
-        broker = Broker(self.cluster, self.settings, Slurm(self.env), kube.Kube(self.cluster["namespace"]), tell)
+        broker = Broker(self.cluster, self.settings, Slurm(), kube.Kube(self.cluster["namespace"]), tell)
         tell("broker start")
         while not self.stopping.is_set():
             waits = True
@@ -226,18 +207,17 @@ class Head:
     def run(self):
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         os.umask(0o077)
-        os.makedirs(f"{RUN}/requests", exist_ok=True)
         os.makedirs(LOCAL + "/spool", exist_ok=True)
         os.makedirs(self.data, mode=0o700, exist_ok=True)
         self.lock()
         conf.write(self.data + "/owner", f"{os.environ['POD_NAME']} {time.strftime('%FT%TZ', time.gmtime())}\n")
+        conf.write(self.data + "/workspace", self.cluster["workspace"] + "\n")
         conf.prepare(self.cluster, self.settings)
         conf.write(self.data + "/version", subprocess.run([slurm.PREFIX + "/sbin/slurmctld", "-V"], capture_output=True, text=True).stdout)     # for node-entry.sh
         self.job_scripts()
         self.local_conf()
         if not self.start_slurmctld():
             return AGAIN
-        self.open()
         threading.Thread(target=self.broke, daemon=True).start()
         while not self.stopping.wait(1):
             if self.ctld.poll() is not None:
@@ -253,9 +233,9 @@ class Head:
 
 
 def script_version():
-    """Changes with every change of the scripts, so that nobody has to think of it."""
+    """Changes with every change of the files, so that nobody has to think of it."""
     digest = hashlib.sha256()
-    for path in sorted(glob.glob(JOB_SCRIPTS + "/*")) + [CLIENT]:
+    for path in sorted(p for p in glob.glob(JOB_SCRIPTS + "/*") + glob.glob(PACKAGE + "/*") if os.path.isfile(p)) + [CLIENT, settings.FILE]:
         with open(path, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:12]

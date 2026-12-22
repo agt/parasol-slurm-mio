@@ -60,7 +60,7 @@ class Config(unittest.TestCase):
 
 
 class Manifest(unittest.TestCase):
-    """client/head.json, with the names filled in as the login script does it."""
+    """client/head.json, with the names filled in as client/slurm-mio does it."""
 
     def clusters(self):
         with open(TOP + "/client/client.conf") as f:

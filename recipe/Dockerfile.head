@@ -1,6 +1,6 @@
 # The head pod: patched slurmctld and the Slurm commands, kubectl, python3, bash, tini, and the broker with the scripts for the job pods.
-# NOT RUN YET: there was no Docker where this was written. Checked instead: every package name in Ubuntu 24.04's signed package index, and the
-# list of packages with "apt-get -s install" in an ubuntu:24.04 pod. kubectl's address has not been opened.
+# NOT RUN YET as a whole: there was no Docker where this was written. The last stage has been built with buildah, with a Slurm and a kubectl from
+# elsewhere, and its image has been used. The stage "build" has not been run; its script has, by hand. kubectl's address has not been opened.
 #
 #   cd parasol-slurm-mio && docker build -f recipe/Dockerfile.head -t ghcr.io/ucsd-ets/slurm-head:26.11.1 .
 
@@ -29,13 +29,12 @@ COPY --from=kubectl /k/kubectl /usr/local/bin/kubectl
 COPY head/slurm_mio /opt/slurm-mio/head/slurm_mio/
 COPY job /opt/slurm-mio/job/
 COPY client/slurm-mio /opt/slurm-mio/client/
-RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.run "$@"\n' > /usr/local/bin/slurm-mio-run \
- && printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
- && chmod 755 /usr/local/bin/slurm-mio-run /usr/local/bin/slurm-mio-head \
+RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
+ && chmod 755 /usr/local/bin/slurm-mio-head \
  && PYTHONPATH=/opt/slurm-mio/head python3 -m compileall -q /opt/slurm-mio/head
 # slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root, and the
 # manifest of the head (client/head.json) mounts a volume on each of them.
-RUN mkdir -p /run/slurm /run/slurmctld /run/slurm-mio && chmod 1777 /run/slurm /run/slurmctld /run/slurm-mio
+RUN mkdir -p /run/slurm /run/slurmctld && chmod 1777 /run/slurm /run/slurmctld
 ENV PYTHONPATH=/opt/slurm-mio/head SLURM_PREFIX=/opt/slurm-head PATH=/opt/slurm-head/bin:/opt/slurm-head/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["slurm-mio-head"]

@@ -9,7 +9,7 @@ gang=${me%-*}
 
 find_slurm || { log "this image has no Slurm: no slurmd in /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
 
-command -v kubectl > /dev/null && PATH=$here/bin:$PATH      # sbatch in a job: the head reads its options, as on the login node
+PATH=$here/bin:$PATH                        # sbatch in a job has the same rules as in the user's other pods
 
 # A slurmd that is newer than the head never registers, and Slurm only says "Insane message length"
 theirs=$("$SLURM_PREFIX/sbin/slurmd" -V | grep -o '[0-9.]*$') ours=$(grep -o '[0-9.]*$' "$DATA/version")

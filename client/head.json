@@ -154,10 +154,6 @@
                   {
                     "name": "run-slurmctld",
                     "mountPath": "/run/slurmctld"
-                  },
-                  {
-                    "name": "run-head",
-                    "mountPath": "/run/slurm-mio"
                   }
                 ],
                 "imagePullPolicy": "IfNotPresent"
@@ -170,10 +166,6 @@
               },
               {
                 "name": "run-slurmctld",
-                "emptyDir": {}
-              },
-              {
-                "name": "run-head",
                 "emptyDir": {}
               }
             ],

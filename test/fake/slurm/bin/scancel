@@ -1,8 +1,0 @@
-#!/bin/bash
-echo "$*" >> "$FAKE/scancel.log"
-[[ " $* " == *" -i "* ]] || exit 0
-while :; do                                 # as Slurm: it asks again at the end of its input, for ever
-    printf 'Cancel job_id=1 [y/n]? '
-    read -r answer && break
-done
-echo "answer: $answer"

@@ -1,24 +1,8 @@
-#!/usr/bin/env python3
-"""Runs the command here, and counts how often."""
-import os
-import signal
-import subprocess
-import sys
-
-sys.path.insert(0, os.environ["FAKE_HEAD"])
-from slurm_mio import options  # noqa: E402
-
-with open(os.environ["FAKE"] + "/srun.log", "a") as f:
-    f.write(" ".join(sys.argv[1:]) + "\n")
-o = options.Parser("srun").parse(sys.argv[1:])
-p = subprocess.Popen(o.rest)
-
-
-def stop(number, frame):
-    p.kill()                # as Slurm ends the tasks of a srun that is ended
-    sys.exit(128 + number)
-
-
-for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-    signal.signal(number, stop)
-sys.exit(p.wait())
+#!/bin/bash
+# Runs its command here, whose name is the first word without a dash
+tool=${0##*/}
+printf '%s\n' "$@" > "$FAKE/$tool.args"
+cat /proc/$$/environ > "$FAKE/$tool.env"
+grep SigIgn /proc/$$/status > "$FAKE/$tool.ignored"
+while [[ $1 == -* ]]; do shift; done
+exec "$@"

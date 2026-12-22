@@ -16,6 +16,7 @@ job has ended, never because a job is missing from an answer. While slurmctld
 restarts it can answer "no jobs" without an error.
 """
 import calendar
+import os
 import re
 import time
 
@@ -94,8 +95,8 @@ def name_of(job):
 class Slurm:
     """What the broker needs of Slurm; the tests have another one."""
 
-    def __init__(self, env):
-        self.env = {**env, "SLURM_BITSTR_LEN": "0"}             # the numbers of an array's tasks in full
+    def __init__(self):
+        self.env = {**os.environ, "SLURM_BITSTR_LEN": "0"}      # the numbers of an array's tasks in full
 
     def show(self, what, name=None):
         return slurm.show(what, name, self.env)

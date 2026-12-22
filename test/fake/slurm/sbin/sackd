@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Makes the socket, and stays. It writes down what it was started with."""
+import json
+import os
+import signal
+import socket
+
+FAKE = os.environ["FAKE"]
+with open("/proc/self/comm", "w") as f:             # not "python3"
+    f.write("sackd")
+if os.path.exists(f"{FAKE}/sackd.broken"):
+    raise SystemExit("sackd: fatal: it is broken")
+with open(os.path.dirname(os.environ["SLURM_CONF"]) + "/slurm.key", "rb") as f:
+    key = f.read().hex()
+with open(f"{FAKE}/sackd.log", "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "key": key, "files": [os.readlink(f"/proc/self/fd/{n}") for n in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{n}")]}) + "\n")
+s = socket.socket(socket.AF_UNIX)
+s.bind(os.environ["RUNTIME_DIRECTORY"] + "/sack.socket")
+s.listen()
+signal.pause()

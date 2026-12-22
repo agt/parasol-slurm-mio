@@ -4,7 +4,7 @@
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile` | job side: the stock tree as `/support/slurm`, to be copied into the k8s-support image. Not run yet |
-| `Dockerfile.head` | head pod: patched tree, kubectl, python3, bash, tini. Not run yet |
+| `Dockerfile.head` | head pod: patched tree, kubectl, python3, bash, tini. Only its last stage has been run yet |
 | `patches/` | five small changes to slurmctld, only in the head |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -24,7 +24,7 @@ The script stops if a checksum is wrong, if a library is not found inside the tr
 
 ## What is in it
 
-`bin` (the commands), `sbin` (slurmctld, slurmd, slurmstepd), `lib/slurm` (plugins), `deps/lib` (json-c, jansson, libjwt with a static
+`bin` (the commands), `sbin` (slurmctld, slurmd, slurmstepd, sackd), `lib/slurm` (plugins), `deps/lib` (json-c, jansson, libjwt with a static
 OpenSSL inside, http-parser, libevent, hwloc, PMIx), `share/doc` (licences), `BUILD-INFO` (sources, sums, patches). From the image it takes only glibc.
 Left out: slurmdbd, slurmrestd, man pages, headers, munge, GPU detection (`AutoDetect` finds nothing: write `gres.conf`), cgroup v2, readline,
 sview, curl.
@@ -40,8 +40,17 @@ Run from any other place, two things must be said, because plugins and slurmstep
     slurm.conf:   PluginDir=/somewhere/slurm-26.11.1/lib/slurm
     command:      slurmd -d /somewhere/slurm-26.11.1/sbin/slurmstepd ...
 
+The commands that users type are not those in its `bin`, but the small scripts of `client/`. They belong beside it. In the Dockerfile of the
+k8s-support image:
+
+    COPY --from=slurm-tree:26.11.1 /support/slurm /support/slurm
+    COPY parasol-slurm-mio/client /support/slurm-mio
+
+Volunteers put `/opt/k8s-support/slurm-mio/bin` in front of their own `PATH`. Later `initenv-createhomedir.sh` can do it for everyone.
+
 `LD_LIBRARY_PATH` is never needed, and one that the image sets does no harm (the libraries are found by DT_RPATH, which comes first).
-Pods need a writable `/run/slurm` (all) and `/run/slurmctld` (head), for example two emptyDir volumes, and the user's uid needs a name (nss_wrapper).
+The pods of the head and of jobs need a writable `/run/slurm`, and the head `/run/slurmctld`, for example emptyDir volumes. The users' own pods need any
+directory below `/run` that they can write to, for `sackd`: in images of Ubuntu and Debian that is `/run/lock`. The user's uid needs a name (nss_wrapper).
 
 ## Patches (head only)
 
