@@ -189,7 +189,8 @@ lost while it had jobs can only start again in the same workspace.
 **The shell** ends as with `ssh`: when the connection is gone, its processes get a
 HUP. `kubectl exec` alone does not do that, and would leave an `srun` running with
 its job and its GPUs. So `slurm-mio` holds a second stream beside the first, which
-says every 20 seconds that this side is still there. Who wants to come back to
+says every 20 seconds that this side is still there. If only the first stream breaks,
+the session ends, too, because nobody can get back to it. Who wants to come back to
 something uses `tmux`, as elsewhere.
 
 **The environment of a job** is put together by `job/task-prolog.sh`. The variables

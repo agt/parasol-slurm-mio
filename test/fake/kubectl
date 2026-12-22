@@ -68,7 +68,8 @@ elif args[0] == "exec":
     assert args[at - 3:at] == ["-c", "shell", "head-1"], args
     command = args[at + 1:]
     if command[0].endswith("/initenv-createhomedir.sh"):
-        command = command[1:]
+        command = command[1:] if not read("initenv-stays") else ["/bin/bash", "-c", '"$@"; exit $?', *command]
+        write("stream", str(os.getpid()))
     child = subprocess.Popen(command, start_new_session=True)
     sys.exit(child.wait())
 else:

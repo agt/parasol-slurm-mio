@@ -34,7 +34,8 @@ class World(unittest.TestCase):
 
     def start(self, *args, cwd=None, **env):
         return subprocess.Popen([HERE + "/../client/slurm-mio", *args], cwd=cwd or self.home, env={**self.env, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))      # a script that runs the tests in the background has it ignored
 
     def mio(self, *args, stdin="", **more):
         child = self.start(*args, **more)
@@ -184,19 +185,38 @@ class Session(World):
             time.sleep(0.05)
         self.fail(f"no {path}")
 
+    def ends(self, end):
+        """Does what runs there get a HUP, when "end" has been done to this side?"""
+        script = f"exec > /dev/null 2>&1; trap 'touch {self.dir}/hup; exit' HUP; touch {self.dir}/up; for i in {{1..300}}; do sleep 0.1; done"
+        child = self.start("bash", "-c", script)
+        self.wait_for(self.dir + "/up")
+        time.sleep(0.3)
+        end(child)
+        child.communicate()
+        self.wait_for(self.dir + "/hup")
+        os.remove(self.dir + "/up")
+        os.remove(self.dir + "/hup")
+
+    def break_stream(self, child):
+        with open(self.dir + "/fake/stream") as f:
+            os.kill(int(f.read()), signal.SIGKILL)
+
     def test_it_ends_with_this_side(self):
         """kubectl alone would leave an srun there, with its job."""
-        script = f"exec > /dev/null 2>&1; trap 'touch {self.dir}/hup; exit' HUP; touch {self.dir}/up; while :; do sleep 0.1; done"
         for how in (signal.SIGKILL, signal.SIGTERM, signal.SIGINT):
             with self.subTest(how):
-                child = self.start("bash", "-c", script)
-                self.wait_for(self.dir + "/up")
-                time.sleep(0.3)
-                os.killpg(child.pid, how)                   # the terminal of the login node is gone, or Ctrl-C
-                child.communicate()
-                self.wait_for(self.dir + "/hup")
-                os.remove(self.dir + "/up")
-                os.remove(self.dir + "/hup")
+                self.ends(lambda child: os.killpg(child.pid, how))      # the terminal of the login node is gone, or Ctrl-C
+
+    def test_it_ends_with_its_stream(self):
+        """This side is still there, but the stream of the command is broken, and nobody can get back to it."""
+        self.ends(self.break_stream)
+
+    def test_initenv_may_stay_as_the_parent(self):
+        """Then the first process of the session is not the shell."""
+        self.order("initenv-stays", "x")
+        self.ends(lambda child: os.killpg(child.pid, signal.SIGKILL))
+        self.ends(self.break_stream)
+        self.assertEqual(self.mio("bash", "-c", "exit 7")[0], 7)
 
     def test_a_normal_end_sends_no_hup(self):
         self.mio("bash", "-c", f"(trap 'touch {self.dir}/hup' HUP; for i in {{1..20}}; do sleep 0.1; done) > /dev/null 2>&1 < /dev/null & exit")

@@ -111,14 +111,18 @@ P
     (( wrong == 0 )) && echo "ok      srun: $COUNT, and slurmctld lost $lost times" || no "srun: $wrong of $COUNT wrong"
 }
 
-# An srun is gone, because this side is gone, or with the pod of the head: so is its job, soon, or it would hold a GPU until its time is up
+# An srun is gone, because this side or its stream is gone, or with the pod of the head: so is its job, soon, or it would hold a GPU until its time is up
 f_gone() {
     local p start how
-    for how in side pod; do
+    for how in side stream pod; do
         rm -f gone.up
         setsid "$dir/run" srun $small -J "gone.$how.$$" sh -c 'echo up > gone.up; sleep 1000' > /dev/null 2>&1 & p=$!
         until [[ -s gone.up ]]; do sleep 1; ls > /dev/null; done
-        if [[ $how == side ]]; then kill -KILL -- "-$p"; else kubectl delete -n "$user" "$(head_pod)" --grace-period=0 --force > /dev/null 2>&1; fi
+        case $how in
+            side)   kill -KILL -- "-$p" ;;
+            stream) pkill -KILL -g "$p" -f 'exec .*/initenv-createhomedir[.]sh' ;;
+            pod)    kubectl delete -n "$user" "$(head_pod)" --grace-period=0 --force > /dev/null 2>&1 ;;
+        esac
         wait $p 2> /dev/null; start=$SECONDS
         while [[ -n $(L squeue -h -n "gone.$how.$$" -o %i) ]] && (( SECONDS - start < 240 )); do sleep 2; done
         (( SECONDS - start < 240 )) && echo "ok      gone: $(L squeue -h -t all -n "gone.$how.$$" -o '%j %T %r'), $(( SECONDS - start )) s after its srun" || no "gone: $(L squeue -h -n "gone.$how.$$")"

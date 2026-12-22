@@ -132,16 +132,17 @@ run() {
     [[ -t 0 && -t 1 ]] && streams=(-i -t) term=${TERM:-dumb}
     # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew
     exec kubectl -n "$NAMESPACE" exec "${streams[@]}" -c shell "$pod" -- /opt/k8s-support/bin/initenv-createhomedir.sh /bin/bash -c \
-        'echo $$ > "/tmp/session.$1"; PATH=$2:$PATH; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 4; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$@"
+        'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 4; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$@"
 }
 
 # The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,
 # or an srun with its job and its GPUs. A second stream beside it says every 20 seconds that this side is still here. When
-# that ends without a word, or is silent for 90 seconds, all of the session gets a HUP. tmux and nohup survive that, as usual
+# that ends without a word, or is silent for 90 seconds, all of the session gets a HUP. tmux and nohup survive that, as usual.
+# "end" says that the first stream has ended. If the command has not, only the stream was broken, and it gets a HUP, too
 run_while_here() {
     local rc beat beater left="" pid
     exec {beat}> >(k exec -i -c shell "$pod" -- /bin/bash -c \
-        'while read -r -t 90 word; do [[ $word != end ]] || exit; done; pkill -HUP -s "$(< "/tmp/session.$1")"' slurm-mio "$session" > /dev/null 2>&1)
+        'while read -r -t 90 word && [[ $word != end ]]; do :; done; read -r sid < "/tmp/session.$1"; [[ $word != end ]] || kill -0 "$sid" || exit; pkill -HUP -s "$sid"' slurm-mio "$session" > /dev/null 2>&1)
     ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
     beater=$!
     # In the background, so that a signal to this script counts at once. It means that this side goes

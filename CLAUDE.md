@@ -73,7 +73,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 
 1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
-   stream beside it (`run_while_here`) makes the session end when this side is gone, as with ssh.
+   stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
 2. Slurm's own commands run in the shell. `SLURM_CONF` points into `/run/slurmctld`, a volume that both containers have.
    There is also the socket on which `slurmctld` confirms who the user is, so no `sackd` is needed.
 3. `slurmctld` calls `job_submit.lua` for each sbatch, srun and salloc, from the shell or from a job, after Slurm has read
