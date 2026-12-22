@@ -144,6 +144,43 @@ What it costs:
   without a word. In an `#SBATCH` line `--priority=low` still works. `--course` is
   gone: a job runs in the workspace of the head.
 
+### GPU reservations
+
+Adam decided this on the same day. Galends, the GPU reservation system, keeps the machines of
+some GPU classes for those who have a reservation. Before, this Slurm knew nothing of it: a job for
+such a class would have waited for ever. Which classes these are is the list `galends_classes` in
+`settings.json`. It is empty as delivered, and then all is as before.
+
+| Question | Decision |
+|---|---|
+| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease that is charged, `wait` for whichever booking of the user has room and time enough. Without the option: `wait` |
+| What the reservation covers | The whole job. Its Kubernetes Job is made asleep, and the controller of Galends wakes it when one reservation covers all pods |
+| How long nobody may stop the job | `--time-min`, else `--time` |
+| Who is asked for the hours | The workspace. `--account` stays without effect |
+| Longest job | 7 days with a booking, by name or with `wait`. On demand as without reservations: 12 hours, or 48 with `--qos=low` |
+| A job may be stopped soon | `squeue` shows every warning of Galends. At a risk of a half or more the job gets its own `--signal`, once |
+| A job cannot start as things are | It keeps waiting, and `squeue` shows why, in the words of Galends |
+
+What follows from it, or was added:
+
+- **Nobody is charged without asking**, but a user without a booking waits until they do something. So
+  a note at submission says that the job waits, and how to run it on demand. `scontrol update
+  jobid=N reservation=on-demand` changes a job that waits.
+- **A job that waits for a booking keeps the head open**, with its share of the quota, also if the
+  booking never comes. It is the price of not holding such jobs.
+- With `wait`, 15 minutes less are asked for than the job may run (`booking_slack_minutes`). Galends
+  compares the time with what is left of the booking, so a job of 4 hours would be too long for a booking of
+  4 hours a second after it has opened. Seen with the code of its controller. In the last minutes such a job
+  is past the end of its booking and may be stopped.
+- Jobs that wait for a booking take nothing from the user's limits and are in nobody's way. 40 of them can wait
+  at once in Kubernetes; the others wait in Slurm.
+- GPUs with a reservation are paid for while the pods start. So a job gives them back after 5 minutes
+  without its image (`image_wait_seconds`) or 30 without being ready (`admitted_wait_seconds`), and is held after
+  5 starts in which not all pods got a place.
+
+It has been tried with the unit tests, with the rules in a real `slurmctld`, and by giving what the broker makes to
+the code of the controller that reads it. **The two have never run together.**
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -479,6 +516,9 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
+- before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
+  delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
+  cancelled under a job, a warning, and a job of two pods of which one gets no place;
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;

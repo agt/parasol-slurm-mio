@@ -60,6 +60,12 @@ class Kube:
         found.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "", reverse=True)
         return [e["message"] for e in found]
 
+    def notices(self):
+        """What the controller of the reservations last said of each Job, by the Job's uid: its short reason, and the text."""
+        found = self.list(self.events, fieldSelector="involvedObject.kind=Job,reportingComponent=gpu-reservation-controller")
+        found.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")
+        return {e["involvedObject"].get("uid"): (e.get("reason"), " ".join((e.get("message") or "").split())) for e in found}
+
     def create_job(self, manifest):
         """Returns "" or the reason why Kubernetes refuses it for good."""
         status, answer = self.request("POST", self.jobs, manifest)
