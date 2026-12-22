@@ -6,9 +6,10 @@
 #   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
 #   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
 #                                 the last job has ended and the last shell was left
-#   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default. If it
-#                                 runs in another one, it changes over when it has no jobs and nobody is in a shell there
+#   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
 #   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
+#                                 If your Slurm runs with another workspace or image, it closes and starts again,
+#                                 but only if it has no jobs and nobody is in its shell
 #
 # The head is one pod with two containers: "slurmctld" has the controller and
 # the broker, "shell" is for the user (head.json). A Deployment keeps it alive.
@@ -129,13 +130,13 @@ close() {
     k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
 }
 
-# The head runs in another workspace. Close it, if nothing ends with it
+# The head runs like $1, and not like $2. Close it, if nothing ends with it
 give_way() {
-    local but="your Slurm runs in the workspace $its_workspace, and not in $workspace."
+    local but="your Slurm runs $1, and not $2."
     ask || die "$but It does not answer, so nobody knows whether it has jobs. Try again in a minute, or close it with: $name --stop"
     [[ -z $jobs ]] || die "$but It has jobs: $jobs. Cancel them first, or wait for their end"
     [[ -z $others ]] || die "$but You have a shell open there, or a program still runs in one. End that first, or close all of it with: $name --stop"
-    say "closing your Slurm in the workspace $its_workspace, where it has nothing to do"
+    say "closing your Slurm $1, because it has nothing to do"
     close
     wanted=0
 }
@@ -143,13 +144,18 @@ give_way() {
 start() {
     local begin since told="" made=""
     look
-    # What was only taken from the default does not have to fit
-    if (( ${wanted:-0} )) && [[ -n $chosen && $workspace != "$its_workspace" ]]; then give_way; fi
-    begin=$SECONDS since=$SECONDS
     if (( ${wanted:-0} )); then
-        [[ -z $image || $image == "$its_image" ]] || die "your Slurm runs with the image $its_image. To change that, first close it with: $name --stop"
-        [[ $workspace == "$its_workspace" ]] || say "your Slurm runs in the workspace $its_workspace"
-    else
+        if [[ -n $chosen && $workspace != "$its_workspace" ]]; then
+            give_way "in the workspace $its_workspace" "in $workspace"
+        else
+            # What was only taken from the default does not have to fit. It stays where it is, also with another image
+            [[ $workspace == "$its_workspace" ]] || say "your Slurm runs in the workspace $its_workspace"
+            workspace=$its_workspace
+            [[ -z $image || $image == "$its_image" ]] || give_way "with the image $its_image" "with $image"
+        fi
+    fi
+    begin=$SECONDS since=$SECONDS
+    if (( ! ${wanted:-0} )); then
         [[ -n $workspace ]] || die "you have no default workspace, and Slurm needs one. See \"workspace --list\", then name one: $name --workspace NAME"
         image=${image:-$IMAGE} made=1
         [[ -t 2 ]] && say "starting your Slurm in the workspace $workspace"

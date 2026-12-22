@@ -62,7 +62,7 @@ words had to change because of the two containers, it says so.
 
 One more is built: a head without jobs gives way when `slurm-mio` is typed in another
 workspace. Since then the shell lives in the head, too, so on 22 December Adam added that
-nobody may be in it (see "The workspace" below).
+nobody may be in it, and that it is the same for another image (see "The workspace" below).
 
 What was decided about the requests of the pods has changed on 22 December. Two others are
 done by the way in which the head works now: `slurm-mio` keeps no files on the login node,
@@ -232,6 +232,8 @@ where `slurm-mio` was typed, else the user's default. The head keeps it until it
 `slurm-mio` with another workspace, named or by its directory, closes the head and starts
 one there, if nothing ends with it: there are no jobs, nobody is in the shell, and no
 program was left there with `nohup` or `tmux`. Else it stops, and says what is in the way.
+The same goes for another image, `slurm-mio --image`, because both containers are in one
+pod. The head then stays in its workspace, unless the user says another one, too.
 `slurm-mio --stop` closes the head also when a shell is open, but not when there are jobs.
 A head that was lost while it had jobs can only start again in the same workspace.
 
@@ -385,7 +387,7 @@ The rest:
 **Not tried yet:** anything of this on PARASOL itself, which comes first now; with a real
 Kubernetes or Slurm, what a review changed on 22 December (a broken stream, a job that
 comes while the head closes, waiting for an image, directories that are not the user's),
-and a head that gives way to another workspace, but for the look into the shell, which was
+and a head that gives way to another workspace or image, but for the look into the shell, which was
 tried in a container made with `runc`;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04

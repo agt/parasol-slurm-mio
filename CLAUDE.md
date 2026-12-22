@@ -45,7 +45,7 @@ test/live/remove.sh TRACK
 
 A track's objects are named `probe-TRACK-...` and labelled `slurm-probe=TRACK`; its data is in
 `~/private/slurm-probes/TRACK/data`, and the code that it runs beside it, in `code`: after a change call `cluster.sh`
-again. The fault `open` (ten first commands at once, and closing when idle) runs only when named, and needs `IDLE=20` for
+again. The fault `open` (ten first commands at once, closing when idle, and changing the image) runs only when named, and needs `IDLE=20` for
 `cluster.sh`.
 
 Slurm itself (`recipe/README.md`, which also has the steps for a new Slurm version):
@@ -71,8 +71,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 
 ## How a job goes
 
-1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. A head in
-   another workspace is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
+1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. A head with
+   another workspace or image is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
    stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
 2. Slurm's own commands run in the shell. `SLURM_CONF` points into `/run/slurmctld`, a volume that both containers have.
