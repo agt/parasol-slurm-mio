@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (104), 20 seconds
+test/run.sh                                                             # all unit tests (107), 20 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but the client tests, under a second
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
@@ -79,14 +79,17 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 3. `slurmctld` calls `job_submit.lua` for each sbatch, srun and salloc, from the shell or from a job, after Slurm has read
    the options. `conf.submit_rules` puts the GPU classes and models before its text. It takes PARASOL's own meanings out
    (`-p` as a GPU class, `--container` as the image, `--qos=low`), stores them in the job's Extra field, puts the job into
-   partition `batch`, and refuses what would go wrong without a message.
+   partition `batch`, and refuses what would go wrong without a message. `--oversubscribe` leaves the mark `share`, because
+   Slurm does not show it to the broker.
 4. The job waits in partition `batch`, whose nodes are `State=FUTURE` templates, one for each GPU type, that never exist
    (`conf.py`).
 5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. It takes eligible jobs in strict
    order of priority (a smaller job does not overtake one that waits for room), sizes each with `shape.py`, and creates a
    gang from `pods.py`, named `slurm-SID-tSERIAL`. Each pod runs `node-entry.sh`: a dynamic slurmd named `GANG-INDEX`,
    with the gang's name as a feature. When all pods have registered, the broker moves the job to partition `pods`, with
-   that feature as its constraint. When the job has ended, the gang and its nodes are deleted.
+   that feature as its constraint. When the job has ended, the gang and its nodes are deleted. The pods are Guaranteed
+   (requests equal to the limits), but for a job without GPUs that has the mark `share`. The head's pod is not, on purpose:
+   it would take both containers and much of the user's quota.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job.
@@ -102,7 +105,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 Much of the design is there to cure the faults in `docs/plan.md`, and these points hold it together. A fault that is
 found is fixed together with the test that shows it.
 
-- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio` from
+- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share` from
   `job_submit.lua`, then `gang serial bad restart rq user` from the broker. `AdminComment` holds the message for the user,
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
@@ -151,7 +154,7 @@ found is fixed together with the test that shows it.
   says when somebody was last in the shell.
 - `head/slurm_mio/settings.json` has the limits and defaults, with the same values as `launch.sh` in the `launch-sh`
   repository; when a policy changes there, it has to change here. `job_limit.pods` is 1 until jobs of several pods
-  (C3). `gpu_type_class` is a guess. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+  (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 
 ## The tests
 

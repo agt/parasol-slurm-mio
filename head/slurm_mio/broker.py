@@ -29,7 +29,7 @@ from .shape import number
 WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
 LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
-OURS = ("image", "class", "prio")       # stored by job_submit.lua when the job was submitted; they stay
+OURS = ("image", "class", "prio", "share")      # stored by job_submit.lua when the job was submitted; they stay
 
 TRIES = 3               # gangs that may fail before the job is held
 # Seconds

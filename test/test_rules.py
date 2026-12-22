@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from slurm_mio import conf
+from slurm_mio import broker, conf
 
 LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
 SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
@@ -95,6 +95,17 @@ class Marks(Rules):
         for line, extra in ("#SBATCH --priority=low", "prio=low"), ("#SBATCH -n 1 --priority low # x", "prio=low"), ("#SBATCH --priority=lower", ""), ("# --priority=low", ""):
             with self.subTest(line):
                 self.assertEqual(self.accepted(script=f"#!/bin/bash\n{line}\ntrue\n")[0]["extra"], extra)
+
+    def test_oversubscribe(self):
+        """Slurm gives a number: 0 for --exclusive, 1 for --oversubscribe, 2 and more for --exclusive=user and the like, 0xfffe for neither."""
+        for shared, extra in (1.0, "share=1"), (0.0, ""), (2.0, ""), (float(0xfffe), ""):
+            for script in "#!/bin/bash\n", None:
+                with self.subTest(shared, script=script):
+                    self.assertEqual(self.accepted(shared=shared, script=script)[0]["extra"], extra)
+
+    def test_the_broker_keeps_every_mark(self):
+        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1")[0]["extra"]
+        self.assertEqual(tuple(m.partition("=")[0] for m in extra.split()), broker.OURS)
 
     def test_an_image_that_would_break_the_marks(self):
         self.assertIn("cannot read --container=a b", self.refused(container="a b"))

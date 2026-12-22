@@ -73,6 +73,8 @@ t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [
 t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
 
 pod_of() { kubectl get pods -l "slurm-mio/job=$1,slurm-probe=$track" -o name | head -1; }
+qos_of() { kubectl get "$(pod_of "$1")" -o jsonpath='{.status.qosClass}'; }
+t_qos() { a=$(L sbatch $small --wrap 'sleep 60' | job); b=$(L sbatch $small --oversubscribe --wrap 'sleep 60' | job); until_state "$a" RUNNING; until_state "$b" RUNNING; r="$(qos_of "$a") $(qos_of "$b")"; L scancel "$a" "$b"; same "$r" "Guaranteed Burstable"; }
 t_pod_killed() { j=$(L sbatch $small -o pk.out --wrap 'echo up; sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING ]] && break; sleep 1; done; r=$(L squeue -t all -h -j "$j"); [[ $s == NODE_FAIL && $r == *"Pod lost"* || $r == *"it was deleted"* ]] && ok || no "$s $r"; }
 t_pod_killed_requeue() { j=$(L sbatch $small --requeue --open-mode=append -o pr.out --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep ^run pr.out | tr '\n' '|')" "COMPLETED run 0|run 1|"; }
 t_pod_deleted_gently() { j=$(L sbatch $small --requeue --open-mode=append -o pg.out --wrap 'trap "echo warned; exit 1" TERM; echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || { sleep 300 & wait; }' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --wait=false > /dev/null; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep -E '^(run|warned)' pg.out | tr '\n' '|')" "COMPLETED run 0|warned|run 1|"; }
@@ -93,7 +95,8 @@ for i in range(300):
 print("trained", loss.item() < 0.05, torch.cuda.device_count(), os.cpu_count())
 P
     printf '#!/bin/bash\n#SBATCH --gres=gpu:1 --cpus-per-task=2 --mem=8G -t 10 -o t.out\npython t.py\n' > t.sh; L sbatch --wait t.sh > /dev/null; [[ $(cat t.out) == *"trained True 1 "* ]] && ok || no "$(tail -3 t.out)"; }
-t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --wrap true | job); sleep 6; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.nodeSelector.gpu-class}'); L scancel "$j"; same "$c" medium; }
+# A GPU job stays Guaranteed, also with --oversubscribe
+t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --oversubscribe --wrap 'sleep 30' | job); sleep 6; c=$(kubectl get "$(pod_of "$j")" -o jsonpath='{.spec.nodeSelector.gpu-class} {.status.qosClass}'); L scancel "$j"; same "$c" "medium Guaranteed"; }
 
 all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_')
 # the cases do not depend on each other: four at a time

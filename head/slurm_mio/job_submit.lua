@@ -90,6 +90,9 @@ function slurm_job_submit(job, partitions, uid)
     -- sbatch itself drops this one without a word, as it is not a number
     if job.script and job.script:match("\n#SBATCH[^\n]*%-%-priority[= ]low%f[%W]") then marks.prio = marks.prio or "low" end
 
+    -- --oversubscribe, if no --exclusive came after it. Slurm keeps it, but does not show it to the broker
+    if job.shared == 1 then marks.share = 1 end
+
     if job.min_mem_per_node == 0 then
         return refuse("--mem=0 (all the memory of a node) means nothing here: a pod is made as large as the job asks. Say how much the job needs")
     end
@@ -126,7 +129,7 @@ function slurm_job_submit(job, partitions, uid)
 
     if job.extra then slurm.log_user("note: ignoring --extra: PARASOL uses it itself") end
     local extra = {}
-    for _, name in ipairs{"image", "class", "prio"} do
+    for _, name in ipairs{"image", "class", "prio", "share"} do
         if marks[name] then extra[#extra + 1] = name .. "=" .. marks[name] end
     end
     job.extra = table.concat(extra, " ")

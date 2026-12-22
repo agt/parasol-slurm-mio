@@ -76,6 +76,16 @@ of Slurm's options, and the program around `sbatch` are gone.
 image of the shell. So an environment that is active there is active in the job. This
 takes back D5.
 
+**The pods of jobs are Guaranteed, the pod of the head is not** (decided by Adam). The
+requests of a job's pod equal its limits, so when a machine runs short of memory it goes
+last. A job without GPUs that asks for `--oversubscribe` gets requests at half, as
+`launch.sh` gives, and may start sooner; a job with GPUs stays Guaranteed whatever it asks
+for. This is an exception to "the same values as `launch.sh`". The quota counts requests,
+so where that is what limits a user, half as many jobs run at once. For the head it would
+take both containers, 4 CPUs and 10 GB of the quota for as long as the shell is open. So
+on a machine that runs short the head can go before the jobs, and each `srun` and `salloc`
+in it ends. Jobs from `sbatch` go on, and there is a new head.
+
 **One Slurm for all pods**, with the patches. They change only `slurmctld`, so nothing
 speaks against it, and there is one build and one place, `/opt/k8s-support/slurm`.
 
@@ -359,6 +369,8 @@ the pod up there was still no other one: it waits for the lost machine.
   guess: 2 CPUs and 8 GB for the shell, with a quarter of that as its request.
 - Can the pods of a user reach each other directly, under their own addresses? A
   waiting `srun` needs that.
+- Are the pods of jobs Guaranteed there (`qosClass`; the cases `qos` and `gpu_class` of
+  `check.sh`)? A check with a single pod on 21 December says that the webhook leaves it so.
 - Does `kubectl exec` through `initenv-createhomedir.sh` give the user's name, as it
   does in the stand-in?
 
@@ -382,6 +394,8 @@ From the GPU checks of 20 and 21 December:
 
 **Still open, for C1:**
 
+- The quota counts requests, and the head cannot read it. The broker checks only
+  `user_limit`, so it may make gangs that the quota then holds back.
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts
   them wrongly, so `CUDA_VISIBLE_DEVICES` must hold their UUIDs (from
   `nvidia-smi -L`), and `gres.conf` should name them the same way.

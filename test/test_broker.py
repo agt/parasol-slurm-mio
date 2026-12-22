@@ -238,9 +238,10 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low")
+        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual((marks["image"], marks["class"], marks["prio"], marks["gang"]), ("ghcr.io/x/y:1", "medium", "low", "slurm-1000-t1"))
+        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "slurm-1000-t1"])
+        self.assertEqual(self.kube.jobs[gang]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"], {"cpu": "500m", "memory": "1074Mi"})
 
     def test_a_pod_is_lost(self):
         gang = self.start()
@@ -400,10 +401,20 @@ class Manifest(unittest.TestCase):
         s = shape.Shape(**{**dict(pods=1, cpus=3, memory_mb=8192, gpus=0), **more})
         return pods.job_manifest("slurm-5-t1", "5", s, marks or {}, CLUSTER, settings.load(), ["big"])
 
-    def test_resources_as_in_launch_sh(self):
-        r = self.make(gpus=2)["spec"]["template"]["spec"]["containers"][0]["resources"]
-        self.assertEqual(r["limits"], {"cpu": "3", "memory": "8292Mi", "nvidia.com/gpu": "2"})
-        self.assertEqual(r["requests"], {"cpu": "1500m", "memory": "4146Mi", "nvidia.com/gpu": "2"})
+    def resources(self, marks=None, **more):
+        return self.make(marks, **more)["spec"]["template"]["spec"]["containers"][0]["resources"]
+
+    def test_the_pods_are_guaranteed(self):
+        """When a machine runs short of memory, such pods go last. A GPU job stays so, whatever it asks for."""
+        self.assertEqual(self.resources(gpus=2)["limits"], {"cpu": "3", "memory": "8292Mi", "nvidia.com/gpu": "2"})
+        for marks, more in ({}, {}), ({}, {"gpus": 2}), ({"share": "1"}, {"gpus": 2}):
+            with self.subTest(marks=marks, more=more):
+                r = self.resources(marks, **more)
+                self.assertEqual(r["requests"], r["limits"])
+
+    def test_oversubscribe_gets_requests_as_in_launch_sh(self):
+        r = self.resources({"share": "1"})
+        self.assertEqual((r["limits"], r["requests"]), ({"cpu": "3", "memory": "8292Mi"}, {"cpu": "1500m", "memory": "4146Mi"}))
 
     def test_workspace_class_type_priority(self):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
