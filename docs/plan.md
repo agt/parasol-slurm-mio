@@ -166,6 +166,9 @@ What follows from it, or was added:
 - **Nobody is charged without asking**, but a user without a booking waits until they do something. So
   a note at submission says that the job waits, and how to run it on demand. `scontrol update
   jobid=N reservation=on-demand` changes a job that waits.
+- **A lease that ends early costs more than the time used.** After its first two hours Galends also charges a part of
+  what is left of the lease within the next 24 hours, and a job without `--time` asks for 6 hours. The note at
+  submission says so. `--time-min` makes the lease shorter, and the job may be stopped after it.
 - **A job that waits for a booking keeps the head open**, with its share of the quota, also if the
   booking never comes. It is the price of not holding such jobs.
 - With `wait`, 15 minutes less are asked for than the job may run (`booking_slack_minutes`). Galends

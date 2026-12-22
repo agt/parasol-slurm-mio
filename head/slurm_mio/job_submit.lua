@@ -138,7 +138,7 @@ function slurm_job_submit(job, partitions, uid)
             if not asked then
                 slurm.log_user("note: this job waits until a GPU booking of yours of class %s has room for it, and time enough for its --time-min or --time. To run it without a booking, for a charge: --reservation=on-demand", class)
             elseif asked == "on-demand" then
-                slurm.log_user("note: this job runs on demand: it is charged from the moment it is given GPUs until it ends")
+                slurm.log_user("note: this job runs on demand and is charged from the moment it is given GPUs. If it ends long before its --time-min or --time, a part of the rest is charged too, so ask for no more than it needs")
             end
         elseif asked and asked:match("^%d") and gpus then
             return refuse("--reservation=%s: %s. Name the class of your booking with -p: %s", typed,

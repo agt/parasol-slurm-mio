@@ -194,6 +194,7 @@ class Reservation(Rules):
                 with self.subTest(typed, script=script):
                     job, said = self.accepted(partition="medium", reservation=typed, script=script, **self.GPU)
                     self.assertEqual((job["extra"], job["reservation"], len(said)), (f"class=medium resv={mark}", "", notes))
+        self.assertIn("a part of the rest is charged too", said[0])
 
     def test_the_default_is_to_wait(self):
         """Nobody is charged who has not asked for it, and everybody is told."""
