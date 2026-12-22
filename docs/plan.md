@@ -1,14 +1,14 @@
 # Per-user Slurm on PARASOL: plan
 
-Status on 2026-12-20: adopted by Adam, building. This plan replaces stages 2 to
+Status on 2026-12-22: adopted by Adam, building. This plan replaces stages 2 to
 7 of the staged plan (`launch-sh`, `docs/slurm-roadmap.md`), which stays as the
 record of how we got here and of what was measured. Numbers such as D8 or 3.7
 point to that document.
 
-Each user gets a small Slurm of their own. They type real Slurm commands on
-`dsmlp-login`. A small *head pod* runs Slurm's controller and a *broker*, which
-asks Kubernetes for exactly the pods that each job needs. The head starts when
-it is needed and closes when the queue is empty.
+Each user gets a small Slurm of their own. They type real Slurm commands in a pod
+of their own, such as the one of their notebook. A small *head pod* runs Slurm's
+controller and a *broker*, which asks Kubernetes for exactly the pods that each
+job needs. The head starts when it is needed and closes when the queue is empty.
 
 ## What was decided on 2026-12-20
 
@@ -17,7 +17,7 @@ it is needed and closes when the queue is empty.
 | Go ahead? | Yes. The checks as a student, from `dsmlp-login`, with GPUs and in a workspace hold back the release, not the building. The fallback (a private Slurm inside each job, D21) and the date of 29 January are dropped. |
 | How pods are made | The broker creates Kubernetes objects itself. It does not use `launch.sh`, so that the two can change independently. |
 | Workspaces | Every head and job pod runs in a workspace. Without one, or with another than the head's, the command is refused with a message that says what to do. |
-| Paths | Only relative ones. The login node shows a workspace at another place than the pods do, so an absolute path means nothing on the other side. While there is one workspace, the commands run only inside its directory, and say how to get there. |
+| Paths | Only relative ones. *Changed on 22 December: see below* |
 | Where the head keeps its data | Under `private/`, the personal home, so that jobs can span workspaces later. At first one workspace serves the head and all its jobs. |
 | How job pods reach the head | A long-lived Service per user, which stays when the head closes or is replaced. |
 | Slurm in the images | Any image that a user names can be assumed to have it, from `/opt/k8s-support` or in the image itself. |
@@ -31,8 +31,42 @@ it is needed and closes when the queue is empty.
 | Tests | `agt` has a student's rights. Several GPUs may be used until 15 January 2027. The development cluster is set up like production, without GPUs. |
 
 Settled before and still in force: push, not cloud scale-up (D23); a broker in
-the user's own pod (D24); `kubectl exec` from the login node (D25); the broker
-makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
+the user's own pod (D24); the broker makes the `PodGroup` on v1.38 (D27); no
+add-on scheduler or controller.
+
+## What was decided on 2026-12-22
+
+**The commands are typed in a pod of the user, and not on `dsmlp-login`.** Any pod
+will do that runs in the workspace: the one of a notebook, or one that
+`launch.sh` made. This takes back D25 (`kubectl exec` from the login node) and the
+rule that only relative paths are allowed.
+
+From the login node, each command had to be carried into the head: its words, the
+job script, its input and output, its signals and its exit status, and after a
+broken connection the answer to the question whether it had run. Two of the four
+faults below came from that, and most of what a review found. In a pod of the
+user, Slurm's own commands talk to `slurmctld` themselves. All that is left to do
+there is to start the head, to say who the user is (`sackd`, a program of Slurm),
+and to apply PARASOL's rules to `sbatch`, `srun` and `salloc`.
+
+| | Before | Now |
+|---|---|---|
+| Lines of code that run, without the table of options | 3,015 | 2,369 |
+| The script that users call | 406 | 140 |
+| `squeue`, with a head running | a `kubectl exec` | Slurm's own command, below 0.1 s |
+| Paths | relative ones, inside the workspace | any that the job can see |
+| `srun` and `salloc`, when the head is lost | end | go on |
+
+What it costs:
+
+- The user needs a pod to type in. It counts toward their quota, and when it
+  ends, an `srun`, a `salloc` or a waiting `sbatch --wait` in it ends too. Jobs
+  from `sbatch` go on.
+- Programs that submit jobs, such as Snakemake or submitit, run in such a pod for
+  as long as they work.
+- That pod needs `kubectl`, a Slurm, python3, a name for the user, and a
+  directory below `/run` that the user can write to. See "Where the building
+  stands".
 
 ## What this changes
 
@@ -45,8 +79,8 @@ makes the `PodGroup` on v1.38 (D27); no add-on scheduler or controller.
 - No call to AWSEd, and no token handled. The webhook reads two labels,
   `dsmlp/course` and `dsmlp/user`, and adds the rest by itself: the mounts, the
   groups, `/opt/k8s-support`, the priority and the deadline.
-- One kind of home and one rule for paths: relative to the directory that the
-  command is typed in, which is inside the workspace.
+- One kind of home: the workspace is the home directory in all the pods, so a path
+  means the same where the command is typed and in the job.
 - Job images need no patch, and the build has to work in the images, not be
   built for each.
 - Most of stages 2 to 6 and all of D21 fall away.
@@ -73,19 +107,18 @@ thread counts; and their tests. The commands themselves do not.
 ## How it works
 
 ```
-dsmlp-login                     the user's namespace
------------                     ------------------------------------------------
+a pod of the user               the user's namespace
+-----------------               ------------------------------------------------
 sbatch, squeue, ...             Service svc-slurm-mio  (stays)
   one thin script                        |
    1 start a head if         head pod    v
-     none is running   --exec-->  option parser -> Slurm's own commands
-   2 run the command                                     |
-     in it                                          slurmctld <-> state in
-                                  broker <- waiting jobs-+        private/
-                                    | one Kubernetes Job per Slurm job
-                                    v
-                                job pods: slurmd + the script and its steps
-                                Service slurm-mio-nodes  (stays): their names
+     none is running            slurmctld <-> state in private/
+   2 PARASOL's rules, for           |
+     sbatch, srun, salloc       broker <- waiting jobs
+   3 Slurm's own command            | one Kubernetes Job per Slurm job
+     ----> to slurmctld             v
+sackd, which stays:             job pods: slurmd + the script and its steps
+  says who the user is          Service slurm-mio-nodes  (stays): their names
 ```
 
 **Objects in the namespace.** No Service with an address has a name that begins
@@ -104,62 +137,59 @@ such variables at all (`enableServiceLinks: false`).
 | Job `slurm-mio-head`, one pod | From the first command until the queue has been empty for a while |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 
-**Where things are.** `~/.slurm-mio` on the login node and
-`$HOME/private/.slurm-mio` in the pods are the same directory, readable only
-by the user. It holds the key, `slurm.conf`, Slurm's state, the logs, and the
-job-side scripts, in a directory for each version of them. The head writes those scripts
-there, so that a job never runs with scripts of another version than the head
-that started it. From the image or `/opt/k8s-support` a job pod needs only Slurm
-and `kubectl`.
+**Where things are.** `$HOME/private/.slurm-mio` is readable only by the user, and
+the same in every workspace. It holds the key, `slurm.conf`, Slurm's state, the
+logs, and what runs in the user's pods, in a directory for each version of it.
+The head writes that directory, so that a job never runs with scripts of another
+version than the head that started it, and a typed command follows the rules of
+the head that runs. From the image or `/opt/k8s-support` a pod needs only Slurm
+and `kubectl`, and the thin script that finds or starts the head.
 
-**Paths.** The workspace is `/dsmlp/<file system>/<workspace>/home/<user>` on the
-login node and `/home/<user>` in a pod. The commands run only from inside the
-workspace that the head uses. The login script sends the place relative to the
-top of the workspace, and the job starts there.
+**Paths.** The workspace is `/home/<user>` in every pod that runs in it.
 
 | Typed | What happens |
 |---|---|
-| in the workspace's directory, or below it | the job runs in the same directory |
-| anywhere else, also in the personal home | refused, with the directory to go to |
-| `--chdir`, `--output`, `--error` and the like with a relative path | used as they are |
-| the same with an absolute path | refused. In a job, where the paths are the right ones, it is allowed |
-| an absolute path inside the job script | cannot be seen reliably, so the guide has to say it |
+| in the home directory, or below it | the job runs in the same directory |
+| in a directory that only this pod has, such as `/tmp` | refused, with the directory to go to |
+| in a pod of another workspace than the head's | refused, with the name of the head's |
+| `--chdir`, `--output`, `--error` and the like, relative or absolute | used as they are |
 
-The directory to go to is taken from the list that the `workspace` command keeps
-(`~/.dsmlp/courses.json`). If that has no path, the message says
-`workspace --cd <workspace>`.
+The head takes the workspace of the pod where the first command was typed, and
+keeps it until it closes.
 
-The head takes the user's default workspace when it starts, and keeps it until
-it closes. So somebody in another workspace, with no head running, is sent to
-the default one.
+**A submission counts once.** Slurm's commands wait up to a minute for a head that
+is being replaced. But when `slurmctld` goes away just while it takes a job,
+`sbatch` cannot tell whether the job is there. So each submission has a mark of
+its own in the job. After such an error the next head is asked for a job with that
+mark, and the job is submitted again only if there is none. An `srun` or `salloc`
+that is hit in this moment ends with Slurm's own error, and has run nothing.
 
-The login script sends the text of the job script with the command, so the head
-never has to find it. Which of the words is the script depends on the options
-before it. The login script guesses, and the parser in the head, which knows all
-options, asks for another word if the guess was wrong.
+**Closing.** A head that has had no job for half an hour closes. It says so first,
+by the state of the partition in which jobs wait: "down" for five seconds, in
+which it still takes a job that is on its way, and then "drain", in which it takes
+none. After each of the two it looks for jobs, and stays if there is one. A
+command that sees one of these states starts the next head and waits for it.
 
-**A command is run once.** Each request has a number of its own, its length is
-checked, and the reply is kept. When a connection breaks, the login script asks
-again with the same number and gets the kept reply. A new head that finds a
-request sent to the one before it looks for the job with that number; for the few
-commands that cannot be looked up it says that it does not know. The exit status
-of `srun` comes over a connection of its own, and nothing that the user's program
-prints is read.
+**When an `srun` or `salloc` is gone**, with its pod or without, its job would hold
+its GPUs until its time is up. So Slurm asks each of them now and then whether it
+is still there (`InactiveLimit`), and ends the job after 7 to 11 minutes without an
+answer. An `srun` that is stopped with Ctrl-Z gives no answer either.
 
 **In a job** `squeue`, `srun`, `scancel` and the others are Slurm's own, and talk
-to the head through its Service. `sbatch` is the same script as on the login
-node, so that the same job script is accepted in both places; absolute paths are
-right there and allowed. The pods use that script also to bring a lost head back.
+to the head through its Service. `sbatch` goes through the same rules as in the
+user's other pods, so that the same job script is accepted in both places. The
+pods use the thin script also to bring a lost head back.
 
 **GPU classes.** A pod's class is a label, `gpu-class`. The webhook makes the node
 selector from it, and replaces a selector that the pod brings.
 
-**Versions.** The head must be at least as new as the Slurm of any job image;
-Slurm does not allow the reverse: a newer `slurmd` never registers. So the head's
-image is upgraded first, and heads that run from before have to close before the
-new Slurm goes into `/opt/k8s-support`, because that reaches new job pods at
-once. If an image has no Slurm, or a newer one than the head, the job is held
-with a message that says so.
+**Versions.** The head must be at least as new as the Slurm of any job image, and
+as the commands in the user's pods; Slurm does not allow the reverse: a newer
+`slurmd` never registers, and a newer command is refused. So the head's image is
+upgraded first, and heads that run from before have to close before the new Slurm
+goes into `/opt/k8s-support`, because that reaches new pods at once. If an image
+has no Slurm, or a newer one than the head, the job is held with a message that
+says so.
 
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried). It is made on Ubuntu 20.04, is 25 MB, and takes nothing but glibc
@@ -174,18 +204,20 @@ manifests named the Service like the cluster, and the head falls back to that.
 It is an ordinary Service with an address of its own. Measured: a new head
 answers 7 to 10 seconds after the old one is lost, and job pods reach it 0.3 to
 3.9 seconds later. With a headless Service it took 4 to 5.5 seconds, and
-commands failed meanwhile. Commands in a job wait up to a minute for a head. A
-job's own steps do not need the head at all.
+commands failed meanwhile. A job's own steps do not need the head at all.
 
-The head itself must not go through the Service: the answer to a waiting `srun`
-would never arrive. Its copy of `slurm.conf` has its own host name.
+The head itself does not go through the Service, which leads nowhere until
+Kubernetes has seen that `slurmctld` answers. Its copy of `slurm.conf` has its own
+host name. A waiting `srun` is called back by `slurmctld` at the address of its pod.
+So the user's pods must be able to reach each other directly, and must see each
+other's own addresses.
 
 ## Build order
 
 | Step | Delivers | Released to |
 |---|---|---|
 | **C0** | The base: the broker makes real workspace pods by itself; the Slurm 26.11.1 build; the cures for the four faults that can lose a user's work, each shown by the test that found it; everything that needs a GPU, tried once | Nobody |
-| **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the login script and the parser; limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
+| **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the client and the parser; limits, thread counts, `module`, the other open faults | Volunteers, once the checks below have passed |
 | **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning | Everyone |
 | **C3** | Jobs of several pods, as a plain Kubernetes Job, for users who opt in (D11) | Those who opt in |
 | **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27). The opt-in is no longer needed | Everyone, once production has v1.38 |
@@ -214,63 +246,92 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 ## Where the building stands
 
-As of 21 December 2026, on the production cluster, as a student, with Slurm
-26.11.1. Every check below was run on 20 December and again on 21 December,
-after the changes listed under "Since the first live checks", with the same
-results; the figures are those of 21 December. The login node was imitated from
-a pod; nothing has run on `dsmlp-login` itself yet.
+There are two kinds of results, and they are not worth the same.
 
-**The four faults that could lose work** (`test/live/faults.sh`):
+**On the production cluster, on 20 and 21 December**, as a student, with Slurm
+26.11.1 and with the commands still going through a script for the login node (it
+was imitated from a pod). What these checks say about the broker, the pods, `slurmd`
+and GPUs still holds, because that code has hardly changed since. What they say
+about typed commands does not.
+
+| What | Result |
+|---|---|
+| `slurmctld` killed 100 times during one job of two pods | The job ended `COMPLETED`; no pod lost, no gap in its output |
+| The whole head deleted 10 times | 10 of 10 jobs went on, and a new head took over |
+| GPUs: one; two, one for each task; two pods with one each; none; a class; PyTorch computing on one | All pass |
+| Lost pods: killed, killed with `--requeue`, removed gently, one of two killed | All pass |
+| From a first command with no head to an accepted `sbatch` | About 18 seconds |
+| From the making of the pods to the running job, image already there | About 4 seconds |
+
+**On a small Kubernetes in a container, on 22 December**, with the commands typed in
+the user's pods. It was one machine with v1.37.4, the real Slurm 26.11.1 with the
+patches, and the real head, broker and scripts. There were stand-ins for the
+webhook, `/opt/k8s-support` and the images. It had no NFS and no GPU. Network
+rules, quotas and the rights of a student were not those of PARASOL.
+
+The faults (`test/live/faults.sh`), first the four that could lose work:
 
 | Fault | What was done | Result |
 |---|---|---|
 | 1. Running pods deleted when `slurmctld` restarts | `slurmctld` killed 100 times during one job of two pods | The job ended `COMPLETED`; no pod lost, no gap in its output |
-| | The whole head deleted 10 times | 10 of 10 jobs went on, and a new head took over |
+| | The whole head lost 10 times | The job went on each time |
 | 2. `--export=NAME=value` breaks a submission | 12 names that the scripts or Slurm use themselves, such as `PATH`, `HOME` and `BASH_ENV`, set on the command line and in the environment | All reach the job as given, and no submission is disturbed |
-| 3. Half a script is submitted | A script of 3 MB sent 100 times; 61 connections cut on the way | Each job exists once, with its whole script |
-| 4. `srun` runs twice | 100 runs, 83 cuts | None ran twice. 28 were not disturbed; 72 ended with a message that the connection was lost |
+| 3. Half a script is submitted | 100 submissions of a 3 MB script, while `slurmctld` was killed 47 times and the head was lost 5 times | Each job exists once, with its whole script |
+| 4. `srun` runs twice | 100 runs, 31 heads lost | All ran once and to the end, with their whole output and exit status. On 21 December, with 83 cut connections instead, 72 of 100 had ended early with a message |
+| A job comes while the head closes | 48 jobs, one in each half second around three closings | All ran |
+| Kubernetes does not answer | The API server stopped for 43 s while an `srun`, a `salloc` and an `sbatch --wait` ran | All three went on to their end. An `sbatch` and an `srun` typed meanwhile were accepted at once, and ran when Kubernetes was back |
+| The pod of an `srun` or `salloc` is gone | The pod deleted without notice, with one of each running in it | Both jobs ended after 9 minutes and 44 seconds, by `InactiveLimit` |
 
-**The rest:**
+The rest:
 
 | What | Result |
 |---|---|
-| 41 everyday cases: scripts, `--wrap`, standard input, steps, arrays, dependencies, `--wait`, `scancel`, `squeue` and `sinfo` formats, time limits, commands inside a job, messages for what is refused | All pass |
-| GPUs: one; two, one for each task; two pods with one each; none; a class; PyTorch computing on one | All pass |
-| Lost pods: killed, killed with `--requeue`, removed gently, one of two killed | All pass |
+| 46 everyday cases (`test/live/check.sh`): scripts, `--wrap`, standard input, steps, arrays, dependencies, `--wait`, `scancel`, `squeue` and `sinfo` formats, time limits, lost pods, commands inside a job, messages for what is refused | All pass |
+| At a terminal: Ctrl-C while `srun` waits and while it runs, the window size with `--pty`, the shell of `salloc` and a step in it | All pass |
 | Ten first commands at once with no head running | One head; all ten answered |
-| The head closes when idle, and opens again with its history | Passes |
-| From a first command with no head to an accepted `sbatch` | About 18 seconds |
-| From the making of the pods to the running job, image already there | About 4 seconds |
+| The head closes when idle, and opens again with its history, also in another workspace | Passes |
+| submitit 1.5.4: a job, an array, a job that fails, a cancel | Passes, with warnings that there is no `sacct` |
+| Snakemake 9.27 with its Slurm plugin | Stops, because there is no `sacct` (C2). With an empty stand-in for it a workflow of five jobs runs through |
+| A pod without `/etc/podinfo`; an image without python3; one without a directory below `/run` to write to | The first works. The others get a message; without python3 only `sbatch`, `srun` and `salloc` are refused |
+| `squeue` with a head running | 0.07 s; `sbatch` 0.15 s |
 
-**Not tried yet:** `dsmlp-login` itself; a second user; a course that `agt` is
-not in; jobs and waits of hours; a real preemption or a lost node; the two
-Dockerfiles, because there is no Docker here (their script was run by hand).
+**Not tried yet:** the commands typed in a pod on PARASOL itself, which comes
+first now; a second user; a course that `agt` is not in; jobs and waits of hours; a
+real preemption or a lost node; the stage of the Dockerfiles that builds Slurm,
+because there is no Docker here (its script was run by hand). The last stage of
+`Dockerfile.head` was built and used on the small Kubernetes.
 
-**Since the first live checks.** The changes below were made after the run of
-20 December; the run of 21 December covers them, and the 115 unit tests pass.
-During the 100 kills of `slurmctld` the head pod was also replaced about every
-tenth kill, as it is built to do after 10 restarts; the job did not notice.
+**To be found out on PARASOL**, for the pods in which commands are typed:
 
-A review of the login script and the head found 14 faults. All are cured, each
-with a test:
+- Do the pods of notebooks and of `launch.sh` carry a token with which `kubectl` may
+  make Jobs and Services? Those that the broker makes do.
+- Do they all have the label `dsmlp/course`? `/etc/podinfo/labels` is missing in some
+  pods. There the commands ask Kubernetes for the label.
+- Does a shell that is opened with `kubesh` or `kubectl exec` know the user's name?
+  If not, the commands say so and do nothing. A terminal in Jupyter should know it.
+- Is there a directory below `/run` to write to? Images of Ubuntu have `/run/lock`.
+- Do their shells keep the `PATH`? A login shell of a Debian image sets it anew.
+- Can the pods of a user reach each other directly, under their own addresses? A
+  waiting `srun` needs that.
 
-- Ctrl-C or `kill` while the head was starting was swallowed.
-- `scancel -i`, `scontrol` reading its standard input, and `squeue -i` or
-  `sinfo -i` ran inside the head and filled it with output. They now run live,
-  as `srun` does. Any other command is ended after 128 MB of output or 10
-  minutes.
-- `srun ... &` was stopped by the terminal, and killed a minute later.
-- A head for another workspace could start between the check and the command.
-- When the reply to `sbatch` was lost and Kubernetes was away, nothing said that
-  the job might exist.
-- `2> err.txt` at a terminal sent the errors to the screen.
-- `sbatch --wait -Q` returned at once; `--wait` gave up after a short outage.
-- `scontrol write batch_script` wrote into the head's directory.
-- `sbatch -D DIR job.sh`, and a script found in `PATH`, were looked for in the
-  wrong place.
-- `scontrol update TimeLimit=+10` could be applied twice after a lost reply.
-- `#SBATCH --mem=0` was refused even when the command line replaced it.
-- `srun` gave up after 7 seconds while the head was closing.
+**Faults that a review found** on 21 December in the login node's script and the
+head. Most of the 14 went away with the code that they were in: Slurm's own
+commands now read their own input, write their own files, and end as they should.
+These cures are kept, each with a test:
+
+- Ctrl-C and `kill` count while the head is starting, and leave nothing behind.
+- A head for another workspace can start between the check and the command, so
+  the place is checked again after a start.
+- When nobody can tell whether a job was submitted, the message says so.
+- `sbatch -D DIR job.sh`, and a script in `PATH`, are looked for where Slurm does.
+- `#SBATCH --mem=0` is refused only if the command line does not replace it.
+- `sbatch`, `srun` and `salloc` wait for the next head while one closes.
+
+Seen on 22 December, and left as it is: when the head is lost just as an `srun`
+says that it is done, nobody ends its job. The job keeps its pod until
+`InactiveLimit` ends it, and is then shown as `TIMEOUT`, although the program ran to
+its end and `srun` gave its exit status. This was so in 4 of the 100 runs, in which a
+head was lost every 20 seconds.
 
 From the GPU checks:
 
@@ -307,9 +368,11 @@ From the GPU checks:
 
 Before volunteers get it (C1):
 
-- a job from `dsmlp-login`, in the workspace; and from the personal home the
-  message that says where to go;
+- `test/live/check.sh` and `test/live/faults.sh` on PARASOL, from the pod of a
+  notebook and from one of `launch.sh`. This comes first: it answers the questions
+  under "To be found out on PARASOL";
 - the same with a student's rights and quota, and two users side by side;
+- the message for a pod of another workspace;
 - a GPU job in the default image;
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
@@ -326,13 +389,14 @@ Nextflow, run as written.
 |---|---|---|
 | Push `fix/small-pod-requests` in `launch-sh` and open the pull request | The small-pod fix; nothing here depends on it | Any time |
 | A repository for this code, on a server | Review | Any time |
-| The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried from `dsmlp-login` |
+| The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
 | Slurm and `kubectl` in the `k8s-support` image | Volunteers | The same |
-| The login script on `dsmlp-login`, and one run of a check script there | Volunteers | The same |
+| `client/` in the same image, as `/opt/k8s-support/slurm-mio` (`recipe/README.md`). It is not on the default `PATH`: volunteers add its `bin` to theirs | Volunteers, and only they | The same |
+| Its `bin` in the `PATH` of all the users' pods, for example in `initenv-createhomedir.sh` | Everyone | C2 |
+| A small `emptyDir` at `/run/slurm` in the users' pods | Images in which a user can write nowhere below `/run`. Ubuntu's need nothing | When such an image turns up |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
-| A look at what `$HOME` is on `dsmlp-login` | `~/.slurm-mio` there has to be `~/private/.slurm-mio` in the pods | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
 | The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines | A job that names a model gets a machine that has it | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
@@ -359,12 +423,12 @@ Slurm does not know these, so the parser or the broker keeps them.
 ## Later: jobs in other workspaces
 
 Prepared from the start: the data is under `private/`, which every workspace
-shows at the same path; the place is sent relative to the workspace, whose name
-is known; the login script sends the script's text. The rule "only inside the
-head's workspace" is one function in the login script (`check_place`). Still to
-solve then: the head cannot see the directories of another workspace, so checks
-of `--chdir` and `--output` move into the job's pod, and the same path means
-another directory in each workspace, which messages must say.
+shows at the same path, and the rule "only in a pod of the head's workspace" is one
+function in the client (`check_place`). Still to solve then: the job has to say in
+which workspace it was typed, so that the broker makes its pods there; and the same
+path means another directory in each workspace, which messages must say. The head
+cannot see the directories of another workspace, but it does not have to: the pod
+where the command is typed looks at them.
 
 ## Risks
 
@@ -376,7 +440,12 @@ another directory in each workspace, which messages must say.
   cgroups.
 - **A listening daemon in each pod.** The key, readable only by the user, is the
   only guard.
-- **The head is one more thing that can fail.** Steps go on without it, and jobs
-  are not lost; `srun` and `salloc` typed at the login node end with it.
-- **The API server carries every command** typed on the login node, with all
-  output of an `srun`.
+- **The head is one more thing that can fail.** Steps and running `srun`s go on
+  without it, and jobs are not lost. An `srun` or `salloc` that is typed in the
+  second in which `slurmctld` goes away ends with Slurm's error.
+- **Users do not have a pod at hand.** Who works on `dsmlp-login` only has to open
+  one first, and it counts toward the quota while it waits. If that keeps people
+  away, a small pod for this purpose alone could be made for them, or a command on
+  the login node that opens one.
+- **Every pod of the user can take part**, also one with an old or a strange image.
+  What it lacks it says, but only when a command is typed.
