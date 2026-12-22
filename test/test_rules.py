@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from slurm_mio import conf
 
@@ -33,14 +34,17 @@ def lua(value):
 @unittest.skipUnless(LUA, "no lua here: the rules were not tested")
 class Rules(unittest.TestCase):
     def setUp(self):
-        home = tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__)))         # not in /tmp, which a pod has for itself
+        home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.home = home.name
+        patch = mock.patch.object(conf, "POD_ONLY", ("/pod-tmp", "/scratch"))           # the home directory of the tests may be in /tmp
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def submit(self, script="#!/bin/bash\n", **job):
         """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc."""
         job = {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
-        r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules(SETTINGS), lua(job)), capture_output=True, text=True)
+        r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules(SETTINGS, self.home), lua(job)), capture_output=True, text=True)
         self.assertEqual(r.stderr, "")
         said, after, env, rc = [], {}, {}, None
         for line in r.stdout.splitlines():
@@ -136,13 +140,29 @@ class Directory(Rules):
         self.accepted(work_dir=self.home + "/new")
 
     def test_one_of_the_pod_alone(self):
-        for directory in "/", "/tmp", "/tmp/x", "/scratch":
+        for directory in "/", "/pod-tmp", "/pod-tmp/x", "/scratch":
             with self.subTest(directory):
                 self.assertIn(f"{directory} is a directory of this pod alone", self.refused(work_dir=directory))
-                self.assertIn("alone", self.refused(work_dir=directory, std_out="/tmp/o"))
-                self.accepted(work_dir=directory, std_out=self.home + "/o")
-                self.accepted(work_dir=directory, script=None)         # the output of srun comes back
-        self.assertIn("do not have the directory /tmpx", self.refused(work_dir="/tmpx"))
+                self.assertIn("alone", self.refused(work_dir=directory, std_out="/pod-tmp/o"))
+                self.assertIn("alone", self.refused(work_dir=directory, std_out=directory + "/o"))        # --output=o: sbatch makes a full path of it
+                self.assertIn("alone", self.refused(work_dir=directory, std_out=self.home + "/o", std_err=directory + "/e"))
+                self.assertEqual(self.accepted(work_dir=directory, std_out=self.home + "/o")[1], [])
+                self.accepted(work_dir=directory, std_out=self.home + "/o", std_err=self.home + "/e")
+                self.accepted(work_dir=directory, std_out=self.home + "/o", std_err="/dev/null")
+                self.assertEqual(self.accepted(work_dir=directory, script=None)[1], [])         # the output of srun comes back
+
+    def test_one_that_perhaps_the_image_has(self):
+        """The rules run in the controller's container, which has another image than the shell and the job. They cannot look there."""
+        for directory in "/opt/of-the-image", "/pod-tmpx", self.home + "x":
+            with self.subTest(directory):
+                for files in {}, {"std_out": directory + "/o"}, {"std_out": self.home + "/o", "std_err": directory + "/e"}:
+                    said = self.refused(work_dir=directory, **files)
+                    self.assertIn(f"{directory} is not one of your directories", said)
+                    self.assertNotIn("alone", said)
+                for job in {"std_out": self.home + "/o"}, {"script": None}:
+                    said = self.accepted(work_dir=directory, **job)[1]
+                    self.assertEqual(len(said), 1)
+                    self.assertIn(f"note: {directory} is not one of your directories, which all pods have. If the job's image does not have it either", said[0])
 
 
 class Export(Rules):

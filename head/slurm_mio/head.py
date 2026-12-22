@@ -126,7 +126,7 @@ class Head:
         os.makedirs(SHARED + "/conf", mode=0o700, exist_ok=True)
         for name in ("slurm.key", "cgroup.conf"):
             shutil.copy2(f"{self.data}/{name}", f"{SHARED}/conf/{name}")
-        conf.write(SHARED + "/conf/job_submit.lua", conf.submit_rules(self.settings))
+        conf.write(SHARED + "/conf/job_submit.lua", conf.submit_rules(self.settings, self.home))
         # This pod's own name, not the Service's, which leads nowhere until Kubernetes has seen that slurmctld answers
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
         conf.write(SHARED + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))

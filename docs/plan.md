@@ -179,7 +179,9 @@ these files.
 **Paths.** The workspace is `/home/<user>` in every pod that runs in it: in the
 shell and in the jobs. `slurm-mio` starts the shell in the directory where it was
 typed, if that is in the workspace. A job from a directory that each pod has for
-itself, such as `/tmp`, is refused, unless its output goes elsewhere.
+itself, such as `/tmp`, is refused, unless its output goes elsewhere. So is one from a
+directory that is not the user's, because perhaps only the image of the shell has it.
+The rules cannot look there: they run in the controller's container.
 
 **The workspace** is the one of the directory where `slurm-mio` was typed, else the
 user's default, else the one that `--workspace` names. The head keeps it until it
@@ -329,7 +331,9 @@ The rest:
 | A workspace that the user is not in; an image that does not exist; a webhook that serves only one of the two containers; a head in another workspace while there are jobs | Each stops with a message that names the reason |
 | From nothing to the end of a first `srun`, images already there | 4 to 6 seconds |
 
-**Not tried yet:** anything of this on PARASOL itself, which comes first now;
+**Not tried yet:** anything of this on PARASOL itself, which comes first now; with a real
+Kubernetes or Slurm, what a review changed on 22 December (a broken stream, a job that
+comes while the head closes, waiting for an image, directories that are not the user's);
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
 since Lua came in, and the Dockerfiles, because there is no Docker here. The

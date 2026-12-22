@@ -53,7 +53,9 @@ class Files(Base):
         self.assertRegex(text, rf"(?m)^SlurmctldHost={head.socket.gethostname()}$")
         self.assertIn("JobSubmitPlugins=lua\n", text)
         with open(head.SHARED + "/conf/job_submit.lua") as f:
-            self.assertRegex(f.read(), r'^PARASOL = \{classes = \{"small", "medium", "large", "xlarge"\}, models = \{"1080", ')
+            first = f.readline()
+        self.assertRegex(first, r'^PARASOL = \{classes = \{"small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')
+        self.assertIn(f'home = "{self.home}"}}\n', first)
         self.assertEqual(os.stat(head.SHARED + "/conf").st_mode & 0o777, 0o700)         # it has the key
 
 

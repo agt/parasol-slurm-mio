@@ -7,7 +7,7 @@
 -- printed by the command, also when the job is accepted.
 --
 -- conf.py puts a table before this text:
---   PARASOL = {classes = {...}, models = {...}, pod_only = {...}}
+--   PARASOL = {classes = {...}, models = {...}, pod_only = {...}, home = "..."}
 
 local OPTIONS = {tres_per_node = "--gres", tres_per_job = "--gpus", tres_per_task = "--gpus-per-task", tres_per_socket = "--gpus-per-socket"}
 
@@ -55,12 +55,23 @@ local function gpu_models(tres)
     return text, unknown
 end
 
+local function inside(path, directory)
+    return path == directory or path:sub(1, #directory + 1) == directory .. "/"
+end
+
 -- Is it in a directory that each pod has for itself, so that what the job writes there is gone with it?
 local function pod_only(path)
     for _, d in ipairs(PARASOL.pod_only) do
-        if path == d or path:sub(1, #d + 1) == d .. "/" then return true end
+        if inside(path, d) then return true end
     end
     return path == "/"
+end
+
+-- This runs in the controller's container. That has the user's directories, as all pods have, but not what is in the image of the shell or the job
+local function is_here(path)
+    local found = io.open(path)
+    if found then found:close() end
+    return found ~= nil
 end
 
 function slurm_job_submit(job, partitions, uid)
@@ -97,12 +108,17 @@ function slurm_job_submit(job, partitions, uid)
 
     -- Slurm starts a job in /tmp if it does not have the directory, and the output is lost with the pod
     local directory = job.work_dir
-    if directory and not pod_only(directory) then
-        local found = io.open(directory)
-        if not found then return refuse("the pods of jobs do not have the directory %s", directory) end
-        found:close()
-    elseif directory and job.script and not (job.std_out and not pod_only(job.std_out)) then
-        return refuse("%s is a directory of this pod alone, and the job's output would be lost with the job's pod. Go to a directory in your home, or name a file there with --output", directory)
+    local alone = directory and pod_only(directory)
+    local unknown = directory and not alone and not is_here(directory)
+    if unknown and inside(directory, PARASOL.home) then return refuse("the pods of jobs do not have the directory %s", directory) end
+    if alone or unknown then
+        -- sbatch has made full paths of --output and --error
+        local function lost(file) return pod_only(file) or inside(file, directory) end
+        if job.script and (not job.std_out or lost(job.std_out) or job.std_err and lost(job.std_err)) then
+            return refuse("%s is %s, and the job's output would be lost with the job's pod. Go to a directory in your home, or name files there with --output and --error",
+                          directory, alone and "a directory of this pod alone" or "not one of your directories, which all pods have")
+        end
+        if unknown then slurm.log_user("note: %s is not one of your directories, which all pods have. If the job's image does not have it either, the job starts in /tmp", directory) end
     end
 
     -- --export=NAME makes Slurm ask for a login environment, which only root can get, and it would hold the job. The rest comes from the pod: job/task-prolog.sh

@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (97), 20 seconds
+test/run.sh                                                             # all unit tests (104), 20 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but the client tests, under a second
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
@@ -117,6 +117,8 @@ found is fixed together with the test that shows it.
 - **A job that comes while the head closes gets a new head.** The head closes when there is no job and nobody in the shell,
   but somebody can type `slurm-mio sbatch` in just that moment. So `leave` looks again, and asks for a pod if there is a job.
   It does so only if the head wanted to close by itself (`closing`): after `--stop` nobody wants another one.
+- **The rules see only the controller's container.** It has the user's directories, but not the image of the shell or the
+  job. So `job_submit.lua` can say that a directory is missing only for the home directory.
 - **The shell has no variable `SLURM_MIO_*`.** Jobs get its environment, and there these names are the job pod's own.
 - **Files are written whole or not at all**: a new file, then a rename (`conf.write`).
 - `slurmctld` and the shell use the pod's host name (`local_conf`). All other pods reach the head by the Service, an
