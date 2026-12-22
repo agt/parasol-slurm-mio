@@ -1,44 +1,34 @@
 #!/bin/bash
-# test/live/faults.sh DIR TRACK [FAULT ...]: the four faults of the prototype
-# that could lose a user's work, provoked COUNT times each on the real cluster.
-# DIR and TRACK as for cluster.sh. FAULT: restart export send srun headloss
+# test/live/faults.sh DIR TRACK [FAULT ...]: what could lose a user's work,
+# provoked COUNT times each on the real cluster. DIR and TRACK as for
+# cluster.sh. FAULT: export restart headloss sbatch srun gone memory
+# open needs IDLE=20 for cluster.sh, so it runs only when named.
 set -u
 dir=$(readlink -f "$1") track=$2; shift 2
-login=$dir/login user=$(basename "$HOME") data=$HOME/private/slurm-probes/$track/data COUNT=${COUNT:-100}
+user=$(basename "$HOME") data=$HOME/private/slurm-probes/$track/data COUNT=${COUNT:-100}
 work=$HOME/slurm-probes/faults-$$; mkdir -p "$work"; cd "$work" || exit 1
-export AT=slurm-probes/faults-$$
-L() { timeout "${T:-200}" "$login" "$@"; }
+L() { timeout "${T:-200}" "$dir/run" "$@"; }
 small="--mem=256M -t 30"
 bad=0
 no() { echo "NOT OK  $*"; bad=$(( bad + 1 )); }
 job() { grep -o '[0-9]*$'; }
 state() { L scontrol show job "$1" | grep -o 'JobState=[A-Z_]*' | cut -d= -f2; }
-head_pod() { kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --field-selector=status.phase=Running -o name | head -1; }
+kill_slurmctld() { kubectl exec -n "$user" "$(head_pod)" -c slurmctld -- pkill -KILL -x slurmctld; }
+heads() { kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --field-selector=status.phase=Running -o name; }
+head_pod() { heads | head -1; }
+lose_head() {                               # in turn at once, and with the usual notice
+    lost=$(( ${lost:-0} + 1 ))
+    if (( lost % 2 )); then kubectl delete -n "$user" "$(head_pod)" --grace-period=0 --force > /dev/null 2>&1; else kubectl delete -n "$user" "$(head_pod)" --wait=false > /dev/null 2>&1; fi
+}
 
-# A kubectl that breaks: the first line of DIR/break says after how many
-# milliseconds its connection is cut, and is used up. Without one it is the real one.
-real=$(command -v kubectl)
-cat > "$dir/bin/kubectl" <<W
-#!/bin/bash -p
-exec 9> "$dir/break.lock"; flock 9
-[[ " \$* " == *" exec "* ]] && read -r ms rest 2>/dev/null < "$dir/break" && sed -i 1d "$dir/break"
-flock -u 9; exec 9>&-
-[[ -n \${ms:-} ]] || exec $real "\$@"
-$real "\$@" <&0 & p=\$!
-( sleep "\$(( ms / 1000 )).\$(printf %03d \$(( ms % 1000 )))"; kill -KILL \$p 2>/dev/null && echo cut >> "$dir/cuts" ) > /dev/null 2>&1 &
-wait \$p
-W
-chmod 755 "$dir/bin/kubectl"; : > "$dir/break"; : > "$dir/cuts"
-trap 'rm -f "$dir/bin/kubectl" "$dir/break"' EXIT
-
-# 1. slurmctld is killed, again and again, while a job of two pods runs
+# slurmctld is killed, again and again, while a job of two pods runs
 f_restart() {
     local j lost=0 i before deleted p
     j=$(L sbatch $small -N "${NODES:-2}" --requeue --open-mode=append -o restart.out --wrap 'echo start $SLURM_RESTART_COUNT; srun sh -c "while ls > /dev/null; [ ! -e stop ]; do date +%s >> beat.\$SLURM_PROCID; sleep 1; done"; echo end' | job)
     for i in {1..90}; do [[ -s beat.0 ]] && break; sleep 1; ls > /dev/null; done
     before=$(grep -c ' delete ' "$data/log/broker.log")
     for (( i = 0; i < COUNT; i++ )); do
-        until kubectl exec -n "$user" "$(head_pod)" -c head -- pkill -KILL -x slurmctld 2> /dev/null; do lost=$(( lost + 1 )); sleep 0.5; done
+        until kill_slurmctld 2> /dev/null; do lost=$(( lost + 1 )); sleep 0.5; done
         sleep "$(( RANDOM % 3 )).$(( RANDOM % 10 ))"
     done
     sleep 15; squeue_says=$(L squeue -h -j "$j" -o '%i %t'); touch stop; sleep 15
@@ -50,21 +40,20 @@ f_restart() {
     [[ $(cat restart.out) == $'start 0\nend' && $(state "$j") == COMPLETED && $deleted == 1 ]] && echo "ok      restart: $COUNT kills of slurmctld" || no restart
 }
 
-# 1b. the same with the whole head pod
+# The same with the whole head pod
 f_headloss() {
-    local j i n=$(( (COUNT + 9) / 10 )) p
+    local j i n=$(( (COUNT + 9) / 10 ))
     j=$(L sbatch $small --requeue --open-mode=append -o headloss.out --wrap 'echo start $SLURM_RESTART_COUNT; while ls > /dev/null; [ ! -e stop2 ]; do sleep 1; done; echo end' | job)
     for i in {1..90}; do [[ -s headloss.out ]] && break; sleep 1; ls > /dev/null; done
     for (( i = 0; i < n; i++ )); do
-        p=$(head_pod)
-        if (( i % 2 )); then kubectl delete -n "$user" "$p" --grace-period=0 --force > /dev/null 2>&1; else kubectl delete -n "$user" "$p" --wait=false > /dev/null; fi
+        lose_head
         sleep $(( RANDOM % 5 )); L squeue -h -j "$j" -o '%i %T' > q; [[ $(cat q) == "$j RUNNING" ]] || no "headloss: after loss $i squeue says $(cat q)"
     done
     touch stop2; sleep 10; ls > /dev/null
     [[ $(cat headloss.out) == $'start 0\nend' && $(state "$j") == COMPLETED ]] && echo "ok      headloss: $n heads lost" || no "headloss: $(cat headloss.out) $(state "$j")"
 }
 
-# 2. variables that a script in the head could use itself
+# Variables that the scripts on the way could use themselves
 f_export() {
     local v w out fail=0
     printf '#!/bin/bash\nprintf "%%s|" "$v" "$i" "$HOME" "$PATH" "$tool" "$token" "$PYTHONPATH" "$LD_LIBRARY_PATH" "$SLURM_CONF_X" "$BASH_ENV" "$SBATCH_PARTITION" "$data"\n' > e.sh
@@ -77,85 +66,102 @@ f_export() {
     (( fail )) && no "export: sbatch failed" || echo "ok      export"
 }
 
-# 3. the connection is cut while a large script is sent: one job, with all of it, or a clear error
-f_send() {
-    local i j n rc cuts errors=0 wrong=0 twice=0 t
+# slurmctld is killed while large scripts are submitted. Slurm's own sbatch cannot always say whether a job has got through, but
+# it must never say something wrong: a job that it names is there once, with all of its script, and no other is there twice
+f_sbatch() {
+    local i j n rc wrong=0 errors=0 doubt=0 killer
     { echo '#!/bin/bash'; echo 'exit 0'; head -c 2200000 /dev/urandom | base64 | sed 's/^/# /'; echo '# the end'; } > big.sh
-    t=$(date +%s%N); L sbatch -H -J warm $small big.sh > /dev/null; t=$(( ($(date +%s%N) - t) / 1000000 ))
-    : > "$dir/cuts"
+    ( while :; do kill_slurmctld && echo x >> killed; sleep "$(( RANDOM % 3 )).$(( RANDOM % 10 ))"; done > /dev/null 2>&1 ) & killer=$!
+    for (( i = 0; i < COUNT; i++ )); do L sbatch -H -J "send$$.$i" $small big.sh > "send$i.out" 2> "send$i.err"; echo $? > "send$i.rc"; done
+    kill $killer; wait $killer 2> /dev/null
+    L squeue -h -o '%j %A' | grep "^send$$" > jobs
     for (( i = 0; i < COUNT; i++ )); do
-        for (( n = RANDOM % 3; n >= 0; n-- )); do echo $(( RANDOM * (t + 200) / 32768 )); done > "$dir/break"
-        j=$(L sbatch -H -J "send$i" $small big.sh 2> "send$i.err" | job); rc=$?
-        : > "$dir/break"
-        n=$(L squeue -h -n "send$i" | wc -l)
-        (( n > 1 )) && twice=$(( twice + 1 ))
-        if [[ -z $j ]]; then errors=$(( errors + 1 )); echo "        $i: $(tail -1 "send$i.err"), and $n jobs"; continue; fi
-        cmp -s big.sh "$data/state/hash.$(( j % 10 ))/job.$j/script" <(:) 2> /dev/null
+        n=$(grep -c "^send$$.$i " jobs) j=$(job < "send$i.out") rc=$(cat "send$i.rc")
+        if [[ $rc != 0 ]]; then errors=$(( errors + 1 )); doubt=$(( doubt + n )); (( n <= 1 )) || { wrong=$(( wrong + 1 )); echo "        $i: $n jobs"; }; continue; fi
+        [[ $n == 1 && $(grep "^send$$.$i " jobs) == "send$$.$i $j" ]] || { wrong=$(( wrong + 1 )); echo "        $i: $n jobs, and sbatch said ${j:-nothing}"; continue; }
         diff -q <(tr -d '\0' < "$data/state/hash.$(( j % 10 ))/job.$j/script") big.sh > /dev/null || { wrong=$(( wrong + 1 )); echo "        $i: job $j has another script"; }
-        (( n == 1 )) || { wrong=$(( wrong + 1 )); echo "        $i: $n jobs"; }
-        L scancel "$j"
     done
-    L scancel -n warm
-    cuts=$(wc -l < "$dir/cuts")
-    echo "        one submission takes $t ms; $cuts cuts in $COUNT submissions; $errors ended with an error, $wrong wrong, $twice twice"
-    (( wrong + twice + errors == 0 )) && echo "ok      send: $COUNT" || no send
+    L scancel $(cut -d' ' -f2 jobs)
+    echo "        slurmctld was lost $(wc -l < killed) times. sbatch ended with an error $errors times, and the job was there all the same $doubt times"
+    (( wrong == 0 )) && echo "ok      sbatch: $COUNT" || no "sbatch: $wrong of $COUNT are wrong"
 }
 
-# 4. the connection of srun is cut: the program must run once, whatever it prints
+# slurmctld is killed while srun waits or runs: the program runs once, whatever it prints, and its output and exit status arrive
 f_srun() {
-    local i n rc cuts again=0 silent=0 done_=0 told=0
+    local i rc n=0 lines wrong=0 lost=0
     cat > once.sh <<'P'
 #!/bin/bash
 echo "$1 $(date +%s.%N)" >> "ran.$1"
-echo "Unable to connect to the server: error dialing backend: connection refused"
+echo "srun: error: Unable to contact slurm controller (connect failure)"
 echo "srun: error: command terminated with exit code 137" >&2
-for i in 1 2 3 4 5 6 7 8; do echo "line $i"; sleep .5; done
+for i in {1..16}; do echo "line $i"; sleep .5; done
 exit 3
 P
-    chmod 755 once.sh; : > "$dir/cuts"
-    srun_one() {
-        local i=$1 rc n
-        T=120 L srun $small -J "srun$i" ./once.sh "$i" > "srun$i.out" 2> "srun$i.err"; rc=$?
-        sleep 2; ls > /dev/null; n=$(cat "ran.$i" 2>/dev/null | wc -l)
-        echo "$rc $n $(grep -c '^line' "srun$i.out")" > "srun$i.res"
-    }
+    chmod 755 once.sh
     for (( i = 0; i < COUNT; i++ )); do
-        while (( $(jobs -rp | wc -l) >= 5 )); do wait -n; done
-        for (( n = RANDOM % 3; n > 0; n-- )); do echo $(( RANDOM * 10000 / 32768 )); done >> "$dir/break"
-        srun_one $i &
+        while (( $(jobs -rp | wc -l) >= 5 )); do wait -n; (( ++n % 3 )) || { kill_slurmctld && lost=$(( lost + 1 )); }; done
+        { L srun $small -J "srun$i" ./once.sh "$i" > "srun$i.out" 2> "srun$i.err"; echo $? > "srun$i.rc"; } &
         sleep 0.3
     done
-    wait; : > "$dir/break"
-    cuts=$(wc -l < "$dir/cuts")
+    wait; ls > /dev/null
     for (( i = 0; i < COUNT; i++ )); do
-        read -r rc n lines < "srun$i.res"
-        (( n > 1 )) && { again=$(( again + 1 )); echo "        $i ran $n times"; }
-        if (( rc == 3 && n == 1 && lines == 8 )); then done_=$(( done_ + 1 ))
-        elif (( rc != 0 && rc != 3 )) && [[ -s srun$i.err ]]; then told=$(( told + 1 ))
-        else silent=$(( silent + 1 )); echo "        $i: rc=$rc ran=$n lines=$lines: $(tail -1 "srun$i.err")"; fi
+        rc=$(cat "srun$i.rc") n=$(cat "ran.$i" 2>/dev/null | wc -l) lines=$(grep -c '^line' "srun$i.out")
+        [[ "$rc $n $lines" == "3 1 16" ]] || { wrong=$(( wrong + 1 )); echo "        $i: rc $rc, ran $n times, $lines lines: $(grep -v 137 "srun$i.err" | tail -n 1)"; }
     done
-    echo "        $cuts cuts in $COUNT runs: $done_ undisturbed, $told ended with an error, $silent wrong, $again ran twice"
-    grep -h 'error' srun*.err | grep -v 137 | sort | uniq -c | sort -rn | head -5
-    (( silent + again == 0 )) && echo "ok      srun: $COUNT" || no srun
+    (( wrong == 0 )) && echo "ok      srun: $COUNT, and slurmctld lost $lost times" || no "srun: $wrong of $COUNT wrong"
 }
 
-# The first command of the day, ten times at once; and idle closing. Needs IDLE=20 for cluster.sh, so it runs only when named
+# An srun is gone, because this side or its stream is gone, or with the pod of the head: so is its job, soon, or it would hold a GPU until its time is up
+f_gone() {
+    local p start how
+    for how in side stream pod; do
+        rm -f gone.up
+        setsid "$dir/run" srun $small -J "gone.$how.$$" sh -c 'echo up > gone.up; sleep 1000' > /dev/null 2>&1 & p=$!
+        until [[ -s gone.up ]]; do sleep 1; ls > /dev/null; done
+        case $how in
+            side)   kill -KILL -- "-$p" ;;
+            stream) pkill -KILL -g "$p" -f 'exec .*/initenv-createhomedir[.]sh' ;;
+            pod)    kubectl delete -n "$user" "$(head_pod)" --grace-period=0 --force > /dev/null 2>&1 ;;
+        esac
+        wait $p 2> /dev/null; start=$SECONDS
+        while [[ -n $(L squeue -h -n "gone.$how.$$" -o %i) ]] && (( SECONDS - start < 240 )); do sleep 2; done
+        (( SECONDS - start < 240 )) && echo "ok      gone: $(L squeue -h -t all -n "gone.$how.$$" -o '%j %T %r'), $(( SECONDS - start )) s after its srun" || no "gone: $(L squeue -h -n "gone.$how.$$")"
+        L scancel -n "gone.$how.$$"
+    done
+}
+
+# Something in the shell takes more memory than its container has: slurmctld in the other one must not notice, and the shell comes back
+f_memory() {
+    local pod before after j rc
+    j=$(L sbatch $small -o m.out --wrap 'sleep 30; echo done' | job)
+    pod=$(head_pod) before=$(kubectl exec -n "$user" "$pod" -c slurmctld -- pgrep -x slurmctld)
+    L python3 -c 'x = []
+while True: x.append(bytearray(50000000))' > /dev/null 2>&1; rc=$?
+    for i in {1..60}; do L true > /dev/null 2>&1 && break; sleep 1; done
+    after=$(kubectl exec -n "$user" "$pod" -c slurmctld -- pgrep -x slurmctld)
+    for i in {1..60}; do [[ $(state "$j") == COMPLETED ]] && break; sleep 1; done; ls > /dev/null
+    [[ $rc != 0 && -n $before && $before == "$after" && $(head_pod) == "$pod" && $(cat m.out) == done ]] && echo "ok      memory: the program ended with $rc, slurmctld is still process $after, and the shell is back" || no "memory: rc $rc, slurmctld $before $after, pod $pod $(head_pod), job $(state "$j")"
+}
+
+# The first command of the day, ten times at once; and closing when nobody needs it
 f_open() {
-    local i n rc=0 j k
-    kubectl delete job -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
+    local i n j k p r
+    kubectl delete deployment -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
+    for i in {1..60}; do (( $(kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" -o name | wc -l) )) || break; sleep 1; done
     for i in {1..10}; do { L squeue > "open$i.out" 2> "open$i.err"; echo $? > "open$i.rc"; } & done; wait
-    n=$(kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --field-selector=status.phase=Running -o name | wc -l)
+    n=$(heads | wc -l)
     [[ $(cat open*.rc | sort -u) == 0 && $n == 1 ]] && echo "ok      open: ten at once, one head" || no "open: $n heads; $(cat open*.err | sort | uniq -c)"
-    j=$(L sbatch $small -t 1 -o o.out --wrap 'echo first' | job)
-    for i in {1..90}; do [[ -e $data/closed ]] && break; sleep 2; ls "$data" > /dev/null; done
-    [[ -e $data/closed ]] || no "open: the head did not close when idle"
-    sleep 3; n=$(kubectl get pods -n "$user" -l "slurm-probe=$track" --field-selector=status.phase=Running -o name | wc -l)
-    (( n == 0 )) || no "open: $n pods run after closing"
+    p=$(head_pod); j=$(L sbatch $small -t 1 -o o.out --wrap 'echo first' | job)
+    L sleep 100 & sleep 60; r=$(L -w no-such-workspace true 2>&1)              # the job has ended, but somebody is in the shell
+    [[ $r == *"You have a shell open there"* ]] && echo "ok      open: does not give way under a shell" || no "open: another workspace: $r"
+    wait; [[ $(head_pod) == "$p" ]] && echo "ok      open: stays while somebody is in the shell" || no "open: the head closed under a shell"
+    for i in {1..60}; do (( $(heads | wc -l) )) || break; sleep 2; done; ls "$data" > /dev/null
+    (( $(heads | wc -l) == 0 )) && [[ ! -s $data/workspace ]] || no "open: the head did not close when idle"
+    k=$(L sbatch $small --wait -o o2.out --wrap 'echo second' | job); ls > /dev/null
     [[ $(state "$j") == COMPLETED ]] || no "open: the job before is $(state "$j")"
-    k=$(L sbatch $small --wait -o o2.out --wrap 'echo second' | job)
     [[ $k == $(( j + 1 )) && $(cat o2.out) == second ]] && echo "ok      open: closed when idle, opened again, job $j is remembered, the next is $k" || no "open: $j then $k"
 }
 
-for f in ${*:-export send srun restart headloss}; do "f_$f"; done
+for f in ${*:-export restart headloss sbatch srun gone memory}; do "f_$f"; done
 echo "files in $work"
 (( bad == 0 ))

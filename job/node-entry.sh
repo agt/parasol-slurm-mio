@@ -9,8 +9,6 @@ gang=${me%-*}
 
 find_slurm || { log "this image has no Slurm: no slurmd in /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
 
-command -v kubectl > /dev/null && PATH=$here/bin:$PATH      # sbatch in a job: the head reads its options, as on the login node
-
 # A slurmd that is newer than the head never registers, and Slurm only says "Insane message length"
 theirs=$("$SLURM_PREFIX/sbin/slurmd" -V | grep -o '[0-9.]*$') ours=$(grep -o '[0-9.]*$' "$DATA/version")
 if [[ -n $theirs && -n $ours && $(printf '%s\n' "${theirs%.*}" "${ours%.*}" | sort -V | tail -n 1) != "${ours%.*}" ]]; then
@@ -60,7 +58,7 @@ job_steps() { pgrep -f '^slurmstepd: \[[0-9]+\.([0-9]|batch|interactive)' > /dev
 trap 'ending=1; log "TERM from Kubernetes"' TERM
 log "slurmd for job $SLURM_MIO_JOB: $SLURM_MIO_NODE"
 run
-ending="" alone="" away=0 silent=0 unknown=0 ticks=0 since_term=0
+ending="" alone="" away=0 unknown=0 ticks=0 since_term=0
 while kill -0 $slurmd 2>/dev/null; do
     sleep 0.5 & wait $!
     if [[ -n $ending ]]; then
@@ -75,15 +73,14 @@ while kill -0 $slurmd 2>/dev/null; do
     ticks=$(( ticks + 1 ))
     (( ticks % 10 == 0 )) || continue       # the rest every 5 seconds
     if ! head_answers; then
-        away=$(( away + 1 )) silent=$(( silent + 1 ))
+        away=$(( away + 1 ))                # its Deployment brings a new one
         if (( away * 5 >= 600 )) && ! job_steps; then
             log "no head for $(( away * 5 )) s, and nothing runs here: leaving"
             kill -TERM $slurmd; wait $slurmd; exit 1
         fi
-        (( silent >= 4 )) && { silent=0; log "no head for 20 s: starting one"; "$here/slurm-mio" start 2>&1 | tail -2 | while read -r line; do log "$line"; done; }
         continue
     fi
-    silent=0 away=0
+    away=0
     # A slurmctld that was killed within seconds of our registration has forgotten this node, and slurmd never registers again by itself
     if ! job_steps && [[ $(timeout 5 scontrol show node "$me" 2>&1) == *"not found"* ]]; then
         unknown=$(( unknown + 1 ))

@@ -1,135 +1,78 @@
 #!/usr/bin/env python3
-"""Stands in for kubectl in the tests of the login script: "exec" runs the
-head's program here, and faults can be ordered in $FAKE/faults, one word for
-each exec to come (see test_client.py)."""
+"""A kubectl that knows the head's Deployment and its pod, for test_client.py.
+What it has is in $FAKE as files. exec runs the command here. What goes wrong is
+ordered with files there: see World in test_client.py."""
 import json
 import os
-import signal
+import re
 import subprocess
 import sys
-import threading
-import time
 
 FAKE = os.environ["FAKE"]
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def note(text):
-    with open(f"{FAKE}/kubectl.log", "a") as f:
-        f.write(text + "\n")
+def read(name, default=""):
+    try:
+        with open(f"{FAKE}/{name}") as f:
+            return f.read()
+    except FileNotFoundError:
+        return default
 
 
-def fault(mode):
-    """The next fault for this kind of exec, such as "call:cut-request=5000"."""
-    path = f"{FAKE}/faults"
-    if not os.path.exists(path):
-        return ""
-    with open(path) as f:
-        left = f.read().split()
-    for i, word in enumerate(left):
-        kind, _, what = word.partition(":")
-        if kind == mode:
-            del left[i]
-            with open(path, "w") as f:
-                f.write(" ".join(left))
-            return what
-    return ""
+def write(name, text):
+    with open(f"{FAKE}/{name}", "w") as f:
+        f.write(text)
+
+
+def take(name):
+    """The first line of a file, once."""
+    first, _, rest = read(name).partition("\n")
+    write(name, rest)
+    return first
 
 
 args = sys.argv[1:]
-while args and args[0] in ("-n",):
-    args = args[2:]
-note(" ".join(args)[:200])
-verb = args[0]
-
-
-def before(name):
-    """Is it earlier than the time in this file?"""
-    try:
-        with open(f"{FAKE}/{name}") as f:
-            return time.time() < float(f.read())
-    except FileNotFoundError:
-        return False
-
-
-if before("down-until"):
-    sys.exit("Unable to connect to the server: dial tcp 10.0.0.1:443: connect: connection refused")
-if verb == "get" and args[1] == "pods":
-    if os.path.exists(f"{FAKE}/pod") and not before("ready-at"):
-        with open(f"{FAKE}/pod") as f:
-            print(f.read().strip() + "##True")
-elif verb == "get" and args[1] == "job":
-    if os.path.exists(f"{FAKE}/pod"):
-        print("uid1||||0|0")
-elif verb == "create":
-    with open(f"{FAKE}/created", "w") as f:
-        f.write(sys.stdin.read())
-    with open(f"{FAKE}/pod", "w") as f:
-        f.write("head-1")
-elif verb == "wait":
-    signal.signal(signal.SIGINT, lambda *_: sys.exit(1))            # an ordinary exit status, as from the real one
-    time.sleep(0.2)
-    while before("ready-at"):
-        time.sleep(0.1)
-elif verb == "exec":
-    command = args[args.index("--") + 1:]
-    pod, mode = args[args.index("--") - 1], command[1]
-    if not os.path.exists(f"{FAKE}/pod") or open(f"{FAKE}/pod").read().strip() != pod:
-        sys.exit(f'Error from server (NotFound): pods "{pod}" not found')
-    what = fault(mode)
-    if what == "refuse":
-        sys.exit("error: unable to upgrade connection: container not found")
-    env = {**os.environ, "PYTHONPATH": ROOT + "/head"}
-    program = [sys.executable, "-m", "slurm_mio.run", *command[1:]]
-    if what in ("", "ok") and mode != "call":
-        os.execve(program[0], program, env)
-    if what in ("", "ok"):              # an outage that begins cuts this connection too, as a restarting API server does
-        p = subprocess.Popen(program, env=env)
-        while p.poll() is None:
-            if before("down-until"):
-                p.kill()
-                sys.exit("error: error reading from error stream: connection reset by peer")
-            time.sleep(0.1)
-        sys.exit(p.returncode)
-    kind, _, number = what.partition("=")
-    if kind == "cut-request":           # the stream ends after so many bytes, and the head's side is left alone with it
-        data = sys.stdin.buffer.read(int(number))
-        subprocess.run(program, input=data, env=env, stdout=subprocess.DEVNULL)
-        sys.exit("error: error reading from error stream: connection reset by peer")
-    if kind == "cut-reply":             # everything arrives and runs, but only so many bytes come back
-        r = subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.PIPE)
-        sys.stdout.buffer.write(r.stdout[:int(number)])
-        sys.stdout.flush()
-        sys.exit("error: unexpected EOF")
-    if kind == "down":                  # it runs, the reply is lost, and Kubernetes does not answer for so many seconds
-        subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.DEVNULL)
-        with open(f"{FAKE}/down-until", "w") as f:
-            f.write(str(time.time() + float(number)))
-        sys.exit("error: unexpected EOF")
-    if kind == "new-head":              # as cut-reply, and the head is replaced by another
-        subprocess.run(program, stdin=sys.stdin, env=env, stdout=subprocess.DEVNULL)
-        name = "head-%d" % (int(pod.split("-")[1]) + 1)
-        with open(f"{FAKE}/pod", "w") as f:
-            f.write(name)
-        subprocess.run(["rm", "-rf", f"{FAKE}/run/requests"])
-        os.mkdir(f"{FAKE}/run/requests")
-        with open(f"{FAKE}/run/env.json") as f:
-            base = json.load(f)
-        with open(f"{FAKE}/run/env.json", "w") as f:
-            json.dump({**base, "POD_NAME": name}, f)
-        sys.exit("error: unexpected EOF")
-    if kind == "break":                 # the stream of a running command breaks after so many seconds; the head's side goes on
-        p = subprocess.Popen(program, env=env, stdin=sys.stdin, stdout=subprocess.PIPE, start_new_session=True)
-
-        def copy():
-            while part := os.read(p.stdout.fileno(), 65536):
-                os.write(1, part)
-        threading.Thread(target=copy, daemon=True).start()
-        time.sleep(float(number))
-        os.write(2, b"error: connection reset by peer\n")
-        os._exit(1)
-    sys.exit(f"unknown fault {what}")
-elif verb == "delete":
-    pass
+assert args[:2] == ["-n", "u"], args
+args = args[2:]
+with open(FAKE + "/log", "a") as f:
+    f.write(json.dumps(args) + "\n")
+query = next((a[len("jsonpath="):] for a in args if a.startswith("jsonpath=")), "")
+deployment = json.loads(read("deployment", "null"))
+runs = deployment and deployment["spec"]["replicas"]
+if read("away"):
+    sys.exit("Unable to connect to the server: dial tcp: i/o timeout")
+if args[0] == "apply":
+    text = sys.stdin.read()
+    if refusal := take("refusal"):
+        sys.exit("Error from server: " + refusal)
+    write("deployment", json.dumps(next(i for i in json.loads(text)["items"] if i["kind"] == "Deployment")))
+elif args[0] == "scale":
+    deployment["spec"]["replicas"] = int(args[-1].partition("=")[2])
+    write("deployment", json.dumps(deployment))
+elif args[:2] == ["get", "deployment"]:
+    if "ReplicaFailure" in query:
+        print(read("replica-failure"), end="")
+    elif deployment:
+        spec = deployment["spec"]["template"]
+        print("|".join([str(runs), spec["metadata"]["labels"]["dsmlp/course"], next(c["image"] for c in spec["spec"]["containers"] if c["name"] == "shell")]), end="")
+elif args[:2] == ["get", "pods"]:
+    if "containerStatuses" in query:
+        print(read("trouble"))
+    elif "deletionTimestamp" in query:
+        for line in (take("pods") or "head-1||True").split(";") if runs else []:
+            print(line)
+elif args[0] == "wait":
+    sys.exit(0 if "--for=delete" in args else 1)
+elif args[0] == "exec":
+    at = args.index("--")
+    assert args[at - 3:at] == ["-c", "shell", "head-1"], args
+    command = args[at + 1:]
+    if command[0].endswith("/initenv-createhomedir.sh"):
+        command = command[1:] if not read("initenv-stays") else ["/bin/bash", "-c", '"$@"; exit $?', *command]
+        write("stream", str(os.getpid()))
+    def seen():                 # among the processes of the container. When it has ended, the link leads nowhere
+        os.symlink(f"/proc/{os.getpid()}", f"{FAKE}/../proc/{os.getpid()}")
+    child = subprocess.Popen(command, start_new_session=True, preexec_fn=seen)
+    sys.exit(child.wait())
 else:
-    sys.exit(f"fake kubectl: {args}")
+    sys.exit(f"kubectl: what is {args}?")

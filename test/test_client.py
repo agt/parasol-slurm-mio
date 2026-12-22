@@ -1,486 +1,304 @@
-"""The login script and the head's program behind it, with a kubectl that runs
-here and breaks on order. The four faults that could lose a user's work, as far
-as they lie in this part, are in the class Faults."""
-import glob
+"""client/slurm-mio on the login node, with a kubectl that knows only the head's
+Deployment (test/fake/kubectl). What runs "in the shell" runs here."""
 import json
 import os
-import pty
-import select
+import re
 import shutil
 import signal
-import socket
 import subprocess
-import sys
 import tempfile
-import threading
 import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PATH = os.path.dirname(sys.executable) + ":/usr/local/bin:/usr/bin:/bin"
-USER = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
 
 
-class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = socket.create_server(("", 0), backlog=100)         # "slurmctld"
-
-        def accept():
-            try:
-                while True:
-                    cls.server.accept()[0].close()
-            except OSError:
-                pass
-        threading.Thread(target=accept, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.close()
-
+class World(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="slurm-mio-test.")
+        self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
-        d = self.dir
-        self.pod_home = f"{d}/pod/home"
-        # The login node sees the workspace at another path than the pods do
-        self.workspace = f"{d}/dsmlp/fs/ORG_A/home/{USER}"
-        for p in ("fake/jobs", "fake/run/requests", "login", "data", "bin", "pod", self.workspace + "/work", f"{d}/dsmlp/fs/ORG_B/home/{USER}"):
-            os.makedirs(os.path.join(d, p))
-        os.symlink(self.workspace, self.pod_home)
-        self.fake = f"{d}/fake"
-        for tool in ("sbatch", "squeue", "srun", "scancel", "scontrol", "salloc", "sinfo"):
-            os.symlink(HERE + "/../client/slurm-mio", f"{d}/bin/{tool}")
-        self.write("data/workspace", "ORG_A\n")
-        self.write("data/head", "head-1\n")
-        self.write("fake/pod", "head-1")
-        self.write("manifest", "cluster: @CLUSTER@\nworkspace: @WORKSPACE@\nuser: @USER@ @UID@\nimage: @IMAGE@\n")
-        base = {"HOME": self.pod_home, "PATH": PATH, "POD_NAME": "head-1", "FAKE": self.fake, "FAKE_HEAD": HERE + "/../head",
-                "FROM_HEAD": "1"}
-        self.write("fake/run/env.json", json.dumps(base))
-        self.write("client.conf", f"WHERE=login CLUSTER=test DATA={d}/data MANIFEST={d}/manifest IMAGE=img\n"
-                                  f"WORKSPACES='^({d}/dsmlp/[^/]+/([^/]+)/home/{USER})(/.*)?$'\n")
-        self.env = {"PATH": f"{d}/bin:{HERE}/fake:{PATH}", "HOME": f"{d}/login", "USER": USER, "FAKE": self.fake,
-                    "SLURM_MIO_RUN": f"{self.fake}/run", "SLURM_PREFIX": HERE + "/fake/slurm", "SLURM_MIO_CLIENT_CONF": f"{d}/client.conf",
-                    "SLURM_MIO_WORKSPACE": "ORG_A", "SLURMCTLD_PORT": str(self.server.getsockname()[1]), "FROM_LOGIN": "1", "K8S_COURSE": "ORG_A", "TMPDIR": d}
-        self.script = self.write("login.sh", "#!/bin/bash\necho hello\n")
-        shutil.copy(self.script, self.workspace + "/work/run.sh")
+        self.home = self.dir + "/login/u"
+        self.pods = self.dir + "/fs/ORG_A/home/u"                   # the workspace, as this machine shows it
+        for d in (self.home, self.pods + "/sub dir", self.dir + "/fs/ORG_B/home/u/there", self.dir + "/fake", self.dir + "/slurm/bin"):
+            os.makedirs(d)
+        self.process(1, "tini", 1)                                  # of the shell's container: its own, and its loop
+        self.process(17, "a) S 1 1 40 (b", 1)                       # a name can be anything
+        with open(self.dir + "/slurm/bin/squeue", "w") as f:
+            f.write('#!/bin/bash\ncat "$FAKE/jobs" 2>/dev/null; true\n')
+            os.fchmod(f.fileno(), 0o755)
+        with open(self.dir + "/client.conf", "w") as f:
+            f.write(f"user=u NAMESPACE=u CLUSTER=c MANIFEST={HERE}/../client/head.json IMAGE=nb HEAD_IMAGE=hd SLURM={self.dir}/slurm\n"
+                    f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$' PROC={self.dir}/proc\n")
+        self.env = {"PATH": f"{HERE}/fake:/usr/bin:/bin", "HOME": self.home, "FAKE": self.dir + "/fake", "SLURM_MIO_CLIENT_CONF": self.dir + "/client.conf", "K8S_COURSE": "ORG_A"}
 
-    def write(self, name, text, mode=0o755):
-        path = os.path.join(self.dir, name)
-        with open(path, "w") as f:
+    def process(self, pid, name, session):
+        os.makedirs(f"{self.dir}/proc/{pid}")
+        with open(f"{self.dir}/proc/{pid}/stat", "w") as f:
+            f.write(f"{pid} ({name}) S 0 {pid} {session} 0 -1 4194560 1 0\n")
+
+    def order(self, name, text):
+        with open(f"{self.dir}/fake/{name}", "w") as f:
             f.write(text)
-        os.chmod(path, mode)
-        return path
 
-    def type(self, *command, cwd=None, env=None, stdin="", timeout=60):
-        return subprocess.run(command, cwd=cwd or self.workspace + "/work", env={**self.env, **(env or {})}, input=stdin,
-                              capture_output=True, text=True, timeout=timeout)
+    def start(self, *args, cwd=None, **env):
+        return subprocess.Popen([HERE + "/../client/slurm-mio", *args], cwd=cwd or self.home, env={**self.env, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))      # a script that runs the tests in the background has it ignored
 
-    def read(self, name):
-        path = os.path.join(self.dir, name)
-        if not os.path.exists(path):
-            return ""
-        with open(path) as f:
-            return f.read()
+    def mio(self, *args, stdin="", **more):
+        child = self.start(*args, **more)
+        out, err = child.communicate(stdin, timeout=60)
+        return child.returncode, out, err
 
-    def runs(self):
-        return self.read("fake/srun.log").count("\n")
+    def deployment(self):
+        with open(self.dir + "/fake/deployment") as f:
+            return json.load(f)
 
-    def jobs(self):
-        return [json.loads(self.read(p)) for p in sorted(glob.glob(self.fake + "/jobs/*"))]
-
-    def calls(self, kind):
-        with open(self.fake + "/kubectl.log") as f:
-            return sum(f"run {kind}" in line for line in f)
-
-    def on_a_terminal(self, *command, send=(), env=None, limit=25):
-        """Run it on a terminal, with "send" typed at (seconds, bytes). Returns the exit status, None if it did not end, and what was seen."""
-        pid, fd = pty.fork()
-        if not pid:
-            os.chdir(self.workspace + "/work")
-            os.execvpe(command[0], command, {**self.env, "TERM": "xterm", **(env or {})})
-        out, start, send = b"", time.monotonic(), list(send)
-        while time.monotonic() - start < limit:
-            if send and time.monotonic() - start > send[0][0]:
-                os.write(fd, send.pop(0)[1])
-            if select.select([fd], [], [], 0.1)[0]:
-                try:
-                    out += os.read(fd, 10000)
-                except OSError:
-                    break
-        else:
-            os.killpg(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
-            return None, out
-        status = os.waitpid(pid, 0)[1]
-        os.close(fd)
-        return os.waitstatus_to_exitcode(status), out
-
-    def faults(self, *words):
-        self.write("fake/faults", " ".join(words))
+    def calls(self, word):
+        with open(self.dir + "/fake/log") as f:
+            return [c for c in map(json.loads, f) if c[0] == word]
 
 
-class Call(Base):
-    def test_sbatch(self):
-        r = self.type("sbatch", "-n1", "--export=MINE=a b,FROM_LOGIN", "run.sh", "--lr", "a  b", "")
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "Submitted batch job 1000\n", ""))
-        job = self.jobs()[0]
-        self.assertEqual(job["script"], "#!/bin/bash\necho hello\n")
-        self.assertEqual(job["rest"], ["--lr", "a  b", ""])
-        self.assertEqual(job["cwd"], os.path.realpath(self.pod_home + "/work"))
-        self.assertEqual((job["env"]["MINE"], job["env"]["FROM_LOGIN"]), ("a b", "1"))
-        self.assertNotIn("K8S_COURSE", job["env"])
-        self.assertEqual(self.calls("call"), 1)
+class Start(World):
+    def test_the_first_command_starts_it(self):
+        self.assertEqual(self.mio("echo", "a b", "$x", "")[:2], (0, "a b $x \n"))
+        d = self.deployment()
+        self.assertEqual((d["metadata"]["name"], d["spec"]["replicas"]), ("c-head", 1))
+        self.assertEqual({c["name"]: c["image"] for c in d["spec"]["template"]["spec"]["containers"]}, {"shell": "nb", "slurmctld": "hd"})
+        self.assertNotRegex(json.dumps(d), "@[A-Z_]+@")
+        self.mio("true")
+        self.assertEqual(len(self.calls("apply")), 1)
 
-    def test_script_on_standard_input_only_when_it_is_one(self):
-        r = self.type("sbatch", "-n1", stdin="#!/bin/sh\necho from stdin\n")
-        self.assertEqual(r.stdout, "Submitted batch job 1000\n")
-        self.assertEqual(self.jobs()[0]["script"], "#!/bin/sh\necho from stdin\n")
-        r = self.type("bash", "-c", "while read -r x; do sbatch run.sh $x; done", stdin="a\nb\nc\n")
-        self.assertEqual(r.stdout.count("Submitted"), 3)
+    def test_one_that_was_closed(self):
+        self.mio("--image", "other", "true")
+        self.assertEqual(self.mio("--stop")[0], 0)
+        self.assertEqual(self.deployment()["spec"]["replicas"], 0)
+        self.assertEqual(self.mio("true")[0], 0)
+        self.assertEqual((self.deployment()["spec"]["replicas"], len(self.calls("apply"))), (1, 2))
 
-    def test_wrong_guess_of_the_script(self):
-        shutil.copy(self.script, self.workspace + "/work/out.sh")
-        self.write(self.workspace + "/work/run.sh", "#!/bin/sh\nright\n")
-        r = self.type("sbatch", "-o", "out.sh", "run.sh")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.jobs()[0]["script"], "#!/bin/sh\nright\n")
-        self.assertEqual(self.calls("call"), 2)
+    def test_somebody_else_makes_the_same(self):
+        self.order("refusal", 'deployments.apps "c-head" already exists\n')
+        self.assertEqual(self.mio("true")[0], 0)
 
-    def test_status_and_streams_come_back(self):
-        self.write("fake/run/env.json", json.dumps({**json.loads(self.read("fake/run/env.json")), "SQUEUE_FAKE_RC": "3"}))
-        r = self.type("squeue", "-u", "x")
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (3, "squeue -u x\n", "to stderr\n"))
+    def test_an_old_pod_does_not_count(self):
+        self.order("pods", "head-0|2026-12-22T04:00:00Z|True\nhead-0|2026-12-22T04:00:00Z|True;head-1||False\n")
+        self.assertEqual(self.mio("true")[0], 0)                                    # the fake refuses an exec into another pod than head-1
 
-    def test_wait(self):
-        r = self.type("sbatch", "--wait", "run.sh")
-        self.assertEqual((r.returncode, r.stdout), (0, "Submitted batch job 1000\n"))
-        self.assertNotIn("wait", [n for n, _ in self.jobs()[0]["args"]])
+    def test_what_makes_waiting_hopeless(self):
+        for name, text, says in (("replica-failure", 'admission webhook "x" denied the request: user u is not in ORG_A', "denied the request: user u is not in ORG_A"),
+                                 ("trouble", "\npod|\nplace|\nwaits|slurmctld: : \n0|\nwaits|shell: ImagePullBackOff: Back-off pulling image \"x\"\n0|", 'shell: ImagePullBackOff: Back-off pulling image "x"'),
+                                 ("trouble", "\npod|\nplace|\nwaits|slurmctld: CrashLoopBackOff: back-off 10s\n12|the controller's container has no Slurm in /x\nwaits|shell: : \n0|", "has no Slurm in /x")):
+            with self.subTest(name):
+                self.order(name, text)
+                self.order("pods", "head-1||False\n" * 50)
+                rc, _, err = self.mio("true")
+                self.assertEqual(rc, 1)
+                self.assertIn("error: your Slurm does not start: ", err)
+                self.assertIn(says, err)
+                self.assertEqual(self.deployment()["spec"]["replicas"], 0)          # or it would try for ever, and the next try with another image would be refused
+                os.remove(f"{self.dir}/fake/{name}")
 
-    def test_wait_without_a_number_on_the_screen(self):
-        r = self.type("sbatch", "-Q", "--wait", "run.sh")
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
-        self.assertIn(["-o", "show", "job", "1000"], [json.loads(x) for x in self.read("fake/scontrol.log").splitlines()])
+    def test_waiting(self):
+        self.order("pods", "head-1||False\n" * 3)
+        self.order("trouble", "\npod|\nplace|0/9 nodes are available")
+        self.assertEqual(self.mio("true"), (0, "", "slurm-mio: waiting: 0/9 nodes are available\n"))
+        self.order("pods", "head-1||False\n" * 50)
+        rc, _, err = self.mio("true", START_LIMIT="2")
+        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))       # it was there before, perhaps with jobs: not ours to close
 
-    def test_wait_outlasts_an_outage(self):
-        self.write("fake/jobs-run-until", str(time.time() + 5))
-        self.faults("call:ok", "call:down=22")         # the reply to the question whether it has ended is lost
-        start = time.time()
-        r = self.type("sbatch", "--wait", "run.sh")
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "Submitted batch job 1000\n", ""))
-        self.assertGreater(time.time() - start, 20)
+    def test_the_pod_of_a_failed_try_says_nothing(self):
+        self.order("pods", "head-1||False\n" * 3)
+        self.order("trouble", "\npod|2026-12-22T04:00:00Z\nplace|\nwaits|shell: ImagePullBackOff: x\n5|old\npod|\nplace|\nwaits|shell: ContainerCreating: \n1|once")
+        self.assertEqual(self.mio("true"), (0, "", ""))
 
-    def test_where_the_script_is_looked_for(self):
-        """As search_path() in Slurm: the directory of --chdir, then PATH, then the name as it is."""
-        os.mkdir(self.workspace + "/work/sub")
-        self.write(self.workspace + "/work/sub/run.sh", "#!/bin/sh\necho sub\n")
-        self.write("bin/tool.sh", "#!/bin/sh\necho from PATH\n")
-        for command, text in ((("-D", "sub", "run.sh"), "echo sub"), (("-D", "sub", "./run.sh"), "echo hello"), (("run.sh",), "echo hello"),
-                              (("tool.sh",), "echo from PATH"), (("-D", "sub", "tool.sh"), "echo from PATH")):
-            r = self.type("sbatch", *command)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn(text, self.jobs()[-1]["script"], command)
-        os.remove(self.workspace + "/work/sub/run.sh")
-        self.assertEqual(self.type("sbatch", "-D", "sub", "run.sh").returncode, 0)
-        r = self.type("sbatch", "nowhere.sh")
-        self.assertEqual((r.returncode, r.stderr), (1, "sbatch: error: cannot read the job script nowhere.sh\n"))
+    def test_a_head_that_has_ended_before_comes_back(self):
+        """Its last words are old, or Kubernetes only waits a little. It is not ours to close."""
+        self.mio("true")
+        for waits in "", "CrashLoopBackOff: back-off 40s":
+            with self.subTest(waits):
+                self.order("pods", "head-1||False\n" * 3)
+                self.order("trouble", f"\npod|\nplace|\nwaits|slurmctld: {waits}\n8|old words")
+                self.assertEqual(self.mio("true")[0], 0)
+                self.assertEqual(self.deployment()["spec"]["replicas"], 1)
 
-    def test_scontrol_writes_where_it_was_typed(self):
-        self.type("scontrol", "write", "batch_script", "1000")
-        self.assertEqual(self.read("fake/scontrol.cwd"), os.path.realpath(self.workspace + "/work"))
+    def test_a_machine_that_fetches_the_image(self):
+        """That takes as long as it takes, and the usual limit begins when it is done."""
+        fetches = "\npod|\nplace|\nwaits|shell: PodInitializing: \n0|\nwaits|slurmctld: : \n0|"
+        self.order("trouble", fetches)
+        self.order("pods", "head-1||False\n" * 6)
+        self.assertEqual(self.mio("true", START_LIMIT="1"), (0, "", ""))            # a usual start is as quiet as before
+        self.mio("--stop")
+        self.order("pods", "head-1||False\n" * 50)
+        rc, _, err = self.mio("true", START_LIMIT="1", PULL_LIMIT="4", START_QUIET="0")
+        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 0))
+        self.assertEqual([re.sub("If it has not had the image nb before, it fetches that first.*", "IMAGE", line) for line in err.splitlines()],
+                         ["slurm-mio: waiting: a machine gets the pod ready. IMAGE", "slurm-mio: error: your Slurm does not start: a machine gets the pod ready. IMAGE"])
 
-    def test_questions_reach_the_user(self):
-        r = self.type("scancel", "-i", "1", stdin="y\n")
-        self.assertEqual((r.returncode, r.stdout), (0, "Cancel job_id=1 [y/n]? answer: y\n"), r.stderr)
-        self.assertEqual(self.calls("control"), 1)
-
-    def test_lists_that_repeat_are_shown_at_once(self):
-        for command in (("squeue", "-li", "1"), ("squeue", "--iter=1"), ("sinfo", "-i", "1"), ("squeue", "-u", "x", "-i1")):
-            before = self.calls("control") if os.path.exists(self.fake + "/kubectl.log") else 0
-            r = self.type(*command)
-            self.assertEqual((r.returncode, r.stdout), (0, " ".join(command) + "\n"))
-            self.assertEqual(self.calls("control"), before + 1, command)
-        self.type("squeue", "-n", "-i")
-        self.assertEqual(self.calls("control"), before + 1)
-
-    def test_no_command_fills_the_head(self):
-        r = self.type("squeue", env={"SQUEUE_FAKE_ENDLESS": "1", "SLURM_MIO_LARGEST": str(1 << 20)})
-        self.assertEqual((r.returncode, r.stdout), (1, ""))
-        self.assertIn("printed more than 1 MB", r.stderr)
-        r = self.type("squeue", env={"SQUEUE_FAKE_SLEEP": "40", "SLURM_MIO_LONGEST": "3"})
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("did not end within", r.stderr)
-
-    def test_refused_request(self):
-        r = self.type("sbatch", "--mem=0", "run.sh")
-        self.assertEqual((r.returncode, r.stdout), (1, ""))
-        self.assertIn("sbatch: error: --mem=0", r.stderr)
-
-    def test_head_is_closing(self):
-        env = self.write("fake/run/env.json", self.read("fake/run/env.json"))
-        os.rename(env, env + ".away")
-        threading.Timer(2, os.rename, (env + ".away", env)).start()
-        self.assertEqual(self.type("sbatch", "run.sh").stdout, "Submitted batch job 1000\n")
+    def test_no_kubernetes(self):
+        self.order("away", "x")
+        rc, _, err = self.mio("true")
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot reach Kubernetes", err)
 
 
-class Place(Base):
-    def test_outside_a_workspace(self):
-        r = self.type("squeue", cwd=self.dir + "/login")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("workspace ORG_A", r.stderr)
-        self.assertIn("workspace --cd ORG_A", r.stderr)
-        self.assertFalse(os.path.exists(self.fake + "/kubectl.log"))        # nothing was asked of Kubernetes
+class Place(World):
+    """The pods show the workspace as the home directory. "cd" goes to $HOME here, which stands for it."""
 
-    def test_the_path_comes_from_the_list_that_workspace_keeps(self):
-        os.mkdir(self.dir + "/login/.dsmlp")
-        self.write("login/.dsmlp/courses.json", json.dumps({"ORG_AA": {"path": "/wrong", "is_workspace": True},
-                                                            "ORG_A": {"path": self.workspace, "is_workspace": True}, "X": {"path": None, "is_workspace": False}}))
-        self.assertIn(f"    cd {self.workspace}\n", self.type("squeue", cwd=self.dir + "/login").stderr)
-        self.write("login/.dsmlp/courses.json", json.dumps({"ORG_A": {"path": None, "is_workspace": True}}))
-        self.assertIn("workspace --cd ORG_A\n", self.type("squeue", cwd=self.dir + "/login").stderr)
+    def workspace(self):
+        return self.deployment()["spec"]["template"]["metadata"]["labels"]["dsmlp/course"]
 
-    def test_another_workspace(self):
-        r = self.type("sbatch", "--wrap=ls", cwd=f"{self.dir}/dsmlp/fs/ORG_B/home/{USER}")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("in the workspace ORG_B", r.stderr)
+    def test_the_directory_comes_along(self):
+        os.makedirs(self.home + "/sub dir")
+        self.assertEqual(self.mio("pwd", cwd=self.pods + "/sub dir")[1], self.home + "/sub dir\n")
+        self.assertEqual(self.mio("pwd")[1], self.home + "\n")
 
-    def test_the_workspace_of_a_new_head(self):
-        self.write("data/workspace", "ORG_B\n")         # of the last head, which had jobs: it stays
-        self.assertIn("Slurm works in the workspace ORG_B", self.type("squeue").stderr)
-        self.write("data/closed", "")                   # ... which closed with an empty queue: the default counts
-        self.assertEqual(self.type("squeue").returncode, 0)
+    def test_which_workspace(self):
+        for args, cwd, env, found in (([], self.dir + "/fs/ORG_B/home/u", {}, "ORG_B"), (["-w", "ORG_C"], self.dir + "/fs/ORG_B/home/u", {}, "ORG_C"), ([], None, {}, "ORG_A")):
+            with self.subTest(args, cwd=cwd):
+                self.assertEqual(self.mio(*args, "true", cwd=cwd, **env)[0], 0)
+                self.assertEqual(self.workspace(), found)
+                self.mio("--stop")
 
-    def test_a_head_for_another_workspace_starts_meanwhile(self):
-        """"closed" is still there, so this script cannot know. The head can."""
-        self.write("data/closed", "")
-        for command in (("sbatch", "--wrap=ls"), ("srun", "hostname"), ("squeue",)):
-            r = self.type(*command, cwd=f"{self.dir}/dsmlp/fs/ORG_B/home/{USER}", env={"K8S_COURSE": "ORG_B"})
-            self.assertEqual(r.returncode, 1, r.stdout)
-            self.assertIn("this directory is in the workspace ORG_B. Your Slurm works in the workspace ORG_A", r.stderr)
-        self.assertEqual((self.jobs(), self.runs()), ([], 0))
+    def test_one_with_nothing_to_do_gives_way(self):
+        os.makedirs(self.home + "/there")
+        self.mio("true")
+        for args, cwd, old, new in ((["-w", "ORG_C"], None, "ORG_A", "ORG_C"), ([], self.dir + "/fs/ORG_B/home/u/there", "ORG_C", "ORG_B")):
+            with self.subTest(new):
+                self.assertEqual(self.mio(*args, "pwd", cwd=cwd), (0, self.home + ("/there" if cwd else "") + "\n", f"slurm-mio: closing your Slurm in the workspace {old}, where it has nothing to do\n"))
+                self.assertEqual((self.workspace(), self.deployment()["spec"]["replicas"]), (new, 1))
+        self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 2)
+        self.assertEqual(len([c for c in self.calls("wait") if "--for=delete" in c]), 2)       # the old one is gone before there is a new one
 
-    def test_no_workspace_at_all(self):
-        os.remove(self.dir + "/data/workspace")
-        r = self.type("squeue", env={"K8S_COURSE": ""})
-        self.assertIn("you have no default workspace", r.stderr)
+    def test_the_question_does_not_need_the_new_directory(self):
+        self.mio("true")
+        rc, _, err = self.mio("true", cwd=self.dir + "/fs/ORG_B/home/u/there")
+        self.assertEqual((rc, self.workspace()), (1, "ORG_B"))      # the fake has one home for all workspaces, and it has no such directory
+        self.assertIn("there: No such file or directory", err)
 
-    def test_the_top_of_the_workspace(self):
-        self.assertEqual(self.type("sbatch", "--wrap=ls", cwd=self.workspace).returncode, 0)
-        self.assertEqual(self.jobs()[0]["cwd"], os.path.realpath(self.pod_home))
+    def refuses(self, *words):
+        for args, cwd in ((["-w", "ORG_B"], None), ([], self.dir + "/fs/ORG_B/home/u")):
+            rc, _, err = self.mio(*args, "true", cwd=cwd)
+            self.assertEqual((rc, self.workspace(), self.deployment()["spec"]["replicas"]), (1, "ORG_A", 1))
+            for text in ("error: your Slurm runs in the workspace ORG_A, and not in ORG_B. ", *words):
+                self.assertIn(text, err)
 
+    def test_one_with_jobs_stays(self):
+        self.mio("true")
+        self.order("jobs", "1000\n1001\n")
+        self.refuses("It has jobs: 1000 1001. Cancel them first")
 
-class Head(Base):
-    def test_a_head_is_started(self):
-        os.remove(self.fake + "/pod")
-        os.remove(self.dir + "/data/head")
-        r = self.type("sbatch", "run.sh")
-        self.assertEqual(r.stdout, "Submitted batch job 1000\n", r.stderr)
-        self.assertEqual(self.read("fake/created").split("\n")[:4],
-                         ["cluster: test", "workspace: ORG_A", f"user: {USER} {os.getuid()}", "image: img"])
+    def test_one_with_an_open_shell_stays(self):
+        """That shell, or what was left there with nohup or tmux, would end without a word. --stop does it all the same."""
+        self.mio("true")
+        self.process(0, "tmux: server", 40)
+        self.refuses("You have a shell open there", "close all of it with: slurm-mio --stop\n")
+        shutil.rmtree(self.dir + "/proc/0")
+        shell = self.start("bash", "-c", "echo up; read; exit 3")
+        self.assertEqual(shell.stdout.readline(), "up\n")
+        self.refuses("You have a shell open there")
+        self.assertEqual(shell.communicate("\n", timeout=20)[1], "")
+        self.assertEqual(shell.returncode, 3)
+        self.assertEqual(self.mio("-w", "ORG_B", "true")[0], 0)     # and now nobody is there
+        self.process(0, "bash", 40)
+        self.assertEqual(self.mio("--stop"), (0, "", ""))
+        self.assertEqual(self.deployment()["spec"]["replicas"], 0)
 
-    def test_the_file_names_a_head_that_is_gone(self):
-        self.write("data/head", "head-0")
-        self.assertEqual(self.type("sbatch", "run.sh").stdout, "Submitted batch job 1000\n")
+    def test_one_that_does_not_answer_stays(self):
+        self.mio("true")
+        self.order("pods", "head-1||False\n" * 2)
+        self.refuses("It does not answer", "slurm-mio --stop\n")
+        with open(self.dir + "/slurm/bin/squeue", "a") as f:
+            f.write("exit 1\n")
+        self.refuses("It does not answer")
 
+    def test_only_the_default_is_another(self):
+        self.mio("true")
+        self.assertEqual(self.mio("true", K8S_COURSE="ORG_B", chosen="1"), (0, "", "slurm-mio: your Slurm runs in the workspace ORG_A\n"))
 
-class Faults(Base):
-    """Found by t26 on the prototype; the numbers are those of docs/plan.md."""
+    def test_another_image(self):
+        self.mio("true")
+        rc, _, err = self.mio("-i", "x", "true")
+        self.assertEqual(rc, 1)
+        self.assertIn("runs with the image nb. To change that, first close it with: slurm-mio --stop", err)
 
-    def test_2_export_cannot_touch_the_program_that_runs_sbatch(self):
-        names = "rc=0,n=10,m=3,file=data.txt,tool=x,args=y,token=z,PATH=/nowhere,PYTHONPATH=/nowhere,FAKE=oops"
-        r = self.type("sbatch", "--export=" + names.replace(",FAKE=oops", ""), "run.sh")
-        self.assertEqual((r.returncode, r.stdout), (0, "Submitted batch job 1000\n"), r.stderr)
-        job = self.jobs()[0]
-        self.assertEqual(job["script"], "#!/bin/bash\necho hello\n")
-        self.assertEqual([job["env"][n] for n in ("rc", "n", "m", "file", "tool", "args", "token")], ["0", "10", "3", "data.txt", "x", "y", "z"])
-        self.assertEqual(job["env"]["PARASOL_SET_PATH"], "/nowhere")
-
-    def test_2_the_scripts_own_variables_do_not_change_the_users(self):
-        mine = {n: "mine " + n for n in ("name", "tool", "here", "user", "tmp", "args", "pod", "word", "token", "directory", "root", "workspace", "asked")}
-        r = self.type("sbatch", "--export=" + ",".join(mine), "run.sh", env=mine)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual({n: self.jobs()[0]["env"].get(n) for n in mine}, mine)
-
-    def test_3_half_a_script_is_never_submitted(self):
-        big = "#!/bin/bash\n" + "echo line\n" * 300000
-        self.write(self.workspace + "/work/run.sh", big)
-        for cut in (10, 300, 5000, 1000000, len(big)):
-            self.faults(f"call:cut-request={cut}")
-            r = self.type("sbatch", "run.sh")
-            self.assertEqual((r.returncode, r.stdout.count("Submitted")), (0, 1), r.stderr)
-        self.assertEqual([len(j["script"]) for j in self.jobs()], [len(big)] * 5)
-
-    def test_sbatch_runs_once_whatever_is_lost(self):
-        for fault in ("cut-reply=0", "cut-reply=30", "cut-reply=90", "new-head=1", "refuse"):
-            for twice in (False, True):
-                before = len(self.jobs())
-                self.faults("call:" + fault, *(["call:cut-reply=10"] if twice else []))
-                r = self.type("sbatch", "run.sh")
-                self.assertEqual((r.returncode, r.stdout), (0, f"Submitted batch job {1000 + before}\n"), (fault, r.stderr))
-                self.assertEqual(len(self.jobs()), before + 1, fault)
-
-    def test_the_reply_is_lost_and_kubernetes_is_away(self):
-        self.faults("call:down=20")
-        r = self.type("sbatch", "run.sh")
-        self.assertEqual((r.returncode, r.stdout), (0, "Submitted batch job 1000\n"), r.stderr)
-        self.assertEqual(len(self.jobs()), 1)
-        self.faults("call:down=1000")
-        r = self.type("sbatch", "run.sh", timeout=200)
-        self.assertEqual((r.returncode, r.stdout), (1, ""))
-        self.assertIn("may have been submitted; look with squeue", r.stderr)
-        start = time.time()                             # nothing was sent: no reason to wait long, or to warn
-        r = self.type("sbatch", "run.sh")
-        self.assertEqual(r.returncode, 1)
-        self.assertNotIn("may have been submitted", r.stderr)
-        self.assertLess(time.time() - start, 25)
-
-    def test_slurmctld_goes_away_under_sbatch(self):
-        for when in ("before", "after"):
-            before = len(self.jobs())
-            self.write("fake/sbatch.away", when)
-            self.assertEqual(self.type("sbatch", "run.sh").stdout, f"Submitted batch job {1000 + before}\n")
-            self.assertEqual(len(self.jobs()), before + 1)
-
-    def test_an_update_is_not_repeated(self):
-        for fault in ("cut-reply=0", "new-head=1"):
-            for change in ("timelimit+=10", "TimeLimit=+10", "timelimit=-10"):
-                self.write("fake/scontrol.log", "")
-                self.faults("call:" + fault)
-                r = self.type("scontrol", "update", "jobid=5", change)
-                self.assertEqual(self.read("fake/scontrol.log").count("\n"), 1, fault)
-                if fault == "new-head=1":               # the new head cannot know
-                    self.assertEqual(r.returncode, 1)
-                    self.assertIn("may or may not", r.stderr)
-
-    def test_4_srun_runs_once_when_the_connection_breaks(self):
-        self.faults("attach:break=1.5")
-        started = time.monotonic()
-        r = self.type("srun", "bash", "-c", "echo 'Unable to connect to the server' >&2; sleep 30")
-        self.assertEqual(r.returncode, 255)
-        self.assertIn("Unable to connect to the server\n", r.stderr)        # the program's own words reach the user
-        self.assertIn("the connection broke, and the command was ended", r.stderr)
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(self.runs(), 1)
-
-    def test_4_the_control_stream_breaks(self):
-        self.faults("control:break=2")
-        r = self.type("srun", "bash", "-c", "sleep 30")
-        self.assertEqual(r.returncode, 255, r.stderr)
-        self.assertEqual(self.runs(), 1)
-
-    def test_4_srun_is_tried_again_while_nothing_has_started(self):
-        for fault in ("control:refuse", "control:cut-request=100", "attach:refuse"):
-            before = self.runs()
-            self.faults(fault)
-            r = self.type("srun", "echo", "once")
-            self.assertEqual((r.returncode, r.stdout), (0, "once\n"), (fault, r.stderr))
-            self.assertEqual(self.runs(), before + 1, fault)
+    def test_no_workspace(self):
+        rc, _, err = self.mio("true", K8S_COURSE="")
+        self.assertEqual(rc, 1)
+        self.assertIn("no default workspace", err)
 
 
-class Live(Base):
-    def test_status_streams_and_input(self):
-        r = self.type("srun", "--export=A=1", "bash", "-c", "cat; echo $A; echo err >&2; exit 7", stdin="in\n")
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (7, "in\n1\n", "err\n"))
+class Stop(World):
+    def test_jobs_keep_it(self):
+        self.mio("true")
+        self.order("jobs", "1000\n1001\n")
+        rc, _, err = self.mio("--stop")
+        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))
+        self.assertIn("your Slurm has jobs: 1000 1001.", err)
 
-    def test_a_progress_bar_is_seen_while_it_moves(self):
-        p = subprocess.Popen(["srun", "bash", "-c", "printf 10%% >&2; sleep 4; echo done"], cwd=self.workspace, env=self.env,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        started = time.monotonic()
-        self.assertEqual(os.read(p.stderr.fileno(), 10), b"10%")
-        self.assertLess(time.monotonic() - started, 3.5)
-        p.communicate()
+    def test_nobody_knows(self):
+        self.mio("true")
+        self.order("pods", "head-1||False\n")
+        rc, _, err = self.mio("--stop")
+        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))
+        self.assertIn("nobody knows whether it has jobs", err)
 
-    def test_bytes_pass_unchanged(self):
-        data = os.urandom(3 << 20)
-        with open(self.workspace + "/data", "wb") as f:
-            f.write(data)
-        with open(self.workspace + "/data", "rb") as f:
-            r = subprocess.run(["srun", "cat"], cwd=self.workspace, env=self.env, stdin=f, capture_output=True)
-        self.assertTrue(r.stdout == data)
+    def test_nothing_runs(self):
+        self.assertEqual(self.mio("--stop"), (0, "", "slurm-mio: your Slurm does not run\n"))
 
-    def test_refused_request(self):
-        r = self.type("srun", "--output=/abs", "hostname")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("srun: error: --output=/abs: give a path relative", r.stderr)
 
-    def leftovers(self, word):
-        return subprocess.run(["pgrep", "-f", word], capture_output=True, text=True).stdout.split()
+class Session(World):
+    def test_help(self):
+        lines = self.mio("--help")[1].splitlines()
+        self.assertEqual((lines[0].split()[0], lines[-1].split()[0]), ("slurm-mio", "-i,"))         # and nothing of what is for client.conf
 
-    def interrupted(self, send, whole_group=False):
-        seconds = str(300 + os.getpid() % 500 + send)
-        p = subprocess.Popen(["srun", "sleep", seconds + ".25"], cwd=self.workspace, env=self.env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        until = time.monotonic() + 10
-        while not self.leftovers(f"^sleep {seconds}.25") and time.monotonic() < until:
-            time.sleep(0.1)
-        self.assertTrue(self.leftovers(f"^sleep {seconds}.25"))
-        (os.killpg if whole_group else os.kill)(p.pid, send)
-        p.communicate(timeout=30)
-        until = time.monotonic() + 15
-        while self.leftovers(f"^sleep {seconds}.25") and time.monotonic() < until:
-            time.sleep(0.2)
-        self.assertEqual(self.leftovers(f"^sleep {seconds}.25"), [])
-        return p.returncode
+    def test_status_and_streams(self):
+        self.assertEqual(self.mio("bash", "-c", "cat; echo err >&2; exit 7", stdin="in\n"), (7, "in\n", "err\n"))
 
-    def test_the_login_script_is_stopped(self):
-        self.assertEqual(self.interrupted(signal.SIGTERM), 143)         # what Python's terminate() does
-        self.assertEqual(self.interrupted(signal.SIGHUP), 129)
-        self.assertEqual(self.interrupted(signal.SIGINT, True), 130)
-        self.interrupted(signal.SIGKILL)
+    def wait_for(self, path):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            if os.path.exists(path):
+                return
+            time.sleep(0.05)
+        self.fail(f"no {path}")
 
-    def test_stopped_before_it_starts(self):
-        """No head runs, and the user changes their mind."""
-        self.write("data/head", "")
-        for send, code in ((signal.SIGTERM, -15), (signal.SIGINT, 130)):
-            self.write("fake/ready-at", str(time.time() + 5))
-            p = subprocess.Popen(["srun", "echo", "ran"], cwd=self.workspace, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
-            time.sleep(2)
-            (os.killpg if send == signal.SIGINT else os.kill)(p.pid, send)
-            p.communicate(timeout=20)
-            self.assertEqual(p.returncode, code)
-        self.write("fake/ready-at", str(time.time() + 5))
-        rc, out = self.on_a_terminal("srun", "echo", "ran", send=[(2, b"\x03")])
-        self.assertEqual(rc, 130, out)
-        self.write("fake/ready-at", str(time.time() + 5))
-        rc, out = self.on_a_terminal("sbatch", "run.sh", send=[(2, b"\x03")])
-        self.assertEqual(rc, 130, out)
-        time.sleep(4)
-        self.assertEqual((self.runs(), self.jobs()), (0, []))
+    def ends(self, end):
+        """Does what runs there get a HUP, when "end" has been done to this side?"""
+        script = f"exec > /dev/null 2>&1; trap 'touch {self.dir}/hup; exit' HUP; touch {self.dir}/up; for i in {{1..300}}; do sleep 0.1; done"
+        child = self.start("bash", "-c", script)
+        self.wait_for(self.dir + "/up")
+        time.sleep(0.3)
+        end(child)
+        child.communicate()
+        self.wait_for(self.dir + "/hup")
+        os.remove(self.dir + "/up")
+        os.remove(self.dir + "/hup")
 
-    def test_on_a_terminal(self):
-        rc, out = self.on_a_terminal("srun", "bash", "-c", "test -t 0 && test -t 1 && echo tty $TERM; exit 5")
-        self.assertEqual(rc, 5, out)
-        self.assertIn(b"tty xterm", out)
+    def break_stream(self, child):
+        with open(self.dir + "/fake/stream") as f:
+            os.kill(int(f.read()), signal.SIGKILL)
 
-    def test_errors_go_to_their_own_file(self):
-        rc, out = self.on_a_terminal("bash", "-c", "srun bash -c 'echo result; echo problem >&2' 2> err.txt")
-        self.assertEqual((rc, out), (0, b"result\r\n"))
-        self.assertEqual(self.read(self.workspace + "/work/err.txt"), "problem\n")
-        self.assertNotIn("exec -it", self.read("fake/kubectl.log"))             # with a remote terminal the two would be one stream
-        self.on_a_terminal("bash", "-c", "srun --pty true 2> err.txt")
-        self.assertIn("exec -it", self.read("fake/kubectl.log"))
+    def test_it_ends_with_this_side(self):
+        """kubectl alone would leave an srun there, with its job."""
+        for how in (signal.SIGKILL, signal.SIGTERM, signal.SIGINT):
+            with self.subTest(how):
+                self.ends(lambda child: os.killpg(child.pid, how))      # the terminal of the login node is gone, or Ctrl-C
 
-    def test_in_the_background(self):
-        """The shell stops a program that reads the terminal from there."""
-        rc, out = self.on_a_terminal("bash", "-mc", "srun bash -c 'cat; echo end; exit 4' > log 2>&1 & wait $!")
-        self.assertEqual(rc, 4, out)
-        self.assertEqual(self.read(self.workspace + "/work/log"), "end\n")
+    def test_it_ends_with_its_stream(self):
+        """This side is still there, but the stream of the command is broken, and nobody can get back to it."""
+        self.ends(self.break_stream)
 
-    def test_ctrl_z_does_not_end_it(self):
-        env = {"SLURM_MIO_SILENCE": "8"}
-        command = "set -m; srun bash -c 'sleep 14; echo end; exit 4' | cat; echo status ${PIPESTATUS[0]}; jobs; fg; echo after"
-        rc, out = self.on_a_terminal("bash", "--norc", "-ic", command, send=[(3, b"\x1a")], env=env, limit=40)
-        self.assertIn(b"end\r\n", out)
-        self.assertEqual(self.runs(), 1)
+    def test_initenv_may_stay_as_the_parent(self):
+        """Then the first process of the session is not the shell."""
+        self.order("initenv-stays", "x")
+        self.ends(lambda child: os.killpg(child.pid, signal.SIGKILL))
+        self.ends(self.break_stream)
+        self.assertEqual(self.mio("bash", "-c", "exit 7")[0], 7)
 
-    def test_too_many(self):
-        for i in range(30):
-            os.mkdir(f"{self.fake}/run/requests/{i:08}")
-            self.write(f"fake/run/requests/{i:08}/request", "")
-        r = self.type("srun", "hostname")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("too many srun", r.stderr)
+    def test_a_normal_end_sends_no_hup(self):
+        self.mio("bash", "-c", f"(trap 'touch {self.dir}/hup' HUP; for i in {{1..20}}; do sleep 0.1; done) > /dev/null 2>&1 < /dev/null & exit")
+        time.sleep(1.5)
+        self.assertFalse(os.path.exists(self.dir + "/hup"))
 
 
 if __name__ == "__main__":

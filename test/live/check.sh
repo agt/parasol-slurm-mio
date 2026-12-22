@@ -1,14 +1,16 @@
 #!/bin/bash
-# test/live/check.sh LOGIN [CASE ...]: ordinary use, through DIR/login of
+# test/live/check.sh RUN [CASE ...]: ordinary use, through DIR/run of
 # cluster.sh, on the real cluster. Prints "ok" or "NOT OK" for each case.
-# The private Slurm needs SETTINGS='.job_limit.pods=2'.
+# The private Slurm needs SETTINGS='.job_limit.pods=2'. OTHER_IMAGE is any image
+# that is not the one of the shell.
 set -u
-login=$(readlink -f "$1"); shift
+run=$(readlink -f "$1"); shift
 work=$HOME/slurm-probes/live-$$; mkdir -p "$work"; cd "$work" || exit 1
-export AT=slurm-probes/live-$$
 # NFS on this machine may say for some seconds that a new file does not exist, unless the directory is read again
-L() { timeout "${T:-120}" "$login" "$@"; local rc=$?; ls -U . > /dev/null; return $rc; }
+L() { timeout "${T:-120}" "$run" "$@"; local rc=$?; ls -U . > /dev/null; return $rc; }
+track=$(sed -n 's/.* CLUSTER=probe-\(\S*\) .*/\1/p' "$(dirname "$run")/client.conf")
 small="--mem=256M -t 5"
+OTHER_IMAGE=${OTHER_IMAGE:-ghcr.io/ucsd-ets/parasol-nvidia-dl:latest}
 bad=0
 ok() { echo "ok      $case"; }
 no() { echo "NOT OK  $case: $*"; bad=$(( bad + 1 )); }
@@ -20,10 +22,10 @@ until_state() { local i; for (( i = 0; i < ${3:-60}; i++ )); do [[ $(state "$1")
 t_wait_code() { L sbatch $small --wait --wrap 'exit 5' > /dev/null; same $? 5; }
 t_fail_state() { j=$(L sbatch $small --wait --wrap 'exit 5' | job); same "$(state "$j")" FAILED; }
 t_output_default() { j=$(L sbatch $small --wait --wrap 'echo hi; echo there >&2' | job); same "$(cat "slurm-$j.out")" $'hi\nthere'; }
-t_directory() { mkdir -p sub; j=$(AT=$AT/sub L sbatch $small --wait --wrap 'pwd' | job); same "$(cat "sub/slurm-$j.out")" "$work/sub"; }
+t_directory() { mkdir -p sub; j=$(cd sub && L sbatch $small --wait --wrap 'pwd' | job); same "$(cat "sub/slurm-$j.out")" "$work/sub"; }
 t_chdir() { mkdir -p sub2; L sbatch $small --wait --chdir sub2 -o out.txt --wrap 'pwd' > /dev/null; same "$(cat sub2/out.txt)" "$work/sub2"; }
 t_script_arguments() { printf '#!/bin/bash\nprintf "<%%s>" "$@"\n' > args.sh; L sbatch $small --wait -o args.out args.sh 'a b' '' "c'd" '$HOME' '*' > /dev/null; same "$(cat args.out)" "<a b><><c'd><\$HOME><*>"; }
-t_environment() { L env MY_VAR='x "y" $z' PATH_LIKE=1 LD_LIBRARY_PATH=/nowhere sbatch $small --export=MY_VAR,PATH_LIKE,LD_LIBRARY_PATH,FROM_LOGIN --wait -o env.out --wrap 'echo "$MY_VAR|$PATH_LIKE|$LD_LIBRARY_PATH|$FROM_LOGIN"' > /dev/null; same "$(cat env.out)" 'x "y" $z|1|/nowhere|yes'; }
+t_environment() { L env MY_VAR='x "y" $z' PATH_LIKE=1 LD_LIBRARY_PATH=/nowhere sbatch $small --export=MY_VAR,PATH_LIKE,LD_LIBRARY_PATH --wait -o env.out --wrap 'echo "$MY_VAR|$PATH_LIKE|$LD_LIBRARY_PATH"' > /dev/null; same "$(cat env.out)" 'x "y" $z|1|/nowhere'; }
 t_export_none() { L env MY_VAR=1 sbatch $small --wait --export=NONE -o none.out --wrap 'echo "[$MY_VAR]$HOME"' > /dev/null; same "$(cat none.out)" "[]$HOME"; }
 t_python() { printf '#!/usr/bin/env python3\nprint(6*7)\n' > p.py; L sbatch $small --wait -o p.out p.py > /dev/null; same "$(cat p.out)" 42; }
 t_script_is_a_copy() { printf '#!/bin/bash\necho first\n' > c.sh; L sbatch $small --wait -o c.out c.sh > /dev/null & sleep 2.5; printf '#!/bin/bash\necho second\n' > c.sh; wait; same "$(cat c.out)" first; }
@@ -32,13 +34,20 @@ t_dependency_fails() { a=$(L sbatch $small --wrap 'exit 1' | job); b=$(L sbatch 
 t_array() { L sbatch $small --wait -a 1-3 -o 'a%a.out' --wrap 'echo $SLURM_ARRAY_TASK_ID' > /dev/null; same "$(cat a1.out a2.out a3.out)" $'1\n2\n3'; }
 t_cancel_waiting() { j=$(L sbatch $small -H --wrap true | job); L scancel "$j"; same "$(state "$j")" CANCELLED; }
 t_cancel_running() { j=$(L sbatch $small -o can.out --wrap 'trap "echo got it; exit 0" TERM; echo up; sleep 300 & wait' | job); until_state "$j" RUNNING; sleep 2; L scancel "$j"; until_state "$j" CANCELLED 30; sleep 1; same "$(state "$j") $(head -1 can.out)" "CANCELLED up"; }
+t_shell_environment() { L bash -c "python3 -m venv --without-pip v; . v/bin/activate; export MY_VAR='x y'; sbatch $small --wait -o se.out --wrap 'echo \"\$VIRTUAL_ENV|\$(command -v python)|\$MY_VAR\"'" > /dev/null; same "$(cat se.out)" "$work/v|$work/v/bin/python|x y"; }
+t_other_image() { L bash -c "export MY_VAR=1 PATH=/nowhere:\$PATH; sbatch $small --container=$OTHER_IMAGE --wait -o oi.out --wrap 'echo \"\$MY_VAR|\$PARASOL_IMAGE\"; echo \$PATH; srun hostname | wc -l'" > /dev/null; [[ $(head -1 oi.out) == "1|$OTHER_IMAGE" && $(sed -n 2p oi.out) != *nowhere* && $(tail -1 oi.out) == 1 ]] && ok || no "$(cat oi.out)"; }
+t_srun_other_image() { out=$(L srun $small --container=$OTHER_IMAGE bash -c 'echo $PARASOL_IMAGE' 2> so.err); same "$out" "$OTHER_IMAGE"; }
+t_low_priority() { j=$(L sbatch $small --qos=low --wrap true | job); sleep 4; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.priorityClassName}'); L scancel "$j"; same "$c" low; }
+t_unknown_model() { out=$(L sbatch $small --gpus=k80:1 --wrap true 2>&1); [[ $? != 0 && $out == *"there is no GPU model k80 here. There are: 1080, "* ]] && ok || no "$out"; }
+t_foreign_partition() { out=$(L sbatch $small -p gpu-a100 --wrap true 2>&1); j=$(job <<< "$out"); L scancel "$j"; [[ $out == *"note: ignoring --partition=gpu-a100"* && -n $j ]] && ok || no "$out"; }
+t_messages() { j=$(L sbatch $small --wait --wrap true | job); r=$(L squeue -t all -h -j "$j"); [[ $r == *CD* && $r != *null* ]] && ok || no "$r"; }
 t_time_limit() { j=$(L sbatch --mem=256M -t 1 --wait -o tl.out --wrap 'sleep 400' | job); same "$(state "$j")" TIMEOUT; }
 t_srun_code() { L srun $small bash -c 'exit 9' 2> /dev/null; same $? 9; }
 t_srun_streams() { L srun $small bash -c 'echo out; echo err >&2' > o 2> e; grep -qx out o && ! grep -q err o && grep -qx err e && ok || no "$(cat o) / $(cat e)"; }
 t_srun_binary() { head -c 30000000 /dev/urandom > bin.in; L srun $small cat < bin.in > bin.out 2> bin.err; cmp -s bin.in bin.out && ok || no "$(ls -l bin.in bin.out; tail -3 bin.err)"; }
-t_srun_interrupt() { ( exec timeout -s INT 25 "$login" srun $small bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n bash) ]] && ok || no "$(L squeue)"; }
-t_srun_killed() { "$login" srun $small -J killme sleep 300 > /dev/null 2>&1 & p=$!; for i in {1..40}; do [[ -n $(L squeue -h -t R -n killme) ]] && break; sleep 1; done; pkill -KILL -P $p; kill -KILL $p; for i in {1..60}; do [[ -z $(L squeue -h -n killme) ]] && { ok; return; }; sleep 1; done; no "$(L squeue)"; }
-t_pty() { out=$(TERM=vt220 T=90 script -qec "stty rows 33 cols 99; $login srun $small --pty bash -c 'tty; stty size; echo \$TERM'" /dev/null < /dev/null | tr -d '\r'); [[ $out == *"/dev/pts/"* && $out == *"33 99"* && $out == *vt220* ]] && ok || no "$out"; }
+t_srun_interrupt() { ( exec timeout -s INT 25 env --default-signal=INT "$run" srun $small bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n bash) ]] && ok || no "$(L squeue)"; }
+t_srun_killed() { "$run" srun $small -J killme sleep 300 > /dev/null 2>&1 & p=$!; for i in {1..40}; do [[ -n $(L squeue -h -t R -n killme) ]] && break; sleep 1; done; kill -KILL $p; for i in {1..90}; do [[ -z $(L squeue -h -n killme) ]] && { ok; return; }; sleep 1; done; no "$(L squeue)"; }
+t_pty() { out=$(TERM=vt220 T=90 script -qec "stty rows 33 cols 99; $run srun $small --pty bash -c 'tty; stty size; echo \$TERM'" /dev/null < /dev/null | tr -d '\r'); [[ $out == *"/dev/pts/"* && $out == *"33 99"* && $out == *vt220* ]] && ok || no "$out"; }
 t_salloc() { out=$(L salloc $small srun hostname 2> sal.err); [[ $out == *-0 ]] && ok || no "$out $(cat sal.err)"; }
 t_salloc_shell() { out=$(printf 'echo "in $SLURM_JOB_ID"; srun echo step; exit 4\n' | L salloc $small bash 2> sals.err); rc=$?; [[ $out == *"in 1"* && $out == *step* && $rc == 4 ]] && ok || no "rc=$rc $out $(cat sals.err)"; }
 t_two_pods() { L sbatch $small --wait -N 2 -o two.out --wrap 'srun hostname | sort; srun -N1 -n1 echo one' > /dev/null; same "$(sed 's/.*-//' two.out)" $'0\n1\none'; }
@@ -51,22 +60,27 @@ t_memory() { j=$(L sbatch --mem=256M -t 5 --wait -o m.out --wrap 'python3 -c "x=
 t_sattach() { j=$(L sbatch $small -o at.out --wrap 'srun -n1 bash -c "for i in {1..30}; do echo tick \$i; sleep 1; done"' | job); until_state "$j" RUNNING; sleep 3; out=$(T=10 L sattach "$j.0" 2>&1); L scancel "$j"; [[ $out == *tick* ]] && ok || no "$out"; }
 t_sstat() { j=$(L sbatch $small --wrap 'srun sleep 60' | job); until_state "$j" RUNNING; sleep 12; out=$(L sstat -n -j "$j.0" -o JobID,MaxRSS 2>&1); L scancel "$j"; [[ $out == *"$j.0"* ]] && ok || no "$out"; }
 t_sinfo() { out=$(L sinfo -h 2>&1); [[ $? == 0 && $out != *template* ]] && ok || no "$out"; }
-t_watch() { out=$(T=6 L squeue -i 2 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
+t_watch() { out=$(T=8 L script -qec "squeue -i 2" /dev/null 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
 t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 0 )) && grep -q 'no-such-option' bo && ok || no "rc=$rc $(cat bo)"; }
 t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc != 0 )) && ok || no "$out"; }
-t_absolute() { for o in "--chdir=/x" "-o /x/y" "-e /x/y"; do out=$(L sbatch $o $small --wrap true 2>&1) && { no "$o accepted"; return; }; done; ok; }
+t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /dev/null; same "$(cat ab.out)" /tmp; }
+t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
+t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
+t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
 
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
-t_no_such_image() { printf '#!/bin/bash\n#SBATCH --image=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
+t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
 
-pod_of() { kubectl get pods -l "slurm-mio/job=$1,slurm-probe=${TRACK:-$(basename "$(dirname "$login")")}" -o name | head -1; }
+pod_of() { kubectl get pods -l "slurm-mio/job=$1,slurm-probe=$track" -o name | head -1; }
+qos_of() { kubectl get "$(pod_of "$1")" -o jsonpath='{.status.qosClass}'; }
+t_qos() { a=$(L sbatch $small --wrap 'sleep 60' | job); b=$(L sbatch $small --oversubscribe --wrap 'sleep 60' | job); until_state "$a" RUNNING; until_state "$b" RUNNING; r="$(qos_of "$a") $(qos_of "$b")"; L scancel "$a" "$b"; same "$r" "Guaranteed Burstable"; }
 t_pod_killed() { j=$(L sbatch $small -o pk.out --wrap 'echo up; sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING ]] && break; sleep 1; done; r=$(L squeue -t all -h -j "$j"); [[ $s == NODE_FAIL && $r == *"Pod lost"* || $r == *"it was deleted"* ]] && ok || no "$s $r"; }
 t_pod_killed_requeue() { j=$(L sbatch $small --requeue --open-mode=append -o pr.out --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep ^run pr.out | tr '\n' '|')" "COMPLETED run 0|run 1|"; }
 t_pod_deleted_gently() { j=$(L sbatch $small --requeue --open-mode=append -o pg.out --wrap 'trap "echo warned; exit 1" TERM; echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || { sleep 300 & wait; }' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --wait=false > /dev/null; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep -E '^(run|warned)' pg.out | tr '\n' '|')" "COMPLETED run 0|warned|run 1|"; }
-t_one_of_two_pods_killed() { j=$(L sbatch $small -N 2 -o p2.out --wrap 'srun sh -c "echo up; sleep 300"; echo after' | job); until_state "$j" RUNNING; sleep 5; kubectl delete "$(kubectl get pods -l "slurm-mio/job=$j,batch.kubernetes.io/job-completion-index=1,slurm-probe=$(basename "$(dirname "$login")")" -o name)" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING && $s != COMPLETING ]] && break; sleep 1; done; sleep 8; [[ $s == NODE_FAIL && -z $(pod_of "$j") ]] && ok || no "$s $(pod_of "$j") $(cat p2.out)"; }
+t_one_of_two_pods_killed() { j=$(L sbatch $small -N 2 -o p2.out --wrap 'srun sh -c "echo up; sleep 300"; echo after' | job); until_state "$j" RUNNING; sleep 5; kubectl delete "$(kubectl get pods -l "slurm-mio/job=$j,batch.kubernetes.io/job-completion-index=1,slurm-probe=$track" -o name)" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING && $s != COMPLETING ]] && break; sleep 1; done; sleep 8; [[ $s == NODE_FAIL && -z $(pod_of "$j") ]] && ok || no "$s $(pod_of "$j") $(cat p2.out)"; }
 
-# With GPUs; only when named: check.sh LOGIN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
+# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
 g="--mem=4G -t 5"
 t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap 'nvidia-smi -L | wc -l; echo $CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | wc -l; srun -n1 sh -c "echo \$CUDA_VISIBLE_DEVICES"' > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
 t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap 'nvidia-smi -L | wc -l; srun --gpus-per-task=1 sh -c "echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3" | sort' > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
@@ -81,7 +95,8 @@ for i in range(300):
 print("trained", loss.item() < 0.05, torch.cuda.device_count(), os.cpu_count())
 P
     printf '#!/bin/bash\n#SBATCH --gres=gpu:1 --cpus-per-task=2 --mem=8G -t 10 -o t.out\npython t.py\n' > t.sh; L sbatch --wait t.sh > /dev/null; [[ $(cat t.out) == *"trained True 1 "* ]] && ok || no "$(tail -3 t.out)"; }
-t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --wrap true | job); sleep 6; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.nodeSelector.gpu-class}'); L scancel "$j"; same "$c" medium; }
+# A GPU job stays Guaranteed, also with --oversubscribe
+t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --oversubscribe --wrap 'sleep 30' | job); sleep 6; c=$(kubectl get "$(pod_of "$j")" -o jsonpath='{.spec.nodeSelector.gpu-class} {.status.qosClass}'); L scancel "$j"; same "$c" "medium Guaranteed"; }
 
 all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_')
 # the cases do not depend on each other: four at a time
@@ -89,7 +104,7 @@ run_one() { case=$1; "t_$1"; }
 n=0
 for c in ${*:-$all}; do
     while (( $(jobs -rp | wc -l) >= ${PARALLEL:-4} )); do wait -n; done
-    ( mkdir -p "$work/$c"; cd "$work/$c" || exit; work=$work/$c AT=$AT/$c; run_one "$c" ) > "$work/$c.result" 2>&1 &
+    ( mkdir -p "$work/$c"; cd "$work/$c" || exit; work=$work/$c; run_one "$c" ) > "$work/$c.result" 2>&1 &
     n=$(( n + 1 ))
 done
 wait

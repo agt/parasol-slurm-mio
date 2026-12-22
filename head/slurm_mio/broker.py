@@ -16,6 +16,7 @@ job has ended, never because a job is missing from an answer. While slurmctld
 restarts it can answer "no jobs" without an error.
 """
 import calendar
+import os
 import re
 import time
 
@@ -28,7 +29,7 @@ from .shape import number
 WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
 LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
-OURS = ("tok", "image", "course", "class", "prio")      # stored by submit.py when the job was submitted; they stay
+OURS = ("image", "class", "prio", "share")      # stored by job_submit.lua when the job was submitted; they stay
 
 TRIES = 3               # gangs that may fail before the job is held
 # Seconds
@@ -94,8 +95,8 @@ def name_of(job):
 class Slurm:
     """What the broker needs of Slurm; the tests have another one."""
 
-    def __init__(self, env):
-        self.env = {**env, "SLURM_BITSTR_LEN": "0"}             # the numbers of an array's tasks in full
+    def __init__(self):
+        self.env = {**os.environ, "SLURM_BITSTR_LEN": "0"}      # the numbers of an array's tasks in full
 
     def show(self, what, name=None):
         return slurm.show(what, name, self.env)
@@ -131,6 +132,7 @@ class Broker:
         return trouble
 
     def say(self, sid, job, text):
+        text = text or " "                                      # with nothing at all squeue shows "(null)"
         kind, when = self.said.get(sid, ("", 0))
         if job["admin_comment"] == text or kind == text.split(":")[0] and self.now() - when < 15:
             return                                              # numbers in a message may change often
@@ -322,7 +324,7 @@ class Broker:
             own = marks.get("user", "")
             # With --ntasks-per-gpu the number of nodes alone would make Slurm count the tasks again
             tasks = [f"numtasks={number(job['tasks'])}"] if number(job["tasks_per_tres"]) else []
-            trouble = self.update(f"jobid={sid}", "partition=pods", f"features={f'({own})&{gang}' if own else gang}", f"numnodes={shape.pods}", "admincomment=", *tasks)
+            trouble = self.update(f"jobid={sid}", "partition=pods", f"features={f'({own})&{gang}' if own else gang}", f"numnodes={shape.pods}", "admincomment= ", *tasks)
             if not trouble:
                 self.log(f"job {sid} let go to {' '.join(have)}")
                 return
@@ -425,7 +427,7 @@ class Broker:
         prio = marks.get("prio", "normal")
         longest, asked = self.settings["longest_minutes"][prio], job["time_limit"]
         if asked.get("infinite") or number(asked) > longest:
-            return f"a job of {prio} priority can run for {longest // 60} hours at most" + (". With --priority=low it can run longer, but may be stopped to make room" if prio == "normal" else "")
+            return f"a job of {prio} priority can run for {longest // 60} hours at most" + (". With --qos=low it can run longer, but may be stopped to make room" if prio == "normal" else "")
         for have, allowed, what in (
                 (shape.cpus, most["cpus"], "CPUs in one pod"), (shape.memory_mb, most["memory_mb"], "MB of memory in one pod"), (shape.gpus, most["gpus"], "GPUs in one pod"),
                 (shape.pods, limit["pods"], "pods (nodes) for one job"), (shape.pods * shape.cpus, limit["cpus"], "CPUs for one job"),
