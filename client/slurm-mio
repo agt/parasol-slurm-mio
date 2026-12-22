@@ -6,7 +6,8 @@
 #   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
 #   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
 #                                 the last job has ended and the last shell was left
-#   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
+#   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default. If it
+#                                 runs in another one, it changes over when it has no jobs and nobody is in a shell there
 #   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
 #
 # The head is one pod with two containers: "slurmctld" has the controller and
@@ -18,10 +19,10 @@
 #   IMAGE        of the shell, if the user names none
 #   HEAD_IMAGE   of the controller
 #   SLURM        where the pods have Slurm
-# and may set user, NAMESPACE and WORKSPACES (for tests).
+# and may set user, NAMESPACE, WORKSPACES and PROC (for tests).
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user
+user=$(id -un) NAMESPACE=$user PROC=/proc
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -30,7 +31,7 @@ say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
 k() { kubectl -n "$NAMESPACE" "$@"; }
 
-workspace="" image="" stop=""
+workspace="" image="" stop="" chosen=""
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -w|--workspace) workspace=${2:?a name has to follow $1} chosen=1; shift ;;
@@ -105,12 +106,47 @@ explain() {
     [[ -z $making || -n $why ]] || why="a machine gets the pod ready. If it has not had the image ${image:-$its_image} before, it fetches that first, which can take many minutes"
 }
 
+# What would end with the head: set jobs, and others if somebody is in the shell or has left a program there. False if the head
+# does not answer. Each kubectl exec has a session of its own, and so has the container's first process, with the loop of head.json.
+# It looks twice, because the second stream of a command that has just ended may still be there
+ask() {
+    local answer
+    ready_pod && answer=$(directory=""; run /bin/bash -c '
+        session_of() { local s; s=$(< "$1") || return; set -- ${s##*) }; s=$4; [[ -n $s ]] && sid=$s; }       # the name before the ")" can have blanks
+        session_of /proc/$$/stat && mine=$sid && session_of "$1/1/stat" && first=$sid || exit
+        for wait in 1 0; do
+            others=""
+            for p in "$1"/[0-9]*/stat; do session_of "$p" && [[ $sid != "$mine" && $sid != "$first" ]] && others=1; done 2> /dev/null
+            [[ -n $others ]] && sleep $wait || break
+        done
+        jobs=$(squeue -h -o %A) || exit
+        echo "$others|${jobs//$'"'\n'"'/ }"' ask "$PROC" < /dev/null) || return
+    IFS='|' read -r others jobs <<< "$answer"
+}
+
+close() {
+    k scale deployment "$head" --replicas=0 > /dev/null || exit
+    k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
+}
+
+# The head runs in another workspace. Close it, if nothing ends with it
+give_way() {
+    local but="your Slurm runs in the workspace $its_workspace, and not in $workspace."
+    ask || die "$but It does not answer, so nobody knows whether it has jobs. Try again in a minute, or close it with: $name --stop"
+    [[ -z $jobs ]] || die "$but It has jobs: $jobs. Cancel them first, or wait for their end"
+    [[ -z $others ]] || die "$but You have a shell open there, or a program still runs in one. End that first, or close all of it with: $name --stop"
+    say "closing your Slurm in the workspace $its_workspace, where it has nothing to do"
+    close
+    wanted=0
+}
+
 start() {
-    local begin=$SECONDS since=$SECONDS told="" made=""
+    local begin since told="" made=""
     look
+    # What was only taken from the default does not have to fit
+    if (( ${wanted:-0} )) && [[ -n $chosen && $workspace != "$its_workspace" ]]; then give_way; fi
+    begin=$SECONDS since=$SECONDS
     if (( ${wanted:-0} )); then
-        # What was only taken from the default does not have to fit
-        [[ -z $chosen || $workspace == "$its_workspace" ]] || die "your Slurm runs in the workspace $its_workspace, and not in $workspace. To change that, first close it with: $name --stop"
         [[ -z $image || $image == "$its_image" ]] || die "your Slurm runs with the image $its_image. To change that, first close it with: $name --stop"
         [[ $workspace == "$its_workspace" ]] || say "your Slurm runs in the workspace $its_workspace"
     else
@@ -166,11 +202,9 @@ session=$$.$RANDOM$RANDOM
 if [[ -n $stop ]]; then
     look
     (( ${wanted:-0} )) || { say "your Slurm does not run"; exit 0; }
-    directory=""
-    ready_pod && jobs=$(run squeue -h -o %A < /dev/null) || die "your Slurm does not answer, so nobody knows whether it has jobs. To close it all the same: kubectl scale deployment $head --replicas=0"
-    [[ -z $jobs ]] || die "your Slurm has jobs: $(paste -sd' ' <<< "$jobs"). Cancel them first, or wait for their end"
-    k scale deployment "$head" --replicas=0 > /dev/null || exit
-    k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
+    ask || die "your Slurm does not answer, so nobody knows whether it has jobs. To close it all the same: kubectl scale deployment $head --replicas=0"
+    [[ -z $jobs ]] || die "your Slurm has jobs: $jobs. Cancel them first, or wait for their end"
+    close
     exit
 fi
 

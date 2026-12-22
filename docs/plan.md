@@ -48,7 +48,6 @@ words had to change because of the two containers, it says so.
 | A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
 | `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers a `salloc` without a command, whose shell is a step in the job's pod. *New:* it does not cover `salloc COMMAND`, which runs in the shell of the head. To be looked at again with each new Slurm |
 | A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them |
-| A user in two workspaces | A head without jobs gives way: `slurm-mio` typed in another workspace closes it at once and starts a head there. Only a head with jobs refuses. Today a head without jobs refuses too, and the user has to type `slurm-mio --stop` first. *To be decided:* another shell of the user may be open in that head, and would end with it |
 | Ports 6817 and 6818 are open to the whole cluster | A NetworkPolicy that lets in only the user's own namespace, before C2 |
 
 **Nothing to build:**
@@ -60,6 +59,10 @@ words had to change because of the two containers, it says so.
 | GPUs after 15 January | Adam asks for GPU use until the C1 checks have run from `dsmlp-login`, and for the GPU gang in production in March |
 | The test that compares the settings with `launch.sh` | Run by hand before each release |
 | How only volunteers get C1 | `slurm-mio` goes in a directory that is not on the default `PATH`, and a volunteer adds it to theirs |
+
+One more is built: a head without jobs gives way when `slurm-mio` is typed in another
+workspace. Since then the shell lives in the head, too, so on 22 December Adam added that
+nobody may be in it (see "The workspace" below).
 
 What was decided about the requests of the pods has changed on 22 December. Two others are
 done by the way in which the head works now: `slurm-mio` keeps no files on the login node,
@@ -224,10 +227,17 @@ itself, such as `/tmp`, is refused, unless its output goes elsewhere. So is one 
 directory that is not the user's, because perhaps only the image of the shell has it.
 The rules cannot look there: they run in the controller's container.
 
-**The workspace** is the one of the directory where `slurm-mio` was typed, else the
-user's default, else the one that `--workspace` names. The head keeps it until it
-closes; `slurm-mio --stop` closes it at once, if there are no jobs. A head that was
-lost while it had jobs can only start again in the same workspace.
+**The workspace** is the one that `--workspace` names, else the one of the directory
+where `slurm-mio` was typed, else the user's default. The head keeps it until it closes.
+`slurm-mio` with another workspace, named or by its directory, closes the head and starts
+one there, if nothing ends with it: there are no jobs, nobody is in the shell, and no
+program was left there with `nohup` or `tmux`. Else it stops, and says what is in the way.
+`slurm-mio --stop` closes the head also when a shell is open, but not when there are jobs.
+A head that was lost while it had jobs can only start again in the same workspace.
+
+To see whether somebody is in the shell, `slurm-mio` looks for processes of another
+session than the container's own. The file that the head uses for closing would be up to
+ten seconds late. What is left is the instant between that look and the end of the head.
 
 **The shell** ends as with `ssh`: when the connection is gone, its processes get a
 HUP. `kubectl exec` alone does not do that, and would leave an `srun` running with
@@ -374,7 +384,9 @@ The rest:
 
 **Not tried yet:** anything of this on PARASOL itself, which comes first now; with a real
 Kubernetes or Slurm, what a review changed on 22 December (a broken stream, a job that
-comes while the head closes, waiting for an image, directories that are not the user's);
+comes while the head closes, waiting for an image, directories that are not the user's),
+and a head that gives way to another workspace, but for the look into the shell, which was
+tried in a container made with `runc`;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
 since Lua came in, and the Dockerfiles, because there is no Docker here. The
@@ -457,8 +469,8 @@ Before volunteers get it (C1):
 
 - `test/live/check.sh` and `test/live/faults.sh` on PARASOL. This comes first: it
   answers the questions under "To be found out on PARASOL";
-- `slurm-mio` on `dsmlp-login`: from the workspace, from the personal home, and with a
-  connection that breaks;
+- `slurm-mio` on `dsmlp-login`: from the workspace, from the personal home, from another
+  workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
 - a job that waits for hours, and a job and an `srun` that run for hours;

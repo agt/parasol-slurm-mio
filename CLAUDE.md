@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (107), 20 seconds
+test/run.sh                                                             # all unit tests (113), 40 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but the client tests, under a second
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
@@ -71,7 +71,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 
 ## How a job goes
 
-1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. It waits
+1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. A head in
+   another workspace is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
    stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
 2. Slurm's own commands run in the shell. `SLURM_CONF` points into `/run/slurmctld`, a volume that both containers have.
@@ -159,7 +160,8 @@ found is fixed together with the test that shows it.
 ## The tests
 
 - `test_client.py` runs the real client with a kubectl that knows only the head's Deployment and its pod
-  (`test/fake/kubectl`). What is typed "in the shell" runs here. What goes wrong is ordered with files in `$FAKE`: `pods`
+  (`test/fake/kubectl`). What is typed "in the shell" runs here, and `proc` in the test's
+  directory stands for its `/proc`. What goes wrong is ordered with files in `$FAKE`: `pods`
   (what it says of them, one line for each question), `refusal`, `replica-failure`, `trouble`, `away`, `jobs`.
 - `test_rules.py` runs `job_submit.lua` in a plain Lua, with the job as a table. The fields were taken from what Slurm
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).

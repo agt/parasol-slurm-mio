@@ -19,15 +19,22 @@ class World(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.home = self.dir + "/login/u"
         self.pods = self.dir + "/fs/ORG_A/home/u"                   # the workspace, as this machine shows it
-        for d in (self.home, self.pods + "/sub dir", self.dir + "/fs/ORG_B/home/u", self.dir + "/fake", self.dir + "/slurm/bin"):
+        for d in (self.home, self.pods + "/sub dir", self.dir + "/fs/ORG_B/home/u/there", self.dir + "/fake", self.dir + "/slurm/bin"):
             os.makedirs(d)
+        self.process(1, "tini", 1)                                  # of the shell's container: its own, and its loop
+        self.process(17, "a) S 1 1 40 (b", 1)                       # a name can be anything
         with open(self.dir + "/slurm/bin/squeue", "w") as f:
             f.write('#!/bin/bash\ncat "$FAKE/jobs" 2>/dev/null; true\n')
             os.fchmod(f.fileno(), 0o755)
         with open(self.dir + "/client.conf", "w") as f:
             f.write(f"user=u NAMESPACE=u CLUSTER=c MANIFEST={HERE}/../client/head.json IMAGE=nb HEAD_IMAGE=hd SLURM={self.dir}/slurm\n"
-                    f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$'\n")
+                    f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$' PROC={self.dir}/proc\n")
         self.env = {"PATH": f"{HERE}/fake:/usr/bin:/bin", "HOME": self.home, "FAKE": self.dir + "/fake", "SLURM_MIO_CLIENT_CONF": self.dir + "/client.conf", "K8S_COURSE": "ORG_A"}
+
+    def process(self, pid, name, session):
+        os.makedirs(f"{self.dir}/proc/{pid}")
+        with open(f"{self.dir}/proc/{pid}/stat", "w") as f:
+            f.write(f"{pid} ({name}) S 0 {pid} {session} 0 -1 4194560 1 0\n")
 
     def order(self, name, text):
         with open(f"{self.dir}/fake/{name}", "w") as f:
@@ -152,15 +159,67 @@ class Place(World):
                 self.assertEqual(self.workspace(), found)
                 self.mio("--stop")
 
-    def test_another_than_the_one_that_runs(self):
+    def test_one_with_nothing_to_do_gives_way(self):
+        os.makedirs(self.home + "/there")
         self.mio("true")
+        for args, cwd, old, new in ((["-w", "ORG_C"], None, "ORG_A", "ORG_C"), ([], self.dir + "/fs/ORG_B/home/u/there", "ORG_C", "ORG_B")):
+            with self.subTest(new):
+                self.assertEqual(self.mio(*args, "pwd", cwd=cwd), (0, self.home + ("/there" if cwd else "") + "\n", f"slurm-mio: closing your Slurm in the workspace {old}, where it has nothing to do\n"))
+                self.assertEqual((self.workspace(), self.deployment()["spec"]["replicas"]), (new, 1))
+        self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 2)
+        self.assertEqual(len([c for c in self.calls("wait") if "--for=delete" in c]), 2)       # the old one is gone before there is a new one
+
+    def test_the_question_does_not_need_the_new_directory(self):
+        self.mio("true")
+        rc, _, err = self.mio("true", cwd=self.dir + "/fs/ORG_B/home/u/there")
+        self.assertEqual((rc, self.workspace()), (1, "ORG_B"))      # the fake has one home for all workspaces, and it has no such directory
+        self.assertIn("there: No such file or directory", err)
+
+    def refuses(self, *words):
         for args, cwd in ((["-w", "ORG_B"], None), ([], self.dir + "/fs/ORG_B/home/u")):
             rc, _, err = self.mio(*args, "true", cwd=cwd)
-            self.assertEqual(rc, 1)
-            self.assertIn("runs in the workspace ORG_A, and not in ORG_B. To change that, first close it with: slurm-mio --stop", err)
-        rc, _, err = self.mio("true", K8S_COURSE="ORG_B")                           # only the default is another
-        self.assertEqual((rc, err), (0, "slurm-mio: your Slurm runs in the workspace ORG_A\n"))
-        self.assertIn("runs with the image nb", self.mio("-i", "x", "true")[2])
+            self.assertEqual((rc, self.workspace(), self.deployment()["spec"]["replicas"]), (1, "ORG_A", 1))
+            for text in ("error: your Slurm runs in the workspace ORG_A, and not in ORG_B. ", *words):
+                self.assertIn(text, err)
+
+    def test_one_with_jobs_stays(self):
+        self.mio("true")
+        self.order("jobs", "1000\n1001\n")
+        self.refuses("It has jobs: 1000 1001. Cancel them first")
+
+    def test_one_with_an_open_shell_stays(self):
+        """That shell, or what was left there with nohup or tmux, would end without a word. --stop does it all the same."""
+        self.mio("true")
+        self.process(0, "tmux: server", 40)
+        self.refuses("You have a shell open there", "close all of it with: slurm-mio --stop\n")
+        shutil.rmtree(self.dir + "/proc/0")
+        shell = self.start("bash", "-c", "echo up; read; exit 3")
+        self.assertEqual(shell.stdout.readline(), "up\n")
+        self.refuses("You have a shell open there")
+        self.assertEqual(shell.communicate("\n", timeout=20)[1], "")
+        self.assertEqual(shell.returncode, 3)
+        self.assertEqual(self.mio("-w", "ORG_B", "true")[0], 0)     # and now nobody is there
+        self.process(0, "bash", 40)
+        self.assertEqual(self.mio("--stop"), (0, "", ""))
+        self.assertEqual(self.deployment()["spec"]["replicas"], 0)
+
+    def test_one_that_does_not_answer_stays(self):
+        self.mio("true")
+        self.order("pods", "head-1||False\n" * 2)
+        self.refuses("It does not answer", "slurm-mio --stop\n")
+        with open(self.dir + "/slurm/bin/squeue", "a") as f:
+            f.write("exit 1\n")
+        self.refuses("It does not answer")
+
+    def test_only_the_default_is_another(self):
+        self.mio("true")
+        self.assertEqual(self.mio("true", K8S_COURSE="ORG_B", chosen="1"), (0, "", "slurm-mio: your Slurm runs in the workspace ORG_A\n"))
+
+    def test_another_image(self):
+        self.mio("true")
+        rc, _, err = self.mio("-i", "x", "true")
+        self.assertEqual(rc, 1)
+        self.assertIn("runs with the image nb. To change that, first close it with: slurm-mio --stop", err)
 
     def test_no_workspace(self):
         rc, _, err = self.mio("true", K8S_COURSE="")

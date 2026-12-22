@@ -145,14 +145,16 @@ while True: x.append(bytearray(50000000))' > /dev/null 2>&1; rc=$?
 
 # The first command of the day, ten times at once; and closing when nobody needs it
 f_open() {
-    local i n j k p
+    local i n j k p r
     kubectl delete deployment -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
     for i in {1..60}; do (( $(kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" -o name | wc -l) )) || break; sleep 1; done
     for i in {1..10}; do { L squeue > "open$i.out" 2> "open$i.err"; echo $? > "open$i.rc"; } & done; wait
     n=$(heads | wc -l)
     [[ $(cat open*.rc | sort -u) == 0 && $n == 1 ]] && echo "ok      open: ten at once, one head" || no "open: $n heads; $(cat open*.err | sort | uniq -c)"
     p=$(head_pod); j=$(L sbatch $small -t 1 -o o.out --wrap 'echo first' | job)
-    L sleep 100; [[ $(head_pod) == "$p" ]] && echo "ok      open: stays while somebody is in the shell" || no "open: the head closed under a shell"
+    L sleep 100 & sleep 60; r=$(L -w no-such-workspace true 2>&1)              # the job has ended, but somebody is in the shell
+    [[ $r == *"You have a shell open there"* ]] && echo "ok      open: does not give way under a shell" || no "open: another workspace: $r"
+    wait; [[ $(head_pod) == "$p" ]] && echo "ok      open: stays while somebody is in the shell" || no "open: the head closed under a shell"
     for i in {1..60}; do (( $(heads | wc -l) )) || break; sleep 2; done; ls "$data" > /dev/null
     (( $(heads | wc -l) == 0 )) && [[ ! -s $data/workspace ]] || no "open: the head did not close when idle"
     k=$(L sbatch $small --wait -o o2.out --wrap 'echo second' | job); ls > /dev/null
