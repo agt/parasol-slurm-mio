@@ -1,40 +1,19 @@
-# The head pod: patched slurmctld and the Slurm commands, kubectl, python3, bash, tini, and the broker with the scripts for the job pods.
-# NOT RUN YET as a whole: there was no Docker where this was written. The last stage has been built with buildah, with a Slurm and a kubectl from
-# elsewhere, and its image has been used. The stage "build" has not been run; its script has, by hand. kubectl's address has not been opened.
+# The controller's container in the head pod: python3, and the broker with the scripts for the job pods. Slurm itself is not in it. It comes from
+# /opt/k8s-support/slurm, as in all other pods (Dockerfile).
 #
 #   cd parasol-slurm-mio && docker build -f recipe/Dockerfile.head -t ghcr.io/ucsd-ets/slurm-head:26.11.1 .
 
-FROM ubuntu:20.04 AS build
-COPY recipe/build-slurm.sh recipe/libjwt-base64.h /recipe/
-COPY recipe/patches /recipe/patches/
-RUN bash /recipe/build-slurm.sh --work /work --out /out --variant patched && rm -rf /work
-
-FROM ubuntu:24.04 AS kubectl
-# One minor version above or below the server is supported: 1.37 fits a cluster of 1.36, 1.37 and 1.38. Take the newest 1.37.x.
-# The sum comes from the same site, so it only finds a broken download. To check who made it: kubectl.sig and kubectl.cert there, with cosign.
-ARG KUBECTL=v1.37.0
-ADD https://dl.k8s.io/release/${KUBECTL}/bin/linux/amd64/kubectl https://dl.k8s.io/release/${KUBECTL}/bin/linux/amd64/kubectl.sha256 /k/
-RUN cd /k && echo "$(cat kubectl.sha256)  kubectl" | sha256sum -c - && chmod 755 kubectl
-
 FROM ubuntu:24.04
-# tini: first process, reaps children.  libnss-wrapper: gives the pod's uid a name (SlurmUser needs one).  procps: pgrep, pkill.  util-linux: flock.
-# ca-certificates: for images or brokers that talk to anything but the Kubernetes API, whose own certificate is in the pod.
+# libnss-wrapper: gives the pod's uid a name (SlurmUser needs one).  procps: pgrep, pkill.
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates coreutils libnss-wrapper procps python3 tini util-linux \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates coreutils libnss-wrapper procps python3 \
  && rm -rf /var/lib/apt/lists/*
-# The tree lies outside /opt/k8s-support, because the webhook mounts a volume there, with the Slurm for job pods, which would hide it. The head
-# writes the PluginDir of this one into its slurm.conf.
-COPY --from=build /out/slurm-26.11.1-patched /opt/slurm-head
-COPY --from=kubectl /k/kubectl /usr/local/bin/kubectl
 COPY head/slurm_mio /opt/slurm-mio/head/slurm_mio/
 COPY job /opt/slurm-mio/job/
-COPY client/slurm-mio /opt/slurm-mio/client/
 RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
  && chmod 755 /usr/local/bin/slurm-mio-head \
  && PYTHONPATH=/opt/slurm-mio/head python3 -m compileall -q /opt/slurm-mio/head
-# slurmctld stops with "fatal" if it cannot write to /run/slurmctld; the commands and slurmd use /run/slurm. The pod's user is not root, and the
-# manifest of the head (client/head.json) mounts a volume on each of them.
-RUN mkdir -p /run/slurm /run/slurmctld && chmod 1777 /run/slurm /run/slurmctld
-ENV PYTHONPATH=/opt/slurm-mio/head SLURM_PREFIX=/opt/slurm-head PATH=/opt/slurm-head/bin:/opt/slurm-head/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# slurmctld stops with "fatal" if it cannot write to /run/slurmctld. The pod's user is not root, and client/head.json mounts a volume there.
+RUN mkdir -p /run/slurmctld && chmod 1777 /run/slurmctld
+ENV PYTHONPATH=/opt/slurm-mio/head
 CMD ["slurm-mio-head"]

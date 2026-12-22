@@ -1,16 +1,16 @@
 #!/bin/bash
 # build-slurm.sh : fetch, check, patch and build Slurm as one tree that runs on every course image.
 #
-#   build-slurm.sh --work DIR --out DIR [--variant stock|patched|both] [--cache DIR] [--jobs N] [--fetch-only]
+#   build-slurm.sh --work DIR --out DIR [--stock] [--cache DIR] [--jobs N] [--fetch-only]
 #
 # Run it on the OLDEST system that the images use (Ubuntu 20.04, glibc 2.31): what is built there also runs on newer ones.
 #   as root (in a Dockerfile)      the tools come from apt-get install
 #   as an ordinary user (a pod)    the same packages are downloaded with apt, checked by apt, and unpacked with dpkg -x under WORK/sys
 # --work   private directory on a local disk, about 3 GB, not NFS. It can be removed afterwards.
 # --cache  where the source archives are kept (default WORK/cache). Archives that are there already are not downloaded again.
-# Result:  OUT/slurm-<version>          the source as published          (job pods)
-#          OUT/slurm-<version>-patched  with patches/*.patch             (head pod)
-# Both are made for the prefix /opt/k8s-support/slurm, and also run from any other place, see README.md.
+# --stock  the source as published, without patches/*.patch and SAVE_MAX_WAIT, to look at a new version
+# Result:  OUT/slurm-<version>, for the head and for all other pods. It is made for the prefix /opt/k8s-support/slurm, and also runs from any
+#          other place, see README.md.
 set -euo pipefail
 
 SLURM=26.11.1
@@ -28,6 +28,7 @@ openssl     b28c91532a8b65a1f983b4c28b7488174e4a01008e29ce8e69bd789f28bc2a89 $UB
 http-parser 467b9e30fd0979ee301065e70f637d525c28193449e1b13fbcb1b1fab3ad224f $UB/main/h/http-parser/http-parser_2.9.4.orig.tar.gz
 libevent    92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb $UB/main/libe/libevent/libevent_2.1.12-stable.orig.tar.gz
 hwloc       52e936afb6ebd80f171f763fcf14f7b1f5ce98b125af5dd2f328b873b1fd0dab $UB/universe/h/hwloc/hwloc_2.13.0.orig.tar.bz2
+lua         4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae $UB/main/l/lua5.4/lua5.4_5.4.8.orig.tar.gz
 pmix        3cc7f7ba09bf132fdb0d285dd918edd6a1a748230c70cc4302a31fa0ee3984d2 https://codeload.github.com/openpmix/openpmix/tar.gz/refs/tags/v5.0.12
 oac         63ce85f2d5935ba70a94bd92d74cef10af874933a238063155c62a853982fa42 https://codeload.github.com/open-mpi/oac/tar.gz/3064f7bd191b49a5a5554170ef7be4762246b5ee
 "
@@ -35,12 +36,11 @@ oac         63ce85f2d5935ba70a94bd92d74cef10af874933a238063155c62a853982fa42 htt
 PACKAGES="gcc g++ make cmake perl pkg-config patch patchelf bzip2 xz-utils curl ca-certificates autoconf automake libtool m4 flex libc6-dev python3-minimal"
 PACKAGES_SYS="libc6 libgcc-s1 libcrypt1 libstdc++6 perl-base binutils"
 
-here=$(cd "$(dirname "$0")" && pwd); W= OUT= VARIANT=both CACHE= J=$(nproc) FETCH=0
+here=$(cd "$(dirname "$0")" && pwd); W= OUT= STOCK= CACHE= J=$(nproc) FETCH=0
 while (( $# )); do case $1 in
-  --work) W=$2 ;; --out) OUT=$2 ;; --variant) VARIANT=$2 ;; --cache) CACHE=$2 ;; --jobs) J=$2 ;; --fetch-only) FETCH=1; shift; continue ;;
+  --work) W=$2 ;; --out) OUT=$2 ;; --stock) STOCK=1; shift; continue ;; --cache) CACHE=$2 ;; --jobs) J=$2 ;; --fetch-only) FETCH=1; shift; continue ;;
   *) sed -n '2,15p' "$0" >&2; exit 2 ;; esac; shift 2; done
 [[ -n $W && -n $OUT ]] || { sed -n '2,15p' "$0" >&2; exit 2; }
-case $VARIANT in stock|patched|both) ;; *) echo "unknown variant $VARIANT" >&2; exit 2 ;; esac
 mkdir -p "$W/log" "$OUT"; W=$(cd "$W" && pwd); OUT=$(cd "$OUT" && pwd); CACHE=${CACHE:-$W/cache}; mkdir -p "$CACHE"
 umask 022
 say() { echo "[$(date -u +%T) +${SECONDS}s] $*"; }
@@ -117,35 +117,41 @@ dep_hwloc()    { unpack hwloc; ./configure --prefix=$PREFIX/deps --disable-stati
                    --disable-levelzero --disable-gl --disable-libudev --disable-plugins --disable-readme --disable-doxygen; make -j"$J"; make install DESTDIR="$W/dep"; }
 dep_pmix()     { unpack pmix; tar xf "$CACHE"/oac-* -C config/oac --strip-components=1; ./autogen.pl; ./configure --prefix=$PREFIX/deps --disable-static --with-libevent="$D" --with-hwloc="$D" --without-munge --without-zlib --without-tests-examples --disable-man-pages \
                    --disable-python-bindings; make -j"$J"; make install DESTDIR="$W/dep"; }
+# Slurm opens it by this name when it reads job_submit.lua (src/lua/slurm_lua.c)
+dep_lua()      { unpack lua; make -C src -j"$J" liblua.a CC="$CC" MYCFLAGS="$CFLAGS -fPIC -DLUA_USE_LINUX"; $CC -shared -Wl,-soname,liblua5.4.so.0 -Wl,-z,defs -o liblua5.4.so.0 -Wl,--whole-archive src/liblua.a -Wl,--no-whole-archive -lm -ldl
+                 install -D -m 755 liblua5.4.so.0 "$D/lib/liblua5.4.so.0"; ln -sf liblua5.4.so.0 "$D/lib/liblua5.4.so"; install -m 644 src/{lua.h,luaconf.h,lualib.h,lauxlib.h,lua.hpp} "$D/include/"; }
 # libtool writes the final path into .la files; during the build the libraries are elsewhere
 nola() { rm -f "$D"/lib/*.la "$D"/lib/pmix/*.la; }
-for d in jsonc jansson openssl libjwt http libevent hwloc pmix; do
+for d in jsonc jansson openssl libjwt http libevent hwloc lua pmix; do
   [[ -e $W/dep/.$d ]] && continue
   say "library: $d"; run "dep-$d" "dep_$d"; nola; touch "$W/dep/.$d"; done
 
 # --- 4. Slurm -----------------------------------------------------------------------------------------------------------------------
-slurm_configure() { unpack slurm; ./configure --prefix=$PREFIX --sysconfdir=$PREFIX/etc --disable-static --disable-dependency-tracking --disable-debug \
+# SAVE_MAX_WAIT: slurmctld waits up to 5 s before it writes a change to StateSaveLocation. A crash in between loses accepted commands, and a job that
+# had just started runs again. PARASOL has one small slurmctld for each user: write at once
+slurm_configure() { unpack slurm; [[ -n $STOCK ]] || { export CPPFLAGS=-DSAVE_MAX_WAIT=0; for p in "$here"/patches/*.patch; do patch -p1 --fuzz=0 < "$p"; done; }
+    lua_CFLAGS="-I$D/include" lua_LIBS="-L$D/lib -llua5.4" ./configure --prefix=$PREFIX --sysconfdir=$PREFIX/etc --disable-static --disable-dependency-tracking --disable-debug \
     --with-json="$D" --with-jwt="$D" --with-libhttp-parser="$D" --with-pmix="$D" --without-llhttp-parser --without-munge --without-hwloc --without-yaml --without-nvml --without-rsmi --without-oneapi \
     --without-ucx --without-ofed --without-hdf5 --without-freeipmi --without-rdkafka --without-s2n --without-libcurl --without-readline --without-bpf --enable-cgroupv2=no --disable-slurmrestd --disable-sview --disable-pam; }
 # finish NAME : WORK/stage-NAME -> OUT/NAME : only what runs, stripped, independent of the place, checked
 finish() {
   local st=$W/stage-$1$PREFIX T=$OUT/$1 f b r bad=0
-  mkdir -p "$st/deps/lib"; cp -P "$D"/lib/{libjson-c.so.5*,libjansson.so.4*,libjwt.so.2,libhttp_parser.so.2.9,libevent_core-2.1.so.7*,libevent_pthreads-2.1.so.7*,libhwloc.so.15*,libpmix.so.2*} "$st/deps/lib/"
+  mkdir -p "$st/deps/lib"; cp -P "$D"/lib/{libjson-c.so.5*,libjansson.so.4*,libjwt.so.2,libhttp_parser.so.2.9,libevent_core-2.1.so.7*,libevent_pthreads-2.1.so.7*,libhwloc.so.15*,libpmix.so.2*,liblua5.4.so.0} "$st/deps/lib/"
   [[ -d $D/share/pmix ]] && mkdir -p "$st/deps/share" && cp -r "$D/share/pmix" "$st/deps/share/"          # PMIx's message texts
   rm -rf "$st/include" "$st/share" "$st"/lib/*.la "$st"/lib/slurm/*.la "$st"/lib/pkgconfig "$st"/lib/perl* "$st"/etc
-  # not of use here: the database daemon, sources for a debugger, the library behind libpmi (which is not built), the development link
-  rm -rf "$st"/sbin/slurmdbd "$st"/lib/slurm/{src,libslurm_pmi.so} "$st"/lib/libslurm.so
+  # not of use here: the database daemon, the runtime for OCI containers, sources for a debugger, the library behind libpmi (which is not built), the development link
+  rm -rf "$st"/sbin/slurmdbd "$st"/bin/scrun "$st"/lib/slurm/{src,libslurm_pmi.so} "$st"/lib/libslurm.so
   while IFS= read -r f; do [[ $(head -c4 "$f" | tail -c3) == ELF ]] || continue
     strip --strip-unneeded "$f"
     case ${f#"$st/"} in bin/*|sbin/*) r='$ORIGIN/../lib/slurm' ;; lib/slurm/*) r='$ORIGIN:$ORIGIN/../../deps/lib' ;; lib/*) r='$ORIGIN/slurm' ;; *) r='$ORIGIN' ;; esac
     patchelf --force-rpath --set-rpath "$r" "$f"          # DT_RPATH, not DT_RUNPATH: it comes before LD_LIBRARY_PATH, which images with conda or CUDA set
   done < <(find "$st" -type f)
-  mkdir -p "$st/share/doc"; for f in slurm json-c jansson libjwt openssl http-parser libevent hwloc pmix; do for b in COPYING DISCLAIMER LICENSE LICENSE.txt LICENSE.OpenSSL LICENSE-MIT; do
+  mkdir -p "$st/share/doc"; cp "$W/src/lua/doc/readme.html" "$st/share/doc/lua.readme.html"; for f in slurm json-c jansson libjwt openssl http-parser libevent hwloc pmix; do for b in COPYING DISCLAIMER LICENSE LICENSE.txt LICENSE.OpenSSL LICENSE-MIT; do
     [[ -e $W/src/$f/$b ]] && cp "$W/src/$f/$b" "$st/share/doc/$f.$b"; done; done
-  { echo "Slurm $SLURM, $( [[ $1 == *-patched ]] && echo patched || echo stock)"; echo "built for $PREFIX on $(. /etc/os-release; echo "$PRETTY_NAME"), $(ldd --version | head -1), $(gcc --version | head -1), $(date -u +%FT%TZ)"
-    echo "sources (name sha256 URL):"; sed '/^$/d; s/^/  /' <<<"$SOURCES"; if [[ $1 == *-patched ]]; then echo "patches (sha256 name):"; (cd "$here/patches" && sha256sum *.patch | sed 's/^/  /'); else echo "patches: none"; fi
+  { echo "Slurm $SLURM, $([[ -n $STOCK ]] && echo stock || echo "patched, SAVE_MAX_WAIT=0")"; echo "built for $PREFIX on $(. /etc/os-release; echo "$PRETTY_NAME"), $(ldd --version | head -1), $(gcc --version | head -1), $(date -u +%FT%TZ)"
+    echo "sources (name sha256 URL):"; sed '/^$/d; s/^/  /' <<<"$SOURCES"; if [[ -z $STOCK ]]; then echo "patches (sha256 name):"; (cd "$here/patches" && sha256sum *.patch | sed 's/^/  /'); else echo "patches: none"; fi
     echo "The sources above, the patches and build-slurm.sh are the complete source of this tree."; } > "$st/BUILD-INFO"
-  [[ $1 != *-patched ]] || cp -r "$here/patches" "$st/share/doc/slurm.patches"
+  [[ -n $STOCK ]] || cp -r "$here/patches" "$st/share/doc/slurm.patches"
   # checks: every library found inside the tree or in glibc, and no path of the build
   while IFS= read -r f; do [[ $(head -c4 "$f" | tail -c3) == ELF ]] || continue
     r=$(env -u LD_LIBRARY_PATH ldd "$f" 2>&1 | grep -vE "linux-vdso|/lib64/ld-linux|statically linked|=> (/usr)?/lib/x86_64-linux-gnu/(libc|libm|libdl|libpthread|librt|libresolv|libutil)\.so\.[0-9]+ |=> $st/|=> $W/stage-") || true
@@ -161,7 +167,5 @@ build() { local name=$1; say "slurm: make ($name)"; run "slurm-make-$name" make 
   run "slurm-finish-$name" finish "$name"; grep -E "^note|^highest" "$W/log/slurm-finish-$name.log" || true
   say "$name: $(du -s --apparent-size -BK "$OUT/$name" | cut -f1) in $(find "$OUT/$name" -type f | wc -l) files -> $OUT/$name"; }
 say "slurm: configure"; run slurm-configure slurm_configure
-if [[ $VARIANT != patched ]]; then build "slurm-$SLURM"; fi
-if [[ $VARIANT != stock ]]; then say "slurm: patch"; cd "$W/src/slurm"; for p in "$here"/patches/*.patch; do run "patch-${p##*/}" patch -p1 --fuzz=0 < "$p"; done
-  build "slurm-$SLURM-patched"; fi
+build "slurm-$SLURM"
 say "done"
