@@ -57,6 +57,7 @@ class Head:
         self.quick_ends = 0
         self.seen = 0                   # when the broker last had a complete look, and found nothing
         self.busy = time.time()
+        self.closing = False            # whether this head has asked for its own end
 
     # ------------------------------------------------------------ the state directory
     def lock(self):
@@ -176,24 +177,37 @@ class Head:
         return time.time() - self.busy
 
     def close(self):
-        """Ask for the end of this pod. No job can come in this moment: jobs come
-        from the shell, where nobody is, or from another job, and there is none."""
+        """Ask for the end of this pod. A job can still come until slurmctld ends: see leave()."""
         log("idle: closing")
+        self.closing = True
         try:
             trouble = self.kube.scale(self.cluster["name"] + "-head", 0)
-        except kube.Trouble as e:
+            self.closing = not trouble
+        except kube.Trouble as e:                       # perhaps it was done all the same
             trouble = str(e)
         if trouble:
             log("cannot close:", trouble)
         self.busy = time.time()                         # do not ask again at once
 
     def leave(self):
-        """Kubernetes ends this pod. If nothing is left to do, the next head may take another workspace."""
+        """Kubernetes ends this pod. If nothing is left to do, the next head may take another workspace.
+        If a job has come after this head asked for its end, there has to be a next one, or the job
+        would wait until the user comes back. When somebody else wanted the end, it stays at that."""
         time.sleep(max(0, self.started + SURE - time.monotonic()))      # a slurmctld that has just started may wrongly say that there are no jobs
+        done = False
         with contextlib.suppress(slurm.Away):
-            if not any(set(j["job_state"]) & LIVE - {"COMPLETING"} for j in slurm.show("job")):
-                conf.write(self.data + "/workspace", "")
+            done = not any(set(j["job_state"]) & LIVE - {"COMPLETING"} for j in slurm.show("job"))
+        if done:
+            conf.write(self.data + "/workspace", "")
         self.stop_slurmctld()
+        if self.closing and not done:
+            log("a job has come while this head was closing: asking for another head")
+            try:
+                trouble = self.kube.scale(self.cluster["name"] + "-head", 1)
+            except kube.Trouble as e:
+                trouble = str(e)
+            if trouble:
+                log("cannot ask for another head:", trouble)
 
     # ------------------------------------------------------------ the broker, in a thread of its own
     def broke(self):

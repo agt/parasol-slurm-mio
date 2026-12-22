@@ -206,8 +206,11 @@ would hold the job. A line in the rules prevents that.
 
 **Closing.** The head closes after half an hour in which there was no job and no
 process in the shell besides its own. The shell's container touches a file every ten
-seconds while there is one. No job can come while the head closes, because jobs come
-only from the shell or from another job.
+seconds while there is one. A job can still come in the moment in which the head closes,
+from somebody who has just opened the shell. So the head looks once more before it ends,
+and asks for a new head if there is a job. It does so only when it closes by itself, not
+after `slurm-mio --stop`. What is left is the instant between that look and the end of
+`slurmctld`.
 
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then

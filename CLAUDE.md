@@ -114,8 +114,9 @@ found is fixed together with the test that shows it.
 - **The two containers fail apart.** A program in the shell that takes too much memory must not end `slurmctld`, and the
   shell goes on when `slurmctld` ends. So nothing of ours that jobs need may run in the shell's container, and the pod has
   no `shareProcessNamespace`: `pkill -u $USER` in the shell would reach `slurmctld`.
-- **No job comes while the head closes.** Jobs come from the shell or from another job, and it closes only when there is
-  nobody in the one and none of the other. If jobs can ever come from elsewhere, closing needs a second look.
+- **A job that comes while the head closes gets a new head.** The head closes when there is no job and nobody in the shell,
+  but somebody can type `slurm-mio sbatch` in just that moment. So `leave` looks again, and asks for a pod if there is a job.
+  It does so only if the head wanted to close by itself (`closing`): after `--stop` nobody wants another one.
 - **The shell has no variable `SLURM_MIO_*`.** Jobs get its environment, and there these names are the job pod's own.
 - **Files are written whole or not at all**: a new file, then a rename (`conf.write`).
 - `slurmctld` and the shell use the pod's host name (`local_conf`). All other pods reach the head by the Service, an

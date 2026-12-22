@@ -153,6 +153,31 @@ class End(Base):
         self.assertEqual(self.leave(head.slurm.Away("no answer")), "ORG_A\n")
         self.assertEqual(self.leave(["COMPLETED"]), "")
 
+    def test_a_job_that_comes_while_it_closes_gets_a_new_head(self):
+        """Somebody has typed sbatch in the shell in just that moment."""
+        lost = head.kube.Trouble("no answer")
+        for answer, by_itself, jobs, asked in (("", True, ["PENDING"], [1]), ("", True, ["COMPLETED"], []), ("", True, head.slurm.Away("no answer"), [1]),
+                                               (lost, True, ["PENDING"], [1]),                      # it may have been done all the same
+                                               ("forbidden", True, ["PENDING"], []),                # then somebody else has ended it
+                                               ("", False, ["PENDING"], [])):                       # slurm-mio --stop, or kubectl, or a machine that is emptied
+            with self.subTest(answer=answer, by_itself=by_itself, jobs=jobs):
+                self.head.closing = False
+                self.head.kube = mock.Mock()
+                self.head.kube.scale.side_effect = [answer]
+                if by_itself:
+                    self.head.close()
+                self.head.kube.scale = mock.Mock(return_value="")
+                with mock.patch.object(self.head, "stop_slurmctld") as stop:
+                    self.head.kube.scale.side_effect = lambda *_: stop.assert_called_once() or ""   # or a job could still come after the look
+                    self.leave(jobs)
+                self.assertEqual([c.args for c in self.head.kube.scale.call_args_list], [("c-head", n) for n in asked])
+
+    def test_it_ends_also_when_there_can_be_no_new_head(self):
+        self.head.closing = True
+        for answer in {"return_value": "forbidden"}, {"side_effect": head.kube.Trouble("no answer")}:
+            self.head.kube = mock.Mock(scale=mock.Mock(**answer))
+            self.assertEqual(self.leave(["PENDING"]), "ORG_A\n")
+
     def test_a_job_that_is_being_cleared_away_is_over(self):
         self.assertEqual(self.leave(["COMPLETING"]), "")
 
