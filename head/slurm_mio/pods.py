@@ -11,7 +11,7 @@ DNS = "cluster.local"
 
 
 def job_manifest(name, sid, shape, marks, cluster, settings, features):
-    """"sid" is the Slurm job, "marks" what submit.py stored with it."""
+    """"sid" is the Slurm job, "marks" what job_submit.lua stored with it."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
     if gpu_class := marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
@@ -25,14 +25,16 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     if shape.gpus:
         limits["nvidia.com/gpu"] = requests["nvidia.com/gpu"] = str(shape.gpus)
     scripts = f"{cluster['data']}/job/{cluster['version']}"
+    image = marks.get("image") or cluster["image"]
     env = {"USER": cluster["user"], "SHELL": "/bin/bash", "SLURM_MIO_DATA": cluster["data"], "SLURM_MIO_NODE": node,
            "SLURM_MIO_PODS": shape.pods, "SLURM_MIO_GPUS": shape.gpus, "SLURM_MIO_GPU_TYPE": shape.gpu_type, "SLURM_MIO_JOB": sid,
+           "PARASOL_IMAGE": image,
            **settings["job_env"]}
     if not shape.gpus:          # some images ask for all GPUs of the machine, and get them, also those of others
         env["NVIDIA_VISIBLE_DEVICES"] = "void"
     container = {
         "name": "job",
-        "image": marks.get("image") or settings["default_image"],
+        "image": image,
         "imagePullPolicy": "IfNotPresent",
         "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", f"{scripts}/node-entry.sh"],
         "env": [{"name": k, "value": str(v)} for k, v in env.items()],

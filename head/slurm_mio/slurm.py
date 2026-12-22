@@ -1,15 +1,12 @@
 """Slurm's own commands, as the head uses them."""
 import json
 import os
-import re
 import socket
 import subprocess
 import time
 
 PREFIX = os.environ.get("SLURM_PREFIX", "/opt/slurm")
 PORT = int(os.environ.get("SLURMCTLD_PORT", 6817))
-# What Slurm's commands say when slurmctld went away under them
-LOST = re.compile(r"Connection reset by peer|Unable to contact slurm controller|Socket timed out|Zero Bytes were transmitted|Connection refused")
 
 
 class Away(Exception):
@@ -56,18 +53,3 @@ def show(what, name=None, env=None):
         return answer[what + "s"]
     except (ValueError, KeyError) as e:
         raise Away(f"scontrol show {what}: not a proper answer ({e})") from None
-
-
-def jobs_of(token, env=None):
-    """The IDs of the jobs that the request with this token made, an array as
-    one ID. Raises Away if nobody can tell."""
-    rc, out, err = run("scontrol", "-o", "show", "jobs", env=env)
-    if rc:
-        raise Away(err.strip())
-    found = []
-    for line in out.splitlines():
-        if re.search(rf"\bExtra=tok={re.escape(token)}\b", line):
-            job = (re.search(r"\bArrayJobId=(\d+)", line) or re.match(r"JobId=(\d+)", line)).group(1)
-            if job not in found:
-                found.append(job)
-    return found

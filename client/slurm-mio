@@ -1,140 +1,171 @@
 #!/bin/bash -p
-# One script behind the names sbatch, squeue, scancel, scontrol, sinfo, srun,
-# salloc, sattach and sstat (bin/), in every pod of the user.
+# slurm-mio: a shell in the user's own Slurm, which it starts if it does not run.
+# sbatch, squeue, srun and the others are typed there. It needs bash and kubectl.
 #
-# It sees to it that the user's Slurm runs, and starts its head pod if there is
-# none. The command itself belongs to job/typed.sh, in the version that this
-# head has put into the user's directory. So what is installed here can be older
-# or newer than the head. This script knows no Slurm option. It needs bash and
-# kubectl.
+#   slurm-mio                     a shell
+#   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
+#   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
+#                                 the last job has ended and the last shell was left
+#   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
+#   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
 #
-# "slurm-mio start" only starts the head, for the pods of jobs that have lost it.
+# The head is one pod with two containers: "slurmctld" has the controller and
+# the broker, "shell" is for the user (head.json). A Deployment keeps it alive.
 #
 # client.conf beside it sets
-#   CLUSTER    name of the user's Slurm; the names of the objects in MANIFEST are made from it
-#   DATA       its directory
-#   MANIFEST   the Kubernetes objects to create, with @NAMES@ to fill in
-#   IMAGE      of the head
-# and may set user, NAMESPACE and WORKSPACE (in the pods of jobs, and for tests).
+#   CLUSTER      name of the user's Slurm; the names of the objects in MANIFEST are made from it
+#   MANIFEST     the Kubernetes objects, with @NAMES@ to fill in
+#   IMAGE        of the shell, if the user names none
+#   HEAD_IMAGE   of the controller
+#   SLURM        where the pods have Slurm
+# and may set user, NAMESPACE and WORKSPACES (for tests).
 
-# Print the program that goes on with the command. As this is a function whose
-# output is caught, no variable of it takes the place of one that the user has
-# exported.
-main() {
-    trap 'exit 130' INT                     # or bash goes on if kubectl has an ordinary exit status after Ctrl-C
-    umask 077
-    name=${0##*/} here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-    PATH=$PATH:/opt/k8s-support/bin
-    account=/var/run/secrets/kubernetes.io/serviceaccount
-    WORKSPACE="" NAMESPACE=$(cat $account/namespace 2>/dev/null || id -un) user=$(id -un 2>/dev/null) || user=$NAMESPACE
-    [[ ! -e $account/token ]] || export KUBECONFIG=/dev/null        # kubectl as this pod, not with a file that may be for another cluster
-    source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
-    [[ $name != slurm-mio || ${1:-} == start ]] || die "call this script by the name of a Slurm command"
-    [[ -d ${DATA%/*} ]] || die "there is no directory ${DATA%/*} here, where your Slurm keeps its files"
-
-    check_place
-    answers || { start_head; check_place; }
-    [[ $name != slurm-mio ]] || return 0
-    ls "$DATA" "$DATA/job" > /dev/null 2>&1         # or NFS goes on saying for a while that a new file does not exist
-    [[ -x $DATA/job/current/typed.sh ]] || die "your Slurm runs, but its programs are not in $DATA/job"
-    echo "$DATA/job/current/typed.sh"
-}
+name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+user=$(id -un) NAMESPACE=$user
+WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
+source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
+head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
 
 say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
-k() { kubectl -n "$NAMESPACE" "$@" < /dev/null; }
+k() { kubectl -n "$NAMESPACE" "$@"; }
 
-# ---------------------------------------------------------------------------
-# The workspace is the home directory of the pods that run in it. So a path
-# means the same in this pod and in the jobs only if both are in the same one.
-# The head keeps the one that it started in, while there are jobs.
-# ---------------------------------------------------------------------------
-check_place() {
-    local theirs
-    [[ -n $WORKSPACE ]] || WORKSPACE=$(sed -n 's/^dsmlp\/course="\(.*\)"$/\1/p' /etc/podinfo/labels 2>/dev/null)
-    [[ -n $WORKSPACE ]] || WORKSPACE=$(cat "/tmp/$CLUSTER/workspace" 2>/dev/null)
-    if [[ -z $WORKSPACE ]]; then
-        WORKSPACE=$(k get pod "$HOSTNAME" -o 'jsonpath={.metadata.labels.dsmlp/course}') || die "cannot find out which workspace this pod is in"
-        [[ -n $WORKSPACE ]] || die "this pod is in no workspace, and Slurm needs one. Type the command in a pod that has one; \"workspace --list\" on dsmlp-login shows yours"
-        mkdir -p "/tmp/$CLUSTER" && echo "$WORKSPACE" > "/tmp/$CLUSTER/workspace"
+workspace="" image="" stop=""
+while [[ ${1:-} == -* ]]; do
+    case $1 in
+        -w|--workspace) workspace=${2:?a name has to follow $1} chosen=1; shift ;;
+        -i|--image)     image=${2:?a name has to follow $1}; shift ;;
+        --stop)         stop=1 ;;
+        --)             shift; break ;;
+        -h|--help)      sed -n '2,/^#$/!{/^#   /s/^# *//p}' "$0" | head -8; exit ;;
+        *)              die "there is no option $1. See $name --help" ;;
+    esac
+    shift
+done
+
+# The directory to start in: this one, if the pods have it. They show the workspace as the home directory
+directory=""
+for here_now in "$PWD" "$(pwd -P)"; do
+    [[ $here_now =~ $WORKSPACES ]] || continue
+    if [[ -z $workspace || $workspace == "${BASH_REMATCH[2]}" ]]; then
+        workspace=${BASH_REMATCH[2]} directory=${BASH_REMATCH[3]#/} chosen=1
     fi
-    theirs=$(cat "$DATA/workspace" 2>/dev/null)             # empty when the last head closed with nothing left to do
-    [[ -z $theirs || $theirs == "$WORKSPACE" ]] || die "your Slurm works in the workspace $theirs, and this pod is in $WORKSPACE. Type the command in a pod of $theirs.
-    Your Slurm closes when it has had no jobs for half an hour. Then it can start in another workspace"
-}
+    break
+done
+[[ -n $workspace ]] || workspace=${K8S_COURSE-$(cat ~/.dsmlp-default-workspace 2>/dev/null)}
 
 # ---------------------------------------------------------------------------
 # The head
 # ---------------------------------------------------------------------------
-# Its Service has a name from the first start on. Before that nobody should ask DNS for it, which would keep the answer "no such name" for a while
-answers() {
-    address=$(sed -n 's/^SlurmctldHost=.*(\(.*\))$/\1/p' "$DATA/slurm.conf" 2>/dev/null)
-    [[ -n $address ]] && timeout 2 "$BASH" -pc ": < /dev/tcp/$address/${SLURMCTLD_PORT:-6817}" 2>/dev/null
+# What runs, or ran last: the number of heads that there should be, its workspace and its image
+look() {
+    local state
+    state=$(k get deployment "$head" --ignore-not-found \
+        -o jsonpath='{.spec.replicas}|{.spec.template.metadata.labels.dsmlp/course}|{.spec.template.spec.containers[?(@.name=="shell")].image}') || die "cannot reach Kubernetes"
+    IFS='|' read -r wanted its_workspace its_image <<< "$state"
 }
 
-# Delete the head's Job, but only this very one, not a new one of that name.
-delete_job() {
-    printf '{"kind":"DeleteOptions","apiVersion":"v1","propagationPolicy":"Background","preconditions":{"uid":"%s"}}' "$1" |
-        kubectl delete --raw "/apis/batch/v1/namespaces/$NAMESPACE/jobs/$CLUSTER-head" -f - > /dev/null 2>&1
+# Set pod to the head that is ready, if there is one
+ready_pod() {
+    local this gone ready
+    pod=""
+    while IFS='|' read -r this gone ready; do
+        [[ -n $this && -z $gone && $ready == True ]] && pod=$this
+    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.deletionTimestamp}|{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null)
+    [[ -n $pod ]]
 }
 
-# Return when the head answers. The name of its Job is the lock: of ten callers
-# one creates it, and nine are told that it exists.
-start_head() {
-    local state uid gone ended active ending failed ready why parent limit=${START_LIMIT:-300} since=$SECONDS away="" deaf="" told="" failures=0 refused=0
-    local labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
-    command -v kubectl > /dev/null || die "your Slurm does not run, and this pod has no kubectl to start it"
-    while (( SECONDS - since < limit )); do
-        read -r _ _ _ parent _ < "/proc/$BASHPID/stat"
-        [[ $parent == "$$" ]] || exit                       # the command itself was killed: hold its pipes no longer
-        if ! state=$(k get job "$CLUSTER-head" --ignore-not-found \
-            -o jsonpath='job|{.metadata.uid}|{.metadata.deletionTimestamp}|{.status.conditions[?(@.status=="True")].type}|{.status.active}|{.status.terminating}|{.status.failed}|{.status.ready}' 2>&1); then
-            away=${away:-$SECONDS}
-            (( SECONDS - away < limit / 25 )) || die "cannot reach Kubernetes: $(tail -n 1 <<< "$state")"
-            sleep 2; continue
-        fi
-        away=""
-        [[ $state == *'job|'* ]] || state=""
-        IFS='|' read -r uid gone ended active ending failed ready <<< "${state##*job|}"
-        if [[ -z $uid ]]; then
-            [[ -n $told ]] || { [[ -t 2 ]] && say "starting your Slurm"; told=1; }
-            create_head
-        elif [[ -n $gone ]]; then
-            :                                               # wait until it is gone
-        elif [[ $ended == *Complete* || $ended == *Success* || $ended == *Fail* ]]; then
-            delete_job "$uid"
-        elif (( ${ready:-0} > 0 )); then
-            answers && return
-            deaf=${deaf:-$SECONDS}
-            [[ -n $address ]] && why="this pod does not reach it at $address" || why="its files are not in $DATA"
-            (( SECONDS - deaf < limit / 5 )) || die "your Slurm runs, but $why"
-        elif (( ${active:-0} + ${ending:-0} == 0 && ${failed:-0} > 0 )); then
-            why=$(k get pods -l "$labels" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].state.terminated.message}{"\n"}{end}' 2>/dev/null | grep . | tail -n 5)
-            [[ -n $why ]] && (( ++failures >= 3 )) && die "your Slurm does not start: $why"
-            delete_job "$uid"                               # Kubernetes would wait longer each time before it tries again
-        else
-            k wait "job/$CLUSTER-head" --for='jsonpath={.status.ready}=1' --timeout=3s > /dev/null 2>&1 && continue
-        fi
-        sleep 0.5
-    done
-    die "your Slurm did not start within $limit seconds. $(k get pods -l "$labels" 2>&1 | tail -n 3)
-$(k get events --field-selector "involvedObject.name=$CLUSTER-head,type=Warning" -o jsonpath='{.items[-1:].message}' 2>/dev/null)"
-}
-
-create_head() {
-    local text new error
+create() {
+    local text error
     text=$(<"$MANIFEST") || die "cannot read $MANIFEST"
-    text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user}
-    text=${text//@UID@/$(id -u)} text=${text//@WORKSPACE@/$WORKSPACE} text=${text//@IMAGE@/$IMAGE}
-    # The pods of jobs start a lost head from this copy
-    [[ $MANIFEST == "$DATA/head.json" ]] || { mkdir -p "$DATA" && new=$(mktemp "$DATA/head.json.XXXXXX") && echo "$text" > "$new" && mv "$new" "$DATA/head.json"; } || die "cannot write to $DATA"
-    error=$(kubectl -n "$NAMESPACE" create -f - <<< "$text" 2>&1 > /dev/null | grep -v AlreadyExists)
-    [[ -n $error ]] || return 0
-    if (( ++refused >= 5 )) || grep -q 'denied the request\|is invalid\|(Forbidden)' <<< "$error"; then
-        die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
-    fi
+    text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user} text=${text//@WORKSPACE@/$workspace}
+    text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM}
+    # A second try, for when somebody else has just made the same
+    error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
 }
 
-_slurm_mio=$(main "$@") || exit
-[[ -n $_slurm_mio ]] || exit 0                              # "slurm-mio start"
-exec "$_slurm_mio" "${0##*/}" "$@"
+# Why there is no head yet. Sets why, and hopeless if waiting does not help. A pod of a try before may still be there, on its way out
+explain() {
+    local kind text gone="" waits=""
+    why=$(k get deployment "$head" -o jsonpath='{.status.conditions[?(@.type=="ReplicaFailure")].message}' 2>/dev/null) hopeless=$why
+    [[ -z $why ]] || return
+    while IFS='|' read -r kind text; do
+        case $kind in
+            pod)                gone=$text ;;
+            waits)              waits=$text
+                                [[ -z $gone && $text == *": "@(ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError)": "* ]] && why=$text hopeless=1 ;;
+            # So often it has ended, and why. One that has run before comes back by itself
+            [2-9]|[1-9][0-9]*)  [[ -z $gone && -z $hopeless && -n $text && $waits == *": CrashLoopBackOff: "* ]] && why=$text hopeless=$made ;;
+            place)              [[ -n $gone || -n $why ]] || why=$text ;;
+        esac
+    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
+}
+
+start() {
+    local limit=${START_LIMIT:-300} since=$SECONDS told="" made=""
+    look
+    if (( ${wanted:-0} )); then
+        # What was only taken from the default does not have to fit
+        [[ -z $chosen || $workspace == "$its_workspace" ]] || die "your Slurm runs in the workspace $its_workspace, and not in $workspace. To change that, first close it with: $name --stop"
+        [[ -z $image || $image == "$its_image" ]] || die "your Slurm runs with the image $its_image. To change that, first close it with: $name --stop"
+        [[ $workspace == "$its_workspace" ]] || say "your Slurm runs in the workspace $its_workspace"
+    else
+        [[ -n $workspace ]] || die "you have no default workspace, and Slurm needs one. See \"workspace --list\", then name one: $name --workspace NAME"
+        image=${image:-$IMAGE} made=1
+        [[ -t 2 ]] && say "starting your Slurm in the workspace $workspace"
+        create
+    fi
+    until ready_pod; do
+        explain
+        if [[ -n $hopeless ]] || (( SECONDS - since >= limit )); then
+            [[ -z $made ]] || k scale deployment "$head" --replicas=0 > /dev/null 2>&1
+            die "your Slurm does not start${why:+: $why}"
+        fi
+        [[ -z $why || $why == "$told" ]] || { say "waiting: $why"; told=$why; }
+        k wait pod -l "$labels" --for=condition=Ready --timeout=3s > /dev/null 2>&1 || sleep 0.5
+    done
+}
+
+# Become the words after the options, in the shell's container and in the right directory. To be called in a subshell
+run() {
+    local streams=(-i) term=""
+    [[ -t 0 && -t 1 ]] && streams=(-i -t) term=${TERM:-dumb}
+    # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew
+    exec kubectl -n "$NAMESPACE" exec "${streams[@]}" -c shell "$pod" -- /opt/k8s-support/bin/initenv-createhomedir.sh /bin/bash -c \
+        'echo $$ > "/tmp/session.$1"; PATH=$2:$PATH; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 4; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$@"
+}
+
+# The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,
+# or an srun with its job and its GPUs. A second stream beside it says every 20 seconds that this side is still here. When
+# that ends without a word, or is silent for 90 seconds, all of the session gets a HUP. tmux and nohup survive that, as usual
+run_while_here() {
+    local rc beat beater left="" pid
+    exec {beat}> >(k exec -i -c shell "$pod" -- /bin/bash -c \
+        'while read -r -t 90 word; do [[ $word != end ]] || exit; done; pkill -HUP -s "$(< "/tmp/session.$1")"' slurm-mio "$session" > /dev/null 2>&1)
+    ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
+    beater=$!
+    # In the background, so that a signal to this script counts at once. It means that this side goes
+    ( run "$@" ) <&0 {beat}>&- &
+    pid=$!
+    trap 'left=130; kill $pid' INT; trap 'left=143; kill $pid' TERM; trap 'left=129; kill $pid' HUP
+    while :; do wait $pid; rc=$?; kill -0 $pid 2> /dev/null || break; done
+    kill $beater 2> /dev/null
+    [[ -n $left ]] || ( trap '' PIPE; echo end >&"$beat" ) 2> /dev/null
+    exec {beat}>&-
+    return "${left:-$rc}"
+}
+session=$$.$RANDOM$RANDOM
+
+if [[ -n $stop ]]; then
+    look
+    (( ${wanted:-0} )) || { say "your Slurm does not run"; exit 0; }
+    directory=""
+    ready_pod && jobs=$(run squeue -h -o %A < /dev/null) || die "your Slurm does not answer, so nobody knows whether it has jobs. To close it all the same: kubectl scale deployment $head --replicas=0"
+    [[ -z $jobs ]] || die "your Slurm has jobs: $(paste -sd' ' <<< "$jobs"). Cancel them first, or wait for their end"
+    k scale deployment "$head" --replicas=0 > /dev/null || exit
+    k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
+    exit
+fi
+
+start
+run_while_here "${@:-bash}"

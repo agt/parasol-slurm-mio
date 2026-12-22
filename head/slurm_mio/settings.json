@@ -1,5 +1,4 @@
 {
-    "default_image": "ghcr.io/ucsd-ets/scipy-ml-notebook:stable",
     "gpu_classes": ["small", "medium", "large", "xlarge"],
     "gpu_types": ["1080", "1080ti", "2080ti", "a30", "a5000", "a100", "h100", "l40s", "rtxtitan"],
     "gpu_type_class": {"a5000": "medium", "h100": "medium", "l40s": "large"},

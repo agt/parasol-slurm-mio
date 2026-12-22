@@ -1,0 +1,156 @@
+"""PARASOL's rules for submitted jobs: head/slurm_mio/job_submit.lua. Needs a lua
+of version 5.3 or 5.4. Slurm itself is not here: the job is a Lua table with the
+fields that Slurm fills in, as seen with Slurm 26.11.1."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from slurm_mio import conf
+
+LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
+SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
+# Slurm's own functions, and the job as text afterwards
+AROUND = """
+slurm = {SUCCESS = 0, ERROR = -1}
+function slurm.log_user(...) print("say " .. string.format(...)) end
+%s
+local job = %s
+print("rc " .. slurm_job_submit(job, {}, 1000))
+for k, v in pairs(job) do if type(v) ~= "table" and k ~= "script" then print("job " .. k .. "=" .. tostring(v)) end end
+for k, v in pairs(job.environment or {}) do print("env " .. k .. "=" .. v) end
+"""
+
+
+def lua(value):
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"[{json.dumps(k)}] = {lua(v)}" for k, v in value.items()) + "}"
+    return json.dumps(value)
+
+
+@unittest.skipUnless(LUA, "no lua here: the rules were not tested")
+class Rules(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__)))         # not in /tmp, which a pod has for itself
+        self.addCleanup(home.cleanup)
+        self.home = home.name
+
+    def submit(self, script="#!/bin/bash\n", **job):
+        """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc."""
+        job = {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
+        r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules(SETTINGS), lua(job)), capture_output=True, text=True)
+        self.assertEqual(r.stderr, "")
+        said, after, env, rc = [], {}, {}, None
+        for line in r.stdout.splitlines():
+            kind, _, rest = line.partition(" ")
+            if kind == "say":
+                said.append(rest)
+            elif kind == "rc":
+                rc = int(rest)
+            else:
+                name, _, value = rest.partition("=")
+                (after if kind == "job" else env)[name] = value
+        after["environment"] = env
+        return rc == 0, after, said
+
+    def refused(self, **job):
+        ok, _, said = self.submit(**job)
+        self.assertFalse(ok, job)
+        return said[-1]
+
+    def accepted(self, **job):
+        ok, after, said = self.submit(**job)
+        self.assertTrue(ok, said)
+        return after, said
+
+
+class Marks(Rules):
+    def test_an_ordinary_job(self):
+        for script in "#!/bin/bash\n", None:
+            job, said = self.accepted(script=script)
+            self.assertEqual((job["partition"], job["extra"], job["admin_comment"], said), ("batch", "", " ", []))
+
+    def test_what_is_for_the_broker(self):
+        job, said = self.accepted(partition="medium", container="ghcr.io/x/y:z", qos="low", tres_per_job="gres/gpu:1")
+        self.assertEqual((job["partition"], job["extra"], said), ("batch", "image=ghcr.io/x/y:z class=medium prio=low", []))
+        self.assertEqual((job["container"], job["qos"]), ("", ""))         # or Slurm would look for a directory of that name, and for an account
+
+    def test_foreign_partition(self):
+        job, said = self.accepted(partition="gpu-a100,long")
+        self.assertEqual((job["partition"], job["extra"]), ("batch", ""))
+        self.assertEqual(said, ["note: ignoring --partition=gpu-a100,long: PARASOL has no partition of that name, only GPU classes: small medium large xlarge"])
+        job, said = self.accepted(partition="long,large,small", tres_per_job="gres/gpu:1")
+        self.assertEqual((job["extra"], len(said)), ("class=large", 1))
+        self.assertFalse(self.accepted(partition="large,large", tres_per_job="gres/gpu:1")[1])
+        self.assertEqual(self.accepted(partition="pods")[0]["partition"], "batch")         # the broker's own
+
+    def test_priority_in_a_script(self):
+        """sbatch drops this one without a word."""
+        for line, extra in ("#SBATCH --priority=low", "prio=low"), ("#SBATCH -n 1 --priority low # x", "prio=low"), ("#SBATCH --priority=lower", ""), ("# --priority=low", ""):
+            with self.subTest(line):
+                self.assertEqual(self.accepted(script=f"#!/bin/bash\n{line}\ntrue\n")[0]["extra"], extra)
+
+    def test_an_image_that_would_break_the_marks(self):
+        self.assertIn("cannot read --container=a b", self.refused(container="a b"))
+
+    def test_extra(self):
+        job, said = self.accepted(extra="gang=x")
+        self.assertEqual((job["extra"], said), ("", ["note: ignoring --extra: PARASOL uses it itself"]))
+
+    def test_a_percent_sign_in_what_was_typed(self):
+        self.assertIn("ignoring --partition=%d%s", self.accepted(partition="%d%s")[1][0])
+
+
+class Requests(Rules):
+    def test_models_in_small_letters(self):
+        for field, typed, given in (("tres_per_node", "gres/gpu:A5000:2", "gres/gpu:a5000:2"), ("tres_per_job", "gres/gpu:1080Ti:1,gres/gpu:a5000:1", "gres/gpu:1080ti:1,gres/gpu:a5000:1"),
+                                    ("tres_per_job", "gres/gpu:gpu:a5000:1", "gres/gpu:a5000:1"), ("tres_per_job", "gres/gpu:gpu:2", "gres/gpu:2"), ("tres_per_node", "gres/gpu:1080:1", "gres/gpu:1080:1"),
+                                    ("tres_per_node", "gres/gpu:a5000", "gres/gpu:a5000"), ("tres_per_node", "gres/gpu", "gres/gpu"), ("tres_per_task", "gres/gpu=1", "gres/gpu=1"),
+                                    ("tres_per_task", "gres/gpu:a5000=1", "gres/gpu:a5000=1"), ("tres_per_node", "gres/gpu:4", "gres/gpu:4")):
+            with self.subTest(typed):
+                self.assertEqual(self.accepted(**{field: typed})[0][field], given)
+
+    def test_an_unknown_model(self):
+        for field, typed, option in (("tres_per_job", "gres/gpu:k80:1", "--gpus"), ("tres_per_node", "gres/gpu:k80", "--gres"), ("tres_per_task", "gres/gpu:a5000=1,gres/gpu:k80=1", "--gpus-per-task")):
+            with self.subTest(typed):
+                self.assertEqual(self.refused(**{field: typed}), f"{option}: there is no GPU model k80 here. There are: 1080, 1080ti, a5000")
+
+    def test_a_class_without_a_gpu_gets_a_note(self):
+        self.assertIn("asks for no GPU", self.accepted(partition="medium")[1][0])
+        for field in ("tres_per_node", "tres_per_job", "tres_per_task", "tres_per_socket"):
+            self.assertFalse(self.accepted(partition="medium", **{field: "gres/gpu:1"})[1])
+
+    def test_all_the_memory(self):
+        self.assertIn("--mem=0", self.refused(min_mem_per_node=0))
+        self.accepted(min_mem_per_node=4096)
+
+
+class Directory(Rules):
+    """Slurm starts a job in /tmp if it does not have the directory, and the output is lost with the pod."""
+
+    def test_one_that_is_not_there(self):
+        self.assertIn("do not have the directory " + self.home + "/new", self.refused(work_dir=self.home + "/new"))
+        os.mkdir(self.home + "/new")
+        self.accepted(work_dir=self.home + "/new")
+
+    def test_one_of_the_pod_alone(self):
+        for directory in "/", "/tmp", "/tmp/x", "/scratch":
+            with self.subTest(directory):
+                self.assertIn(f"{directory} is a directory of this pod alone", self.refused(work_dir=directory))
+                self.assertIn("alone", self.refused(work_dir=directory, std_out="/tmp/o"))
+                self.accepted(work_dir=directory, std_out=self.home + "/o")
+                self.accepted(work_dir=directory, script=None)         # the output of srun comes back
+        self.assertIn("do not have the directory /tmpx", self.refused(work_dir="/tmpx"))
+
+
+class Export(Rules):
+    def test_no_login_environment(self):
+        """--export=NAME makes Slurm ask for one, which it cannot get here, and the job would be held."""
+        env = {"A": "1", "SLURM_GET_USER_ENV": "1"}
+        self.assertEqual(self.accepted(environment=env)[0]["environment"], {"A": "1", "SLURM_GET_USER_ENV": "0"})
+
+
+if __name__ == "__main__":
+    unittest.main()

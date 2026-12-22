@@ -1,10 +1,8 @@
-# Sourced by the scripts that run in the pods of jobs, and by typed.sh, which
-# also runs in the user's other pods. They run in any image, so they use bash
-# and the usual small tools only.
+# Sourced by the scripts that run in the pods of jobs. They run in any image, so
+# they use bash and the usual small tools only.
 
 DATA=$SLURM_MIO_DATA
 export SLURM_CONF=/tmp/slurm/conf/slurm.conf
-unset SLURM_SACK_SOCKET                     # sbatch passes on that of the pod where it was typed; here slurmd has one
 
 # Slurm comes from /opt/k8s-support, or from the image itself
 find_slurm() {

@@ -8,7 +8,7 @@ from slurm_mio import broker, conf, pods, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
-CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1"}
+CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image"}
 
 
 def n(value):
@@ -29,7 +29,7 @@ class FakeSlurm:
 
     def job(self, number, **more):
         j = dict(job_id=number, array_job_id=n(0), array_task_id=UNSET, array_task_string="", array_max_tasks=n(0), job_state=["PENDING"], partition="batch",
-                 hold=False, dependency="", eligible_time=n(0), state_reason="Resources", priority=n(1000 - number), extra=f"tok=t{number}", admin_comment="",
+                 hold=False, dependency="", eligible_time=n(0), state_reason="Resources", priority=n(1000 - number), extra="", admin_comment=" ",
                  restart_cnt=0, requeue=False, features="", submit_line="sbatch x.sh", start_time=n(0), time_limit=n(60), batch_flag=True,
                  tasks=n(1), cpus_per_task=n(1), cpus=n(1), memory_per_cpu=n(2048), memory_per_node=UNSET, tasks_per_node=n(0), node_count=n(1),
                  flags=["JOB_IMPLICIT_MAX_NODES"], minimum_cpus_per_node=n(1), tres_per_task="", tres_per_node="", tres_per_job="", tres_per_socket="",
@@ -238,9 +238,9 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        self.start(extra="tok=t1 image=ghcr.io/x/y:1 class=medium prio=low")
+        self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual((marks["tok"], marks["image"], marks["class"], marks["prio"], marks["gang"]), ("t1", "ghcr.io/x/y:1", "medium", "low", "slurm-1000-t1"))
+        self.assertEqual((marks["image"], marks["class"], marks["prio"], marks["gang"]), ("ghcr.io/x/y:1", "medium", "low", "slurm-1000-t1"))
 
     def test_a_pod_is_lost(self):
         gang = self.start()
@@ -347,7 +347,7 @@ class Life(World):
             self.assertEqual(self.kube.jobs, {}, job)
             self.assertIn(text, self.slurm.jobs["1000"]["admin_comment"])
         self.setUp()
-        self.slurm.job(1000, time_limit=n(2000), extra="tok=t prio=low")
+        self.slurm.job(1000, time_limit=n(2000), extra="prio=low")
         self.rounds()
         self.assertTrue(self.kube.jobs)
 
@@ -409,6 +409,12 @@ class Manifest(unittest.TestCase):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
         self.assertEqual((m["metadata"]["labels"]["dsmlp/course"], m["metadata"]["labels"]["gpu-class"]), ("ORG_A", "medium"))
         self.assertEqual((m["spec"]["nodeSelector"], m["spec"]["priorityClassName"], m["spec"]["containers"][0]["image"]), ({"gputype": "a30"}, "low", "img"))
+
+    def test_a_job_gets_the_image_of_the_shell(self):
+        """What is set up in the shell then works in the job. The job is told which image it has, for its TaskProlog."""
+        for marks, image in ({}, "shell-image"), ({"image": "img"}, "img"):
+            container = self.make(marks)["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual((container["image"], {e["name"]: e["value"] for e in container["env"]}["PARASOL_IMAGE"]), (image, image))
 
     def test_a_model_brings_its_class(self):
         def gpu_class(marks=None, **more):

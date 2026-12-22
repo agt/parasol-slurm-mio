@@ -1,8 +1,0 @@
-#!/bin/bash
-# Runs its command here, whose name is the first word without a dash
-tool=${0##*/}
-printf '%s\n' "$@" > "$FAKE/$tool.args"
-cat /proc/$$/environ > "$FAKE/$tool.env"
-grep SigIgn /proc/$$/status > "$FAKE/$tool.ignored"
-while [[ $1 == -* ]]; do shift; done
-exec "$@"

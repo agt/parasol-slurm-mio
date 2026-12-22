@@ -4,7 +4,6 @@ import json
 import os
 import re
 import unittest
-from unittest import mock
 
 from slurm_mio import conf, head, settings
 
@@ -84,18 +83,31 @@ class Manifest(unittest.TestCase):
                 prefix = name.upper().replace("-", "_")
                 self.assertFalse(prefix.startswith("SLURM"), f"the Service {name} would give {prefix}_SERVICE_HOST")
 
+    def containers(self, cluster="slurm-mio"):
+        deployment = next(i for i in self.items(cluster) if i["kind"] == "Deployment")
+        return {c["name"]: c for c in deployment["spec"]["template"]["spec"]["containers"]}
+
+    def env(self, container, cluster="slurm-mio"):
+        return {e["name"]: e.get("value") for e in self.containers(cluster)[container]["env"]}
+
     def test_the_head_is_told_the_name_of_its_service(self):
         for cluster in self.clusters():
-            container = next(i for i in self.items(cluster) if i["kind"] == "Job")["spec"]["template"]["spec"]["containers"][0]
-            env = {e["name"]: e.get("value") for e in container["env"]}
-            self.assertEqual([env.get("SLURM_MIO_SERVICE")], self.services(cluster))
+            self.assertEqual([self.env("slurmctld", cluster)["SLURM_MIO_SERVICE"]], self.services(cluster))
 
-    def test_a_manifest_from_before_names_no_service(self):
-        """It gave the Service the cluster's name, and a new head must still find that one."""
-        env = {"HOME": "/home/u", "USER": "u", "SLURM_MIO_CLUSTER": "slurm-mio", "SLURM_MIO_WORKSPACE": "ORG_A", "SLURM_MIO_NAMESPACE": "u"}
-        for given, found in (({"SLURM_MIO_SERVICE": "svc-slurm-mio"}, "svc-slurm-mio"), ({}, "slurm-mio")):
-            with mock.patch.dict(os.environ, {**env, **given}, clear=True):
-                self.assertEqual(head.Head().cluster["service"], found)
+    def test_the_two_containers_meet_in_one_directory(self):
+        """slurmctld says there who the user is, and leaves slurm.conf there. Without it no command in the shell works."""
+        for name in ("shell", "slurmctld"):
+            self.assertIn("/run/slurmctld", [m["mountPath"] for m in self.containers()[name]["volumeMounts"]])
+        self.assertEqual(self.env("shell")["SLURM_CONF"], head.SHARED + "/conf/slurm.conf")
+
+    def test_the_shell_has_no_variables_of_ours_that_jobs_would_get(self):
+        """A job gets the environment of the shell, and SLURM_MIO_* there would take the place of the job pod's own."""
+        self.assertFalse([n for n in self.env("shell") if n.startswith("SLURM_MIO_")])
+        self.assertEqual(self.env("shell")["PARASOL_IMAGE"], self.env("slurmctld")["SLURM_MIO_IMAGE"])
+
+    def test_the_shell_comes_first(self):
+        """That is where kubectl exec goes if nobody names a container."""
+        self.assertEqual(list(self.containers())[0], "shell")
 
 
 if __name__ == "__main__":

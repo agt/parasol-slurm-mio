@@ -1,61 +1,75 @@
 #!/usr/bin/env python3
-"""Stands in for kubectl. The only object is the Job of the head, in $FAKE/job:
-its uid, and "starting", "ready", "Complete" or "failed". The head itself is a
-thread of the test (see test_client.py)."""
+"""A kubectl that knows the head's Deployment and its pod, for test_client.py.
+What it has is in $FAKE as files. exec runs the command here. What goes wrong is
+ordered with files there: see World in test_client.py."""
 import json
 import os
-import signal
+import re
+import subprocess
 import sys
-import time
 
 FAKE = os.environ["FAKE"]
-JOB = f"{FAKE}/job"
-MISSING = "Unable to connect to the server: dial tcp 10.0.0.1:443: connect: connection refused"
 
 
-def read(path):
+def read(name, default=""):
     try:
-        with open(path) as f:
+        with open(f"{FAKE}/{name}") as f:
             return f.read()
     except FileNotFoundError:
-        return ""
+        return default
 
 
-args = sys.argv[3:] if sys.argv[1] == "-n" else sys.argv[1:]
-with open(f"{FAKE}/kubectl.log", "a") as f:
-    f.write(" ".join(args)[:200] + "\n")
-if os.path.exists(f"{FAKE}/no-kubernetes"):
-    sys.exit(MISSING)
-uid, _, state = read(JOB).partition(" ")
-if args[:2] == ["get", "job"]:
-    if uid:
-        print(f"job|{uid}||{state if state == 'Complete' else ''}|{int(state in ('starting', 'ready'))}|0|{int(state == 'failed')}|{int(state == 'ready')}")
-elif args[:2] == ["get", "pod"]:
-    print(read(f"{FAKE}/label"), end="")
-elif args[:2] == ["get", "pods"]:
-    print(read(f"{FAKE}/last-words") if "message" in args[-1] else "")
-elif args[:2] == ["get", "events"]:
-    print(read(f"{FAKE}/event"))
-elif args[0] == "create":
-    text = sys.stdin.read()
-    if refusal := read(f"{FAKE}/refusal"):
-        sys.exit(refusal)
-    try:
-        with open(JOB + f".{os.getpid()}", "w") as f:
-            f.write(f"uid{os.getpid()} " + (read(f"{FAKE}/next") or "starting"))
-        os.link(JOB + f".{os.getpid()}", JOB)               # of many at once, one creates it
-    except FileExistsError:
-        sys.exit('Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "test-head" already exists')
-    with open(f"{FAKE}/created", "a") as f:
+def write(name, text):
+    with open(f"{FAKE}/{name}", "w") as f:
         f.write(text)
-elif args[0] == "delete":
-    if json.load(sys.stdin)["preconditions"]["uid"] == uid:
-        os.remove(JOB)
+
+
+def take(name):
+    """The first line of a file, once."""
+    first, _, rest = read(name).partition("\n")
+    write(name, rest)
+    return first
+
+
+args = sys.argv[1:]
+assert args[:2] == ["-n", "u"], args
+args = args[2:]
+with open(FAKE + "/log", "a") as f:
+    f.write(json.dumps(args) + "\n")
+query = next((a[len("jsonpath="):] for a in args if a.startswith("jsonpath=")), "")
+deployment = json.loads(read("deployment", "null"))
+runs = deployment and deployment["spec"]["replicas"]
+if read("away"):
+    sys.exit("Unable to connect to the server: dial tcp: i/o timeout")
+if args[0] == "apply":
+    text = sys.stdin.read()
+    if refusal := take("refusal"):
+        sys.exit("Error from server: " + refusal)
+    write("deployment", json.dumps(next(i for i in json.loads(text)["items"] if i["kind"] == "Deployment")))
+elif args[0] == "scale":
+    deployment["spec"]["replicas"] = int(args[-1].partition("=")[2])
+    write("deployment", json.dumps(deployment))
+elif args[:2] == ["get", "deployment"]:
+    if "ReplicaFailure" in query:
+        print(read("replica-failure"), end="")
+    elif deployment:
+        spec = deployment["spec"]["template"]
+        print("|".join([str(runs), spec["metadata"]["labels"]["dsmlp/course"], next(c["image"] for c in spec["spec"]["containers"] if c["name"] == "shell")]), end="")
+elif args[:2] == ["get", "pods"]:
+    if "containerStatuses" in query:
+        print(read("trouble"))
+    elif "deletionTimestamp" in query:
+        for line in (take("pods") or "head-1||True").split(";") if runs else []:
+            print(line)
 elif args[0] == "wait":
-    signal.signal(signal.SIGINT, lambda *_: sys.exit(1))    # an ordinary exit status, as from the real one
-    until = time.monotonic() + 1                            # the real one waits for three seconds
-    while time.monotonic() < until and " ready" not in read(JOB):
-        time.sleep(0.05)
-    sys.exit(" ready" not in read(JOB))
+    sys.exit(0 if "--for=delete" in args else 1)
+elif args[0] == "exec":
+    at = args.index("--")
+    assert args[at - 3:at] == ["-c", "shell", "head-1"], args
+    command = args[at + 1:]
+    if command[0].endswith("/initenv-createhomedir.sh"):
+        command = command[1:]
+    child = subprocess.Popen(command, start_new_session=True)
+    sys.exit(child.wait())
 else:
-    sys.exit(f"fake kubectl: {args}")
+    sys.exit(f"kubectl: what is {args}?")

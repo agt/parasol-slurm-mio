@@ -1,8 +1,9 @@
-"""The life of the head pod: one slurmctld on the user's state directory behind
-a lock, the broker beside it, and a safe close when there is nothing to do.
+"""The controller's container in the head pod: one slurmctld on the user's state
+directory behind a lock, the broker beside it, and an end when there is nothing
+to do. The user types in the other container of the pod, the shell.
 
-Exit status 0: closed because idle, and the Kubernetes Job is complete.
-Anything else: Kubernetes makes a new pod.
+When this program ends, Kubernetes starts the container again, and the shell
+goes on. To close, it asks Kubernetes to have no head pod any more.
 """
 import contextlib
 import fcntl
@@ -22,11 +23,11 @@ from . import conf, kube, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
 LOCAL = "/tmp/slurm"
+SHARED = "/run/slurmctld"               # both containers of the pod have it: the socket on which slurmctld says who a user is, slurm.conf, and the sign that the shell is in use
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 JOB_SCRIPTS = os.environ.get("SLURM_MIO_JOB_SCRIPTS", os.path.join(PACKAGE, "../../job"))
-CLIENT = os.environ.get("SLURM_MIO_CLIENT", os.path.join(PACKAGE, "../../client/slurm-mio"))
 AGAIN = 75
-LAST_CALL = 5           # seconds in which a closing head still takes the jobs that are on their way
+SURE = 8                # seconds after its start in which slurmctld may give a wrong answer
 STATE = ("job_state", "node_state", "part_state", "resv_state", "trigger_state", "last_tres", "assoc_mgr_state", "assoc_usage", "qos_usage", "fed_mgr_state")
 
 
@@ -45,14 +46,15 @@ class Head:
             "name": env["SLURM_MIO_CLUSTER"], "workspace": env["SLURM_MIO_WORKSPACE"], "namespace": env["SLURM_MIO_NAMESPACE"],
             "user": env["USER"], "data": env.get("SLURM_MIO_DATA", self.home + "/private/.slurm-mio"),
             "job_prefix": env.get("SLURM_MIO_JOB_PREFIX", "slurm"), "version": script_version(),
-            # The manifest that made the Service gives its name. One older than SLURM_MIO_SERVICE gave it the cluster's name.
-            "service": env.get("SLURM_MIO_SERVICE", env["SLURM_MIO_CLUSTER"]),
+            "service": env["SLURM_MIO_SERVICE"],
+            "image": env["SLURM_MIO_IMAGE"],            # of the shell. A job that names no other gets the same, so that what is set up there works in the job
         }
         self.data = self.cluster["data"]
+        self.kube = kube.Kube(self.cluster["namespace"])        # the broker has one of its own: a connection is not for two threads
         self.stopping = threading.Event()
         self.ctld = None
         self.started = 0
-        self.restarts = 0
+        self.quick_ends = 0
         self.seen = 0                   # when the broker last had a complete look, and found nothing
         self.busy = time.time()
 
@@ -80,24 +82,29 @@ class Head:
         except FileNotFoundError:
             return ""
 
+    def right_place(self):
+        """Is this a pod in which a head can work? Returns what is wrong, for the user."""
+        if not os.path.isdir(os.path.dirname(self.data)):
+            return f"the controller's container has no directory {os.path.dirname(self.data)}. The webhook has to give both containers of the pod the user's directories"
+        if not os.access(slurm.PREFIX + "/sbin/slurmctld", os.X_OK):
+            return f"the controller's container has no Slurm in {slurm.PREFIX}"
+        return ""
+
+    def other_workspace(self):
+        """The last head may have been taken away before its jobs had ended. They know only their own workspace."""
+        theirs, ours = self.read("workspace"), self.cluster["workspace"]
+        if theirs and theirs != ours:
+            return f"your Slurm still has jobs in the workspace {theirs}. Start it there: slurm-mio --workspace {theirs}"
+        return ""
+
     def job_scripts(self):
-        """What runs in the user's other pods, in a directory for each version: a
-        job never runs with other scripts than those of the head that made its
-        pods. The commands that the user types take the "current" one."""
-        c = self.cluster
-        to = f"{self.data}/job/{c['version']}"
+        """What runs in the pods of jobs, in a directory for each version: a job
+        never runs with other scripts than those of the head that made its pods."""
+        to = f"{self.data}/job/{self.cluster['version']}"
         if not os.path.isdir(to):
             shutil.rmtree(to + ".new", ignore_errors=True)
-            shutil.copytree(JOB_SCRIPTS, to + ".new", symlinks=True)
-            shutil.copytree(PACKAGE, to + ".new/slurm_mio", ignore=shutil.ignore_patterns("__pycache__"))        # for sbatch, srun and salloc: typed.py
-            shutil.copy2(settings.FILE, to + ".new/slurm_mio/settings.json")
-            shutil.copy2(CLIENT, to + ".new/slurm-mio")
+            shutil.copytree(JOB_SCRIPTS, to + ".new")
             os.rename(to + ".new", to)
-        conf.write(to + "/client.conf", f"user={c['user']} CLUSTER={c['name']} NAMESPACE={c['namespace']} DATA={self.data} MANIFEST={self.data}/head.json WORKSPACE={c['workspace']}\n")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(self.data + "/job/current.new")
-        os.symlink(c["version"], self.data + "/job/current.new")
-        os.rename(self.data + "/job/current.new", self.data + "/job/current")
 
     def whole_state(self):
         """slurmctld does not read its *.old files by itself. Without job_state
@@ -114,13 +121,15 @@ class Head:
 
     # ------------------------------------------------------------ slurmctld
     def local_conf(self):
-        os.makedirs(LOCAL + "/conf", mode=0o700, exist_ok=True)
+        """What slurmctld reads, and the commands in the shell."""
+        os.makedirs(SHARED + "/conf", mode=0o700, exist_ok=True)
         for name in ("slurm.key", "cgroup.conf"):
-            shutil.copy2(f"{self.data}/{name}", f"{LOCAL}/conf/{name}")
+            shutil.copy2(f"{self.data}/{name}", f"{SHARED}/conf/{name}")
+        conf.write(SHARED + "/conf/job_submit.lua", conf.submit_rules(self.settings))
         # This pod's own name, not the Service's, which leads nowhere until Kubernetes has seen that slurmctld answers
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
-        conf.write(LOCAL + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
-        os.environ["SLURM_CONF"] = LOCAL + "/conf/slurm.conf"
+        conf.write(SHARED + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
+        os.environ["SLURM_CONF"] = SHARED + "/conf/slurm.conf"
 
     def start_slurmctld(self):
         self.whole_state()
@@ -131,12 +140,21 @@ class Head:
             if self.ctld.poll() is not None:
                 last = "".join(open(self.data + "/log/slurmctld.log").readlines()[-5:])
                 log("slurmctld ended at its start:", last)
-                with contextlib.suppress(OSError), open("/dev/termination-log", "w") as f:     # where client/slurm-mio finds it
-                    f.write(last)
+                tell_user(last)
                 return False
             time.sleep(0.1)
         log("slurmctld answers")
         return True
+
+    def start(self):
+        """Start slurmctld until it runs. If it ends by itself with a reason, or is killed again and again, it is left to
+        Kubernetes, which starts this container again, and waits longer each time."""
+        for _ in range(20):
+            if self.start_slurmctld():
+                return True
+            if self.ctld.returncode > 0 or self.stopping.is_set():
+                break
+        return False
 
     def stop_slurmctld(self):
         if self.ctld and self.ctld.poll() is None:
@@ -150,36 +168,32 @@ class Head:
 
     # ------------------------------------------------------------ close
     def idle(self):
-        """Seconds for which nothing was alive."""
+        """Seconds for which nothing was alive, and nobody was in the shell."""
         if time.time() - self.seen > 30 or time.monotonic() - self.started < 60:
             self.busy = time.time()
+        with contextlib.suppress(FileNotFoundError):
+            self.busy = max(self.busy, os.path.getmtime(SHARED + "/in-use"))        # head.json has the loop that touches it
         return time.time() - self.busy
 
     def close(self):
-        """Close, unless a job has come. The state of the partition tells the
-        commands. "Down": who asks now starts the next head, but a job that is
-        already on its way is still taken. "Drain": none is taken. So after the
-        second look there is none that could be lost."""
-        def job_comes(state, seconds):
-            rc, _, err = slurm.run("scontrol", "update", "partitionname=batch", "state=" + state)
-            if rc:
-                raise slurm.Away(err.strip())
-            time.sleep(seconds)
-            return any(set(j["job_state"]) & LIVE for j in slurm.show("job"))
-        try:
-            stay = "a job came" if job_comes("DOWN", LAST_CALL) or job_comes("DRAIN", 0) else ""
-        except slurm.Away as e:
-            stay = str(e)
-        if stay:
-            log("not closing:", stay)
-            slurm.run("scontrol", "update", "partitionname=batch", "state=UP")
-            self.busy = time.time()
-            return False
+        """Ask for the end of this pod. No job can come in this moment: jobs come
+        from the shell, where nobody is, or from another job, and there is none."""
         log("idle: closing")
-        self.stopping.set()
+        try:
+            trouble = self.kube.scale(self.cluster["name"] + "-head", 0)
+        except kube.Trouble as e:
+            trouble = str(e)
+        if trouble:
+            log("cannot close:", trouble)
+        self.busy = time.time()                         # do not ask again at once
+
+    def leave(self):
+        """Kubernetes ends this pod. If nothing is left to do, the next head may take another workspace."""
+        time.sleep(max(0, self.started + SURE - time.monotonic()))      # a slurmctld that has just started may wrongly say that there are no jobs
+        with contextlib.suppress(slurm.Away):
+            if not any(set(j["job_state"]) & LIVE - {"COMPLETING"} for j in slurm.show("job")):
+                conf.write(self.data + "/workspace", "")
         self.stop_slurmctld()
-        conf.write(self.data + "/workspace", "")            # the next head may take another one
-        return True
 
     # ------------------------------------------------------------ the broker, in a thread of its own
     def broke(self):
@@ -208,34 +222,50 @@ class Head:
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         os.umask(0o077)
         os.makedirs(LOCAL + "/spool", exist_ok=True)
+        if trouble := self.right_place():
+            return give_up(trouble)
         os.makedirs(self.data, mode=0o700, exist_ok=True)
         self.lock()
+        if trouble := self.other_workspace():
+            return give_up(trouble)
         conf.write(self.data + "/owner", f"{os.environ['POD_NAME']} {time.strftime('%FT%TZ', time.gmtime())}\n")
         conf.write(self.data + "/workspace", self.cluster["workspace"] + "\n")
         conf.prepare(self.cluster, self.settings)
         conf.write(self.data + "/version", subprocess.run([slurm.PREFIX + "/sbin/slurmctld", "-V"], capture_output=True, text=True).stdout)     # for node-entry.sh
         self.job_scripts()
         self.local_conf()
-        if not self.start_slurmctld():
+        if not self.start():
             return AGAIN
         threading.Thread(target=self.broke, daemon=True).start()
         while not self.stopping.wait(1):
             if self.ctld.poll() is not None:
-                self.restarts += 1
-                log("slurmctld ended with", self.ctld.returncode, "- start", self.restarts)
-                if self.restarts > 10 or not self.start_slurmctld():
+                log("slurmctld ended with", self.ctld.returncode)
+                self.quick_ends = self.quick_ends + 1 if time.monotonic() - self.started < 5 else 0
+                if self.quick_ends > 20 or not self.start():
                     return AGAIN
-            if self.idle() > self.settings["idle_seconds"] and self.close():
-                return 0
+            if self.idle() > self.settings["idle_seconds"]:
+                self.close()                            # and then TERM comes
         log("TERM from Kubernetes")
-        self.stop_slurmctld()
-        return AGAIN
+        self.leave()
+        return 0
+
+
+def give_up(text):
+    log(text)
+    tell_user(text)
+    return AGAIN
+
+
+def tell_user(text):
+    """Leave the reason for the end where client/slurm-mio finds it."""
+    with contextlib.suppress(OSError), open("/dev/termination-log", "w") as f:
+        f.write(text)
 
 
 def script_version():
-    """Changes with every change of the files, so that nobody has to think of it."""
+    """Changes with every change of the scripts, so that nobody has to think of it."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in glob.glob(JOB_SCRIPTS + "/*") + glob.glob(PACKAGE + "/*") if os.path.isfile(p)) + [CLIENT, settings.FILE]:
+    for path in sorted(glob.glob(JOB_SCRIPTS + "/*")):
         with open(path, "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()[:12]

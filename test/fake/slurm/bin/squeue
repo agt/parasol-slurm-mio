@@ -1,5 +1,0 @@
-#!/bin/bash
-# Prints its arguments, and a line that ends as Slurm's do where a job has no message
-cat /proc/$$/environ > "$FAKE/squeue.env"
-printf '%s|' "$@"; echo; echo "1000 batch (null)  "; echo "to stderr" >&2
-exit "${SQUEUE_FAKE_RC:-0}"

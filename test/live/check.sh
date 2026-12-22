@@ -1,7 +1,8 @@
 #!/bin/bash
 # test/live/check.sh RUN [CASE ...]: ordinary use, through DIR/run of
 # cluster.sh, on the real cluster. Prints "ok" or "NOT OK" for each case.
-# The private Slurm needs SETTINGS='.job_limit.pods=2'.
+# The private Slurm needs SETTINGS='.job_limit.pods=2'. OTHER_IMAGE is any image
+# that is not the one of the shell.
 set -u
 run=$(readlink -f "$1"); shift
 work=$HOME/slurm-probes/live-$$; mkdir -p "$work"; cd "$work" || exit 1
@@ -9,6 +10,7 @@ work=$HOME/slurm-probes/live-$$; mkdir -p "$work"; cd "$work" || exit 1
 L() { timeout "${T:-120}" "$run" "$@"; local rc=$?; ls -U . > /dev/null; return $rc; }
 track=$(sed -n 's/.* CLUSTER=probe-\(\S*\) .*/\1/p' "$(dirname "$run")/client.conf")
 small="--mem=256M -t 5"
+OTHER_IMAGE=${OTHER_IMAGE:-ghcr.io/ucsd-ets/parasol-nvidia-dl:latest}
 bad=0
 ok() { echo "ok      $case"; }
 no() { echo "NOT OK  $case: $*"; bad=$(( bad + 1 )); }
@@ -32,6 +34,13 @@ t_dependency_fails() { a=$(L sbatch $small --wrap 'exit 1' | job); b=$(L sbatch 
 t_array() { L sbatch $small --wait -a 1-3 -o 'a%a.out' --wrap 'echo $SLURM_ARRAY_TASK_ID' > /dev/null; same "$(cat a1.out a2.out a3.out)" $'1\n2\n3'; }
 t_cancel_waiting() { j=$(L sbatch $small -H --wrap true | job); L scancel "$j"; same "$(state "$j")" CANCELLED; }
 t_cancel_running() { j=$(L sbatch $small -o can.out --wrap 'trap "echo got it; exit 0" TERM; echo up; sleep 300 & wait' | job); until_state "$j" RUNNING; sleep 2; L scancel "$j"; until_state "$j" CANCELLED 30; sleep 1; same "$(state "$j") $(head -1 can.out)" "CANCELLED up"; }
+t_shell_environment() { L bash -c "python3 -m venv --without-pip v; . v/bin/activate; export MY_VAR='x y'; sbatch $small --wait -o se.out --wrap 'echo \"\$VIRTUAL_ENV|\$(command -v python)|\$MY_VAR\"'" > /dev/null; same "$(cat se.out)" "$work/v|$work/v/bin/python|x y"; }
+t_other_image() { L bash -c "export MY_VAR=1 PATH=/nowhere:\$PATH; sbatch $small --container=$OTHER_IMAGE --wait -o oi.out --wrap 'echo \"\$MY_VAR|\$PARASOL_IMAGE\"; echo \$PATH; srun hostname | wc -l'" > /dev/null; [[ $(head -1 oi.out) == "1|$OTHER_IMAGE" && $(sed -n 2p oi.out) != *nowhere* && $(tail -1 oi.out) == 1 ]] && ok || no "$(cat oi.out)"; }
+t_srun_other_image() { out=$(L srun $small --container=$OTHER_IMAGE bash -c 'echo $PARASOL_IMAGE' 2> so.err); same "$out" "$OTHER_IMAGE"; }
+t_low_priority() { j=$(L sbatch $small --qos=low --wrap true | job); sleep 4; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.priorityClassName}'); L scancel "$j"; same "$c" low; }
+t_unknown_model() { out=$(L sbatch $small --gpus=k80:1 --wrap true 2>&1); [[ $? != 0 && $out == *"there is no GPU model k80 here. There are: 1080, "* ]] && ok || no "$out"; }
+t_foreign_partition() { out=$(L sbatch $small -p gpu-a100 --wrap true 2>&1); j=$(job <<< "$out"); L scancel "$j"; [[ $out == *"note: ignoring --partition=gpu-a100"* && -n $j ]] && ok || no "$out"; }
+t_messages() { j=$(L sbatch $small --wait --wrap true | job); r=$(L squeue -t all -h -j "$j"); [[ $r == *CD* && $r != *null* ]] && ok || no "$r"; }
 t_time_limit() { j=$(L sbatch --mem=256M -t 1 --wait -o tl.out --wrap 'sleep 400' | job); same "$(state "$j")" TIMEOUT; }
 t_srun_code() { L srun $small bash -c 'exit 9' 2> /dev/null; same $? 9; }
 t_srun_streams() { L srun $small bash -c 'echo out; echo err >&2' > o 2> e; grep -qx out o && ! grep -q err o && grep -qx err e && ok || no "$(cat o) / $(cat e)"; }
@@ -51,15 +60,15 @@ t_memory() { j=$(L sbatch --mem=256M -t 5 --wait -o m.out --wrap 'python3 -c "x=
 t_sattach() { j=$(L sbatch $small -o at.out --wrap 'srun -n1 bash -c "for i in {1..30}; do echo tick \$i; sleep 1; done"' | job); until_state "$j" RUNNING; sleep 3; out=$(T=10 L sattach "$j.0" 2>&1); L scancel "$j"; [[ $out == *tick* ]] && ok || no "$out"; }
 t_sstat() { j=$(L sbatch $small --wrap 'srun sleep 60' | job); until_state "$j" RUNNING; sleep 12; out=$(L sstat -n -j "$j.0" -o JobID,MaxRSS 2>&1); L scancel "$j"; [[ $out == *"$j.0"* ]] && ok || no "$out"; }
 t_sinfo() { out=$(L sinfo -h 2>&1); [[ $? == 0 && $out != *template* ]] && ok || no "$out"; }
-t_watch() { out=$(T=6 L squeue -i 2 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
+t_watch() { out=$(T=8 L script -qec "squeue -i 2" /dev/null 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
 t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 0 )) && grep -q 'no-such-option' bo && ok || no "rc=$rc $(cat bo)"; }
 t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc != 0 )) && ok || no "$out"; }
 t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /dev/null; same "$(cat ab.out)" /tmp; }
-t_own_directory() { out=$(cd /tmp && L sbatch $small --wrap true 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
+t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
-t_no_such_image() { printf '#!/bin/bash\n#SBATCH --image=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
+t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
 
 pod_of() { kubectl get pods -l "slurm-mio/job=$1,slurm-probe=$track" -o name | head -1; }
 t_pod_killed() { j=$(L sbatch $small -o pk.out --wrap 'echo up; sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING ]] && break; sleep 1; done; r=$(L squeue -t all -h -j "$j"); [[ $s == NODE_FAIL && $r == *"Pod lost"* || $r == *"it was deleted"* ]] && ok || no "$s $r"; }

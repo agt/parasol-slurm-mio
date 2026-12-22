@@ -1,6 +1,10 @@
 """slurm.conf and the other files of a user's private Slurm."""
+import json
 import os
 import secrets
+
+# Directories that each pod has for itself
+POD_ONLY = ("/tmp", "/var/tmp", "/dev/shm", "/run", "/scratch")
 
 
 def slurm_conf(cluster, settings):
@@ -45,6 +49,7 @@ def slurm_conf(cluster, settings):
         "PropagateResourceLimits=NONE",
         "ReturnToService=2",
         "MailProg=None",
+        "JobSubmitPlugins=lua",                         # PARASOL's rules: job_submit.lua
         "SlurmdTimeout=30",
         "KillWait=10",
         # A job ends when its srun or salloc has not answered for about one and a half to two times as long: its pod is gone, or Ctrl-Z has stopped it
@@ -71,6 +76,14 @@ def slurm_conf(cluster, settings):
         "PartitionName=pods Nodes=podset MaxTime=INFINITE State=UP",
     ]
     return "\n".join(lines) + "\n"
+
+
+def submit_rules(settings):
+    """job_submit.lua, with the names that it needs to know."""
+    names = {"classes": settings["gpu_classes"], "models": settings["gpu_types"], "pod_only": POD_ONLY}
+    table = ", ".join(f"{k} = {{{', '.join(json.dumps(n) for n in v)}}}" for k, v in names.items())
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_submit.lua")) as f:
+        return f"PARASOL = {{{table}}}\n" + f.read()
 
 
 def plugin_dir(prefix):
