@@ -8,7 +8,7 @@ from slurm_mio import broker, conf, pods, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
-CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image"}
+CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image", "slurm": "/opt/k8s-support/slurm"}
 
 
 def n(value):
@@ -415,6 +415,10 @@ class Manifest(unittest.TestCase):
     def test_oversubscribe_gets_requests_as_in_launch_sh(self):
         r = self.resources({"share": "1"})
         self.assertEqual((r["limits"], r["requests"]), ({"cpu": "3", "memory": "8292Mi"}, {"cpu": "1500m", "memory": "4146Mi"}))
+
+    def test_the_pods_look_for_slurm_where_the_head_has_it(self):
+        env = {e["name"]: e["value"] for e in self.make()["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["SLURM_MIO_PREFIX"], CLUSTER["slurm"])
 
     def test_workspace_class_type_priority(self):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]

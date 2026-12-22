@@ -55,6 +55,24 @@ elif args[:2] == ["get", "deployment"]:
     elif deployment:
         spec = deployment["spec"]["template"]
         print("|".join([str(runs), spec["metadata"]["labels"]["dsmlp/course"], next(c["image"] for c in spec["spec"]["containers"] if c["name"] == "shell")]), end="")
+elif args[0] == "create":        # the pod in which test/live/install.sh builds Slurm. Its command runs here, with $FAKE/places instead of the pod's directories
+    pod = json.load(sys.stdin)
+    write("build-pod", json.dumps(pod))
+    command = pod["spec"]["containers"][0]["command"]
+    assert command[2].endswith("/initenv-createhomedir.sh"), command
+    script = command[-1]
+    for place, there in json.loads(read("places")).items():
+        script = script.replace(place, there)
+    done = subprocess.run([*command[3:-1], script], capture_output=True, text=True)
+    write("build-log", done.stdout + done.stderr)
+    write("build-phases", read("build-waits") + "Running\n" + ("Failed" if done.returncode else "Succeeded") + "\n")
+elif args[:2] == ["get", "pod"]:
+    if "phase" in query:
+        print(take("build-phases") if read("build-phases").count("\n") > 1 else read("build-phases").strip(), end="")
+elif args[0] == "logs":
+    print(read("build-log"), end="")
+elif args[:2] == ["delete", "pod"]:
+    write("build-phases", "")
 elif args[:2] == ["get", "pods"]:
     if "containerStatuses" in query:
         print(read("trouble"))

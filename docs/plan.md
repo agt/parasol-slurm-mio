@@ -384,6 +384,10 @@ The rest:
 | A workspace that the user is not in; an image that does not exist; a webhook that serves only one of the two containers; a head in another workspace while there are jobs | Each stops with a message that names the reason |
 | From nothing to the end of a first `srun`, images already there | 4 to 6 seconds |
 
+**A way to try it on PARASOL without the two images** is `test/live/install.sh`. It puts the code and
+a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
+run with a stand-in for Kubernetes.
+
 **Not tried yet:** anything of this on PARASOL itself, which comes first now; with a real
 Kubernetes or Slurm, what a review changed on 22 December (a broken stream, a job that
 comes while the head closes, waiting for an image, directories that are not the user's),

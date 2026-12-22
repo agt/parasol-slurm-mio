@@ -30,7 +30,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     image = marks.get("image") or cluster["image"]
     env = {"USER": cluster["user"], "SHELL": "/bin/bash", "SLURM_MIO_DATA": cluster["data"], "SLURM_MIO_NODE": node,
            "SLURM_MIO_PODS": shape.pods, "SLURM_MIO_GPUS": shape.gpus, "SLURM_MIO_GPU_TYPE": shape.gpu_type, "SLURM_MIO_JOB": sid,
-           "PARASOL_IMAGE": image,
+           "PARASOL_IMAGE": image, "SLURM_MIO_PREFIX": cluster["slurm"],
            **settings["job_env"]}
     if not shape.gpus:          # some images ask for all GPUs of the machine, and get them, also those of others
         env["NVIDIA_VISIBLE_DEVICES"] = "void"

@@ -18,8 +18,9 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (113), 40 seconds
-test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but the client tests, under a second
+test/run.sh                                                             # all unit tests (123), 45 seconds
+test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
+test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
 test/run.sh -k workspace                                                # by part of the name (case-sensitive)
@@ -30,6 +31,18 @@ test/run.sh -k workspace                                                # by par
 runs real processes on real clocks. The four tests of `test_settings.SameAsLaunchSh` are skipped unless a working copy of
 `launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. There is no CI and no linter or formatter configuration. Lines run to
 about 200 characters; do not reformat.
+
+To use it on the real cluster as a user would, from `dsmlp-login`, but without the two images, with the repository checked out in a workspace:
+
+```sh
+test/live/install.sh [--slurm TREE | --build] [DIR]    # DIR: slurm-mio-runtime in the home directory of the workspace
+slurm-mio-runtime/client/slurm-mio                     # then, on dsmlp-login, in that home directory
+```
+
+It copies `client/`, `head/` and `job/` to DIR, and builds Slurm there in a pod of Ubuntu 20.04 if there is none. `DIR/data` takes the
+place of `~/private/.slurm-mio`. The cluster has a name of its own, made from the workspace and DIR, and its gangs begin with that name:
+two heads with the same name but other data would delete each other's pods. `ONLY_WORKSPACE` in its `client.conf` refuses other
+workspaces, whose pods would not see DIR. After a change call it again, then `slurm-mio --stop`. It has not been run on the cluster yet.
 
 The live checks run only on a real cluster: from a pod in the user's namespace, or from any machine that shows the
 workspace at the same path as the pods, with `kubectl` and `jq`, with a built Slurm in `SLURM_TREE`, and with `COURSE` set
@@ -65,7 +78,7 @@ Neither Dockerfile has been run yet.
 | Login node | `client/slurm-mio`, with `client.conf` and the manifest `head.json` | bash and kubectl |
 | Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, with `/opt/k8s-support/slurm` |
 | Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/k8s-support/slurm`, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
-| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools. Slurm comes from `/opt/k8s-support/slurm` or the image |
+| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools. Slurm comes from where the head has it (`SLURM_MIO_PREFIX`, else `/opt/k8s-support/slurm`) or the image |
 
 The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported functions do not reach them.
 
@@ -165,6 +178,8 @@ found is fixed together with the test that shows it.
   (what it says of them, one line for each question), `refusal`, `replica-failure`, `trouble`, `away`, `jobs`.
 - `test_rules.py` runs `job_submit.lua` in a plain Lua, with the job as a table. The fields were taken from what Slurm
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).
+- `test_install.py` runs `test/live/install.sh` on a copy of the repository in a made-up workspace, with a stand-in for `build-slurm.sh`. The fake
+  kubectl runs the command of the build's pod here.
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
