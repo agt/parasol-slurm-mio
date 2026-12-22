@@ -81,5 +81,13 @@ class Prolog(unittest.TestCase):
         self.assertEqual({k: v for k, v in self.job({**SHELL, **mine}).items() if k in mine}, mine)
 
 
+class Common(unittest.TestCase):
+    def test_the_slurm_of_the_head_comes_first(self):
+        """Not one that the image has in /usr/sbin, where /sbin leads, too."""
+        env = {"PATH": "/usr/bin:/bin", "SLURM_MIO_DATA": "/none", "SLURM_MIO_PREFIX": "/the/heads"}
+        r = subprocess.run(["bash", "-xc", f"source {os.path.dirname(PROLOG)}/common.sh; find_slurm"], env=env, capture_output=True, text=True)
+        self.assertEqual(re.findall(r"-x (\S*slurmd)", r.stderr)[:3], ["/none/sbin/slurmd", "/the/heads/sbin/slurmd", "/opt/k8s-support/slurm/sbin/slurmd"])
+
+
 if __name__ == "__main__":
     unittest.main()

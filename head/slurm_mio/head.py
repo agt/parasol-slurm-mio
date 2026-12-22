@@ -47,6 +47,7 @@ class Head:
             "user": env["USER"], "data": env.get("SLURM_MIO_DATA", self.home + "/private/.slurm-mio"),
             "job_prefix": env.get("SLURM_MIO_JOB_PREFIX", "slurm"), "version": script_version(),
             "service": env["SLURM_MIO_SERVICE"],
+            "slurm": slurm.PREFIX,                      # the jobs look for it in the same place first
             "image": env["SLURM_MIO_IMAGE"],            # of the shell. A job that names no other gets the same, so that what is set up there works in the job
         }
         self.data = self.cluster["data"]

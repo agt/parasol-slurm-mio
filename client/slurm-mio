@@ -20,10 +20,13 @@
 #   IMAGE        of the shell, if the user names none
 #   HEAD_IMAGE   of the controller
 #   SLURM        where the pods have Slurm
-# and may set user, NAMESPACE, WORKSPACES and PROC (for tests).
+# and may set
+#   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
+#   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
+#   user, NAMESPACE, WORKSPACES and PROC (for tests)
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user PROC=/proc
+user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE=""
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -54,7 +57,8 @@ for here_now in "$PWD" "$(pwd -P)"; do
     fi
     break
 done
-[[ -n $workspace ]] || workspace=${K8S_COURSE-$(cat ~/.dsmlp-default-workspace 2>/dev/null)}
+[[ -n $workspace ]] || workspace=${ONLY_WORKSPACE:-${K8S_COURSE-$(cat ~/.dsmlp-default-workspace 2>/dev/null)}}
+[[ -z $ONLY_WORKSPACE || $workspace == "$ONLY_WORKSPACE" ]] || die "this copy of $name works only in the workspace $ONLY_WORKSPACE, and not in $workspace. Go to a directory of $ONLY_WORKSPACE"
 
 # ---------------------------------------------------------------------------
 # The head
@@ -81,7 +85,7 @@ create() {
     local text error
     text=$(<"$MANIFEST") || die "cannot read $MANIFEST"
     text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user} text=${text//@WORKSPACE@/$workspace}
-    text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM}
+    text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM} text=${text//@HEAD_COMMAND@/$HEAD_COMMAND}
     # A second try, for when somebody else has just made the same
     error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
 }

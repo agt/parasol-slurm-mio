@@ -154,7 +154,7 @@
                   "/opt/k8s-support/bin/tini",
                   "--",
                   "/opt/k8s-support/bin/initenv-createhomedir.sh",
-                  "slurm-mio-head"
+                  "@HEAD_COMMAND@"
                 ],
                 "env": [
                   {
