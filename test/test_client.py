@@ -147,6 +147,9 @@ class Place(World):
     def workspace(self):
         return self.deployment()["spec"]["template"]["metadata"]["labels"]["dsmlp/course"]
 
+    def image(self):
+        return next(c["image"] for c in self.deployment()["spec"]["template"]["spec"]["containers"] if c["name"] == "shell")
+
     def test_the_directory_comes_along(self):
         os.makedirs(self.home + "/sub dir")
         self.assertEqual(self.mio("pwd", cwd=self.pods + "/sub dir")[1], self.home + "/sub dir\n")
@@ -164,7 +167,7 @@ class Place(World):
         self.mio("true")
         for args, cwd, old, new in ((["-w", "ORG_C"], None, "ORG_A", "ORG_C"), ([], self.dir + "/fs/ORG_B/home/u/there", "ORG_C", "ORG_B")):
             with self.subTest(new):
-                self.assertEqual(self.mio(*args, "pwd", cwd=cwd), (0, self.home + ("/there" if cwd else "") + "\n", f"slurm-mio: closing your Slurm in the workspace {old}, where it has nothing to do\n"))
+                self.assertEqual(self.mio(*args, "pwd", cwd=cwd), (0, self.home + ("/there" if cwd else "") + "\n", f"slurm-mio: closing your Slurm in the workspace {old}, because it has nothing to do\n"))
                 self.assertEqual((self.workspace(), self.deployment()["spec"]["replicas"]), (new, 1))
         self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 2)
         self.assertEqual(len([c for c in self.calls("wait") if "--for=delete" in c]), 2)       # the old one is gone before there is a new one
@@ -176,10 +179,11 @@ class Place(World):
         self.assertIn("there: No such file or directory", err)
 
     def refuses(self, *words):
-        for args, cwd in ((["-w", "ORG_B"], None), ([], self.dir + "/fs/ORG_B/home/u")):
+        in_b = "in the workspace ORG_A, and not in ORG_B. "
+        for args, cwd, why in ((["-w", "ORG_B"], None, in_b), ([], self.dir + "/fs/ORG_B/home/u", in_b), (["-i", "x"], None, "with the image nb, and not with x. ")):
             rc, _, err = self.mio(*args, "true", cwd=cwd)
-            self.assertEqual((rc, self.workspace(), self.deployment()["spec"]["replicas"]), (1, "ORG_A", 1))
-            for text in ("error: your Slurm runs in the workspace ORG_A, and not in ORG_B. ", *words):
+            self.assertEqual((rc, self.workspace(), self.image(), self.deployment()["spec"]["replicas"]), (1, "ORG_A", "nb", 1))
+            for text in ("error: your Slurm runs " + why, *words):
                 self.assertIn(text, err)
 
     def test_one_with_jobs_stays(self):
@@ -205,7 +209,7 @@ class Place(World):
 
     def test_one_that_does_not_answer_stays(self):
         self.mio("true")
-        self.order("pods", "head-1||False\n" * 2)
+        self.order("pods", "head-1||False\n" * 3)
         self.refuses("It does not answer", "slurm-mio --stop\n")
         with open(self.dir + "/slurm/bin/squeue", "a") as f:
             f.write("exit 1\n")
@@ -216,10 +220,18 @@ class Place(World):
         self.assertEqual(self.mio("true", K8S_COURSE="ORG_B", chosen="1"), (0, "", "slurm-mio: your Slurm runs in the workspace ORG_A\n"))
 
     def test_another_image(self):
+        """It changes the image, and not the workspace, if that is only the default."""
         self.mio("true")
-        rc, _, err = self.mio("-i", "x", "true")
-        self.assertEqual(rc, 1)
-        self.assertIn("runs with the image nb. To change that, first close it with: slurm-mio --stop", err)
+        closing = "slurm-mio: closing your Slurm with the image {}, because it has nothing to do\n"
+        self.assertEqual(self.mio("-i", "x", "true"), (0, "", closing.format("nb")))
+        self.assertEqual((self.workspace(), self.image(), self.deployment()["spec"]["replicas"]), ("ORG_A", "x", 1))
+        for args in ["-i", "x"], []:                                # it has that, or the user does not say
+            self.assertEqual(self.mio(*args, "true"), (0, "", ""))
+        self.assertEqual(self.mio("-i", "y", "true", K8S_COURSE="ORG_B"), (0, "", "slurm-mio: your Slurm runs in the workspace ORG_A\n" + closing.format("x")))
+        self.assertEqual((self.workspace(), self.image()), ("ORG_A", "y"))
+        self.assertEqual(self.mio("-i", "z", "-w", "ORG_B", "true")[0], 0)
+        self.assertEqual((self.workspace(), self.image()), ("ORG_B", "z"))
+        self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 3)            # both at once is one change
 
     def test_no_workspace(self):
         rc, _, err = self.mio("true", K8S_COURSE="")
@@ -249,7 +261,7 @@ class Stop(World):
 class Session(World):
     def test_help(self):
         lines = self.mio("--help")[1].splitlines()
-        self.assertEqual((lines[0].split()[0], lines[-1].split()[0]), ("slurm-mio", "-i,"))         # and nothing of what is for client.conf
+        self.assertEqual((lines[0].split()[0], lines[-1].split()[-1]), ("slurm-mio", "shell"))      # and nothing of what is for client.conf
 
     def test_status_and_streams(self):
         self.assertEqual(self.mio("bash", "-c", "cat; echo err >&2; exit 7", stdin="in\n"), (7, "in\n", "err\n"))

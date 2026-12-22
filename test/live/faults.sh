@@ -160,6 +160,11 @@ f_open() {
     k=$(L sbatch $small --wait -o o2.out --wrap 'echo second' | job); ls > /dev/null
     [[ $(state "$j") == COMPLETED ]] || no "open: the job before is $(state "$j")"
     [[ $k == $(( j + 1 )) && $(cat o2.out) == second ]] && echo "ok      open: closed when idle, opened again, job $j is remembered, the next is $k" || no "open: $j then $k"
+    for p in "${OTHER_IMAGE:-ghcr.io/ucsd-ets/parasol-nvidia-dl:latest}" "$(sed -n 's/.* IMAGE=\(\S*\) .*/\1/p' "$dir/client.conf")"; do       # there and back
+        for i in {1..30}; do [[ -z $(L squeue -h) ]] && break; sleep 1; done
+        r=$(T=1800 L -i "$p" bash -c 'echo $PARASOL_IMAGE' 2> image.err)
+        [[ $r == "$p" && $(heads | wc -l) == 1 && $(cat image.err) == *"closing your Slurm with the image"* ]] && echo "ok      open: gives way to the image $p" || no "open: image $p: $r $(cat image.err)"
+    done
 }
 
 for f in ${*:-export restart headloss sbatch srun gone memory}; do "f_$f"; done
