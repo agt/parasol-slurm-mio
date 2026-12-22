@@ -37,7 +37,7 @@ while [[ ${1:-} == -* ]]; do
         -i|--image)     image=${2:?a name has to follow $1}; shift ;;
         --stop)         stop=1 ;;
         --)             shift; break ;;
-        -h|--help)      sed -n '2,/^#$/!{/^#   /s/^# *//p}' "$0" | head -8; exit ;;
+        -h|--help)      sed -n '5,/^#$/s/^#   //p' "$0"; exit ;;
         *)              die "there is no option $1. See $name --help" ;;
     esac
     shift
@@ -84,25 +84,29 @@ create() {
     error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
 }
 
-# Why there is no head yet. Sets why, and hopeless if waiting does not help. A pod of a try before may still be there, on its way out
+# Why there is no head yet. Sets why, hopeless if waiting does not help, and making while the machine still gets the pod ready,
+# which takes many minutes if it has to fetch the image. A pod of a try before may still be there, on its way out
 explain() {
     local kind text gone="" waits=""
+    making=""
     why=$(k get deployment "$head" -o jsonpath='{.status.conditions[?(@.type=="ReplicaFailure")].message}' 2>/dev/null) hopeless=$why
     [[ -z $why ]] || return
     while IFS='|' read -r kind text; do
         case $kind in
             pod)                gone=$text ;;
             waits)              waits=$text
-                                [[ -z $gone && $text == *": "@(ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError)": "* ]] && why=$text hopeless=1 ;;
+                                [[ -z $gone && $text == *": "@(ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError)": "* ]] && why=$text hopeless=1
+                                [[ -z $gone && $text == *": "@(ContainerCreating|PodInitializing)": "* ]] && making=1 ;;
             # So often it has ended, and why. One that has run before comes back by itself
             [2-9]|[1-9][0-9]*)  [[ -z $gone && -z $hopeless && -n $text && $waits == *": CrashLoopBackOff: "* ]] && why=$text hopeless=$made ;;
             place)              [[ -n $gone || -n $why ]] || why=$text ;;
         esac
     done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
+    [[ -z $making || -n $why ]] || why="a machine gets the pod ready. If it has not had the image ${image:-$its_image} before, it fetches that first, which can take many minutes"
 }
 
 start() {
-    local limit=${START_LIMIT:-300} since=$SECONDS told="" made=""
+    local begin=$SECONDS since=$SECONDS told="" made=""
     look
     if (( ${wanted:-0} )); then
         # What was only taken from the default does not have to fit
@@ -117,11 +121,13 @@ start() {
     fi
     until ready_pod; do
         explain
-        if [[ -n $hopeless ]] || (( SECONDS - since >= limit )); then
+        # The time in which an image is fetched does not count, up to a limit of its own
+        [[ -z $making ]] || (( SECONDS - begin >= ${PULL_LIMIT:-1800} )) || since=$SECONDS
+        if [[ -n $hopeless ]] || (( SECONDS - since >= ${START_LIMIT:-300} )); then
             [[ -z $made ]] || k scale deployment "$head" --replicas=0 > /dev/null 2>&1
             die "your Slurm does not start${why:+: $why}"
         fi
-        [[ -z $why || $why == "$told" ]] || { say "waiting: $why"; told=$why; }
+        [[ -z $why || $why == "$told" || -n $making && $(( SECONDS - begin )) -lt ${START_QUIET:-20} ]] || { say "waiting: $why"; told=$why; }
         k wait pod -l "$labels" --for=condition=Ready --timeout=3s > /dev/null 2>&1 || sleep 0.5
     done
 }

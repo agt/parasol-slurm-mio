@@ -2,6 +2,7 @@
 Deployment (test/fake/kubectl). What runs "in the shell" runs here."""
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -113,6 +114,19 @@ class Start(World):
                 self.assertEqual(self.mio("true")[0], 0)
                 self.assertEqual(self.deployment()["spec"]["replicas"], 1)
 
+    def test_a_machine_that_fetches_the_image(self):
+        """That takes as long as it takes, and the usual limit begins when it is done."""
+        fetches = "\npod|\nplace|\nwaits|shell: PodInitializing: \n0|\nwaits|slurmctld: : \n0|"
+        self.order("trouble", fetches)
+        self.order("pods", "head-1||False\n" * 6)
+        self.assertEqual(self.mio("true", START_LIMIT="1"), (0, "", ""))            # a usual start is as quiet as before
+        self.mio("--stop")
+        self.order("pods", "head-1||False\n" * 50)
+        rc, _, err = self.mio("true", START_LIMIT="1", PULL_LIMIT="4", START_QUIET="0")
+        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 0))
+        self.assertEqual([re.sub("If it has not had the image nb before, it fetches that first.*", "IMAGE", line) for line in err.splitlines()],
+                         ["slurm-mio: waiting: a machine gets the pod ready. IMAGE", "slurm-mio: error: your Slurm does not start: a machine gets the pod ready. IMAGE"])
+
     def test_no_kubernetes(self):
         self.order("away", "x")
         rc, _, err = self.mio("true")
@@ -174,6 +188,10 @@ class Stop(World):
 
 
 class Session(World):
+    def test_help(self):
+        lines = self.mio("--help")[1].splitlines()
+        self.assertEqual((lines[0].split()[0], lines[-1].split()[0]), ("slurm-mio", "-i,"))         # and nothing of what is for client.conf
+
     def test_status_and_streams(self):
         self.assertEqual(self.mio("bash", "-c", "cat; echo err >&2; exit 7", stdin="in\n"), (7, "in\n", "err\n"))
 

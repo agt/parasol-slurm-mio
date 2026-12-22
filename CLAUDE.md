@@ -162,7 +162,7 @@ found is fixed together with the test that shows it.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words

@@ -193,6 +193,10 @@ says every 20 seconds that this side is still there. If only the first stream br
 the session ends, too, because nobody can get back to it. Who wants to come back to
 something uses `tmux`, as elsewhere.
 
+**The first start on a machine** fetches the image of the shell, which can take many
+minutes. `slurm-mio` says so, and waits up to half an hour for it. For all else it waits
+five minutes.
+
 **The environment of a job** is put together by `job/task-prolog.sh`. The variables
 of the shell come along, except those that describe the machine, which are the pod's.
 If the job has another image than the shell, the pod's variables count more, such as
