@@ -44,9 +44,12 @@ echo "$(getent ahostsv4 "$me" | awk '{print $1; exit}') $me" > /tmp/slurm/hosts
 export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
 env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
 
-run() {                                     # with default signals, or Ctrl-C would be dead in every job
-    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$SLURM_MIO_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
+# A shell lets its background processes ignore INT and QUIT, and all that they start: Ctrl-C would be dead in every job. Not so with job control
+run() {
+    set -m
+    "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$SLURM_MIO_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
     slurmd=$!
+    set +m
 }
 
 # TERM from Kubernetes: stay until the last step is gone, then leave at once, so as not to hold a GPU for the rest of the grace period.

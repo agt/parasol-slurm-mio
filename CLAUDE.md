@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (164), 45 seconds
+test/run.sh                                                             # all unit tests (165), 45 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -78,7 +78,7 @@ The image has been built, but it has not run in a head pod.
 | Login node | `client/slurm-mio`, with `client.conf` and the manifest `head.json` | bash and kubectl |
 | Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, which may lack `ps`, `pgrep` and `pkill`, with `/opt/slurm-mio/slurm` from the init container: Slurm, and `kubectl` in its `bin` |
 | Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/slurm-mio/slurm`, both in the image, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
-| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools, but not `ps`, `pgrep`, `pkill` and `hostname`, which some images lack. Slurm comes from the init container `slurm`, at the same place as in the head (`SLURM_MIO_PREFIX`) |
+| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools, but not `ps`, `pgrep`, `pkill`, `hostname` and `env --default-signal`, which some images lack. Slurm comes from the init container `slurm`, at the same place as in the head (`SLURM_MIO_PREFIX`) |
 
 The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported functions do not reach them.
 

@@ -20,7 +20,7 @@ Or Slurm alone, without Docker and without root, in any pod of `ubuntu:20.04` wi
 
 Build on Ubuntu 20.04 and on nothing newer: a program runs on the glibc it was built with and on later ones. On an older one
 (tried: glibc 2.27 of Ubuntu 18.04 and 2.28 of Rocky 8) the commands and `slurmd` still run, but not `slurmctld` with Lua, which needs 2.29 and runs only in our own
-image. Jobs do not start in these two yet: `job/node-entry.sh` needs `env --default-signal`, which they lack. Alpine has no glibc and cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
+image. So jobs run in both. Alpine has no glibc and cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
 
 The script stops if a checksum is wrong, if a library is not found inside the tree or in glibc, or if a patch does not fit exactly.
 

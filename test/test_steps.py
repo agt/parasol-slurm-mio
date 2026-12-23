@@ -85,6 +85,23 @@ class Tools(unittest.TestCase):
                 for line in f:
                     self.assertNotRegex(re.sub(r"(^|\s)#.*", "", line), r"(?<![\w/.$-])(ps|pgrep|pkill|hostname)(?![\w=-])", os.path.basename(path))
 
+    def test_ctrl_c_reaches_the_jobs(self):
+        """A shell starts background processes with INT and QUIT ignored, and a job would inherit that. "env --default-signal" is not in every image."""
+        with open(JOB + "/node-entry.sh") as f:
+            text = f.read()
+        self.assertNotIn("--default-signal", text)
+        run = re.search(r"(?ms)^run\(\) \{.*?^\}", text).group()
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("sbin", "log"):
+                os.mkdir(f"{d}/{name}")
+            with open(d + "/sbin/slurmd", "w") as f:
+                f.write("#!/bin/bash\ngrep SigIgn /proc/self/status\n")
+            os.chmod(d + "/sbin/slurmd", 0o755)
+            subprocess.run(["/bin/bash", "-pc", run + '\nrun; wait $slurmd'], env={"PATH": "/usr/bin:/bin", "SLURM_PREFIX": d, "DATA": d, "me": "n", "SLURM_MIO_NODE": "x"}, check=True, timeout=20)
+            with open(d + "/log/slurmd.n.log") as f:
+                ignored = int(f.read().split()[1], 16)
+        self.assertFalse(ignored & (1 << signal.SIGINT - 1 | 1 << signal.SIGQUIT - 1))
+
     def test_the_log_names_the_pod(self):
         with tempfile.TemporaryDirectory() as data:
             os.mkdir(data + "/log")
