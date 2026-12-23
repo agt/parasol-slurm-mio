@@ -4,7 +4,7 @@ A small Slurm cluster for each PARASOL user, started when it is needed. `slurm-m
 on `dsmlp-login` opens a shell in it, where users type real Slurm commands; every
 Slurm job runs in Kubernetes pods made to its size.
 
-To try it on the cluster before its images are built, check this repository out in your
+To try it on the cluster before its image is built, check this repository out in your
 workspace and call `test/live/install.sh`, on `dsmlp-login` or in a pod of that workspace.
 It builds Slurm in a pod, or copies one with `--slurm TREE`, and puts all that is needed
 into `slurm-mio-runtime` in the home directory of the workspace. Then, there on `dsmlp-login`:

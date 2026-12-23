@@ -2,7 +2,7 @@
 
 PARASOL's admission webhook does most of the work. The label dsmlp/course gives a
 pod the workspace as its home, the personal home under private/, the data sets,
-the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
+the user's groups and /opt/k8s-support, by an init container of its own. The label gpu-class chooses the GPU
 class; a nodeSelector for it would be replaced by "small". So a job that names a
 model must also name the class that has it, or its pods wait for ever.
 """
@@ -10,6 +10,7 @@ from . import galends
 from .shape import number
 
 DNS = "cluster.local"
+SLURM = "/opt/slurm-mio/slurm"   # where the controller's image has Slurm. The pods of jobs get it at the same place
 LONGEST = 2**31 - 1             # seconds: the most that Kubernetes takes as a deadline
 
 
@@ -24,6 +25,21 @@ def deadline(time_limit, settings):
     if (time_limit or {}).get("infinite"):
         return LONGEST
     return min(settings["waiting_deadline_seconds"] + 60 * number(time_limit), LONGEST)
+
+
+def bring_slurm(image, resources):
+    """The init container that copies Slurm from the controller's image into a volume. client/head.json has the same one for the shell.
+    It copies what is in the directory and not the directory itself: the volume belongs to root, and cp would fail at its time.
+    With the resources of the job's container, but for the GPUs, it adds nothing to those of the pod, and a Guaranteed pod stays so."""
+    return {
+        "name": "slurm",
+        "image": image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": ["/bin/bash", "-c", f"[[ ! -d {SLURM} ]] || cp -dRf --preserve=mode,timestamps {SLURM}/* /slurm/"],
+        "resources": {kind: {k: v for k, v in amounts.items() if k in ("cpu", "memory")} for kind, amounts in resources.items()},
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "volumeMounts": [{"name": "slurm", "mountPath": "/slurm"}],
+    }
 
 
 def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=None, time_limit=None):
@@ -72,6 +88,10 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
         "containers": [container],
         "volumes": [{"name": "run-slurm", "emptyDir": {}}, {"name": "scratch", "emptyDir": {}}],
     }
+    if cluster["slurm_image"]:
+        spec["initContainers"] = [bring_slurm(cluster["slurm_image"], container["resources"])]
+        spec["volumes"].append({"name": "slurm", "emptyDir": {}})
+        container["volumeMounts"].append({"name": "slurm", "mountPath": SLURM, "readOnly": True})
     if shape.gpu_type:
         spec["nodeSelector"] = {"gputype": shape.gpu_type}
     manifest = {

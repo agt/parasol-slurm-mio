@@ -1,13 +1,37 @@
-# The controller's container in the head pod: python3, and the broker with the scripts for the job pods. Slurm itself is not in it. It comes from
-# /opt/k8s-support/slurm, as in all other pods (Dockerfile).
+# The image of slurm-mio: the controller's container in the head pod, with the broker, the scripts for the job pods, and Slurm.
+# It is also the init container of the head pod and of all job pods. There it copies its Slurm into a volume, for the containers that run
+# in an image of the user's (client/head.json, head/slurm_mio/pods.py). So a head and its jobs always have the same Slurm.
 #
 #   cd parasol-slurm-mio && docker build -f recipe/Dockerfile.head -t ghcr.io/ucsd-ets/slurm-head:26.11.1 .
+
+# The oldest glibc that the course images have (2.31). What is built here also runs on newer systems; the other way round it does not.
+# Only the recipe is copied, so a change of the broker does not build Slurm again.
+FROM ubuntu:20.04 AS slurm
+COPY recipe/build-slurm.sh recipe/libjwt-base64.h /recipe/
+COPY recipe/patches /recipe/patches/
+RUN bash /recipe/build-slurm.sh --work /work --out /out && mv /out/slurm-* /out/slurm && rm -rf /work
+
+# kubectl, one minor version before the newest. It works with an API server one minor version older or newer than itself, so with all three
+# that Kubernetes supports at the time of the build. ADD looks at the address each time, so a new release is not missed in favour of a cached layer.
+FROM ubuntu:24.04 AS kubectl
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+ADD https://dl.k8s.io/release/stable.txt /newest
+RUN set -e; minor=$(sed -E 's/^v1\.([0-9]+)\..*/\1/' /newest); from=https://dl.k8s.io/release; \
+    version=$(curl -fsSL --retry 3 "$from/stable-1.$((minor - 1)).txt"); \
+    curl -fsSL --retry 3 -o /kubectl "$from/$version/bin/linux/amd64/kubectl"; \
+    echo "$(curl -fsSL --retry 3 "$from/$version/bin/linux/amd64/kubectl.sha256")  /kubectl" | sha256sum -c -; \
+    chmod 755 /kubectl; /kubectl version --client
 
 FROM ubuntu:24.04
 # libnss-wrapper: gives the pod's uid a name (SlurmUser needs one).  procps: pgrep, pkill.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates coreutils libnss-wrapper procps python3 \
  && rm -rf /var/lib/apt/lists/*
+# Where it was built to be (PREFIX in build-slurm.sh). The other containers have it at the same place, from the volume.
+COPY --from=slurm /out/slurm /opt/slurm-mio/slurm/
+# Beside Slurm's commands, so it comes with them into the shell and the jobs, whose images may have none. It needs no library
+COPY --from=kubectl /kubectl /opt/slurm-mio/slurm/bin/kubectl
+RUN /opt/slurm-mio/slurm/sbin/slurmctld -V && /opt/slurm-mio/slurm/sbin/slurmd -V
 COPY head/slurm_mio /opt/slurm-mio/head/slurm_mio/
 COPY job /opt/slurm-mio/job/
 RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \

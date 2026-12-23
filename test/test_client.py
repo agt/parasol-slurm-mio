@@ -87,6 +87,8 @@ class Start(World):
     def test_what_makes_waiting_hopeless(self):
         for name, text, says in (("replica-failure", 'admission webhook "x" denied the request: user u is not in ORG_A', "denied the request: user u is not in ORG_A"),
                                  ("trouble", "\npod|\nplace|\nwaits|slurmctld: : \n0|\nwaits|shell: ImagePullBackOff: Back-off pulling image \"x\"\n0|", 'shell: ImagePullBackOff: Back-off pulling image "x"'),
+                                 # of the init container that brings Slurm. The others wait for it
+                                 ("trouble", "\npod|\nplace|\nwaits|slurm: ImagePullBackOff: no slurm-head\n0|\nwaits|shell: PodInitializing: \n0|\nwaits|slurmctld: PodInitializing: \n0|", "slurm: ImagePullBackOff: no slurm-head"),
                                  ("trouble", "\npod|\nplace|\nwaits|slurmctld: CrashLoopBackOff: back-off 10s\n12|the controller's container has no Slurm in /x\nwaits|shell: : \n0|", "has no Slurm in /x")):
             with self.subTest(name):
                 self.order(name, text)

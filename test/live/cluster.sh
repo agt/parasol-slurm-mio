@@ -8,7 +8,7 @@
 #
 # All its objects are called probe-TRACK-... and carry the label
 # slurm-probe=TRACK, its data is in ~/private/slurm-probes/TRACK/data. Settings:
-#   SLURM_TREE    directory with the patched Slurm, in the home directory or in /opt/k8s-support
+#   SLURM_TREE    directory with the patched Slurm, in the home directory. Or /opt/slurm-mio/slurm, for that of HEAD_IMAGE, if it is our own image
 #   IMAGE         of the shell and the jobs
 #   HEAD_IMAGE    of the controller: any image with bash and python3
 #   IDLE          seconds until the head closes (default 1800)

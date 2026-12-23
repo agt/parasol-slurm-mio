@@ -5,7 +5,7 @@ import os
 import re
 import unittest
 
-from slurm_mio import conf, head, settings
+from slurm_mio import conf, head, pods, settings
 
 LAUNCH = os.environ.get("LAUNCH_SH", os.path.join(os.path.dirname(__file__), "../../launch-sh"))
 TOP = os.path.join(os.path.dirname(__file__), "..")
@@ -82,9 +82,11 @@ class Manifest(unittest.TestCase):
                 prefix = name.upper().replace("-", "_")
                 self.assertFalse(prefix.startswith("SLURM"), f"the Service {name} would give {prefix}_SERVICE_HOST")
 
+    def pod(self, cluster="slurm-mio"):
+        return next(i for i in self.items(cluster) if i["kind"] == "Deployment")["spec"]["template"]["spec"]
+
     def containers(self, cluster="slurm-mio"):
-        deployment = next(i for i in self.items(cluster) if i["kind"] == "Deployment")
-        return {c["name"]: c for c in deployment["spec"]["template"]["spec"]["containers"]}
+        return {c["name"]: c for c in self.pod(cluster)["containers"]}
 
     def env(self, container, cluster="slurm-mio"):
         return {e["name"]: e.get("value") for e in self.containers(cluster)[container]["env"]}
@@ -98,6 +100,22 @@ class Manifest(unittest.TestCase):
         for name in ("shell", "slurmctld"):
             self.assertIn("/run/slurmctld", [m["mountPath"] for m in self.containers()[name]["volumeMounts"]])
         self.assertEqual(self.env("shell")["SLURM_CONF"], head.SHARED + "/conf/slurm.conf")
+
+    def test_the_shell_gets_the_slurm_of_the_controllers_image(self):
+        """The head copies it for the shell as for the pods of jobs. slurmctld has it in its image, and needs no volume."""
+        (init,), shell, slurmctld = self.pod()["initContainers"], self.containers()["shell"], self.containers()["slurmctld"]
+        jobs = pods.bring_slurm("@HEAD_IMAGE@", init["resources"])
+        self.assertEqual(init, jobs)
+        self.assertEqual((init["image"], self.env("slurmctld")["SLURM_MIO_HEAD_IMAGE"]), (slurmctld["image"],) * 2)
+        self.assertIn({"name": "slurm", "mountPath": pods.SLURM, "readOnly": True}, shell["volumeMounts"])
+        self.assertNotIn("slurm", [m["name"] for m in slurmctld["volumeMounts"]])
+        self.assertIn({"name": "slurm", "emptyDir": {}}, self.pod()["volumes"])
+
+    def test_one_place_for_slurm(self):
+        """Where it is built to be, where the image has it, and where the client says that it is."""
+        for path, pattern in (("client/client.conf", r"(?m)^SLURM=(\S+)$"), ("recipe/build-slurm.sh", r"(?m)^PREFIX=(\S+)$"), ("recipe/Dockerfile.head", r"(?m)^COPY --from=slurm \S+ (\S+)/$")):
+            with self.subTest(path), open(f"{TOP}/{path}") as f:
+                self.assertEqual(re.search(pattern, f.read()).group(1), pods.SLURM)
 
     def test_the_shell_has_no_variables_of_ours_that_jobs_would_get(self):
         """A job gets the environment of the shell, and SLURM_MIO_* there would take the place of the job pod's own."""

@@ -90,6 +90,35 @@
             "terminationGracePeriodSeconds": 40,
             "enableServiceLinks": false,
             "hostname": "@CLUSTER@-head",
+            "initContainers": [
+              {
+                "name": "slurm",
+                "image": "@HEAD_IMAGE@",
+                "imagePullPolicy": "IfNotPresent",
+                "command": [
+                  "/bin/bash",
+                  "-c",
+                  "[[ ! -d /opt/slurm-mio/slurm ]] || cp -dRf --preserve=mode,timestamps /opt/slurm-mio/slurm/* /slurm/"
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "limits": {
+                    "cpu": "2",
+                    "memory": "2Gi"
+                  }
+                },
+                "terminationMessagePolicy": "FallbackToLogsOnError",
+                "volumeMounts": [
+                  {
+                    "name": "slurm",
+                    "mountPath": "/slurm"
+                  }
+                ]
+              }
+            ],
             "containers": [
               {
                 "name": "shell",
@@ -143,6 +172,11 @@
                   {
                     "name": "run-slurmctld",
                     "mountPath": "/run/slurmctld"
+                  },
+                  {
+                    "name": "slurm",
+                    "mountPath": "/opt/slurm-mio/slurm",
+                    "readOnly": true
                   }
                 ]
               },
@@ -200,6 +234,10 @@
                   {
                     "name": "SLURM_MIO_IMAGE",
                     "value": "@IMAGE@"
+                  },
+                  {
+                    "name": "SLURM_MIO_HEAD_IMAGE",
+                    "value": "@HEAD_IMAGE@"
                   }
                 ],
                 "resources": {
@@ -230,6 +268,10 @@
             "volumes": [
               {
                 "name": "run-slurmctld",
+                "emptyDir": {}
+              },
+              {
+                "name": "slurm",
                 "emptyDir": {}
               }
             ],

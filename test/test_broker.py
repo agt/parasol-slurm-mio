@@ -3,12 +3,13 @@ import copy
 import re
 import time
 import unittest
+from unittest import mock
 
 from slurm_mio import broker, conf, pods, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
-CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image", "slurm": "/opt/k8s-support/slurm"}
+CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image", "slurm": pods.SLURM, "slurm_image": "head-image"}
 
 
 def n(value):
@@ -282,6 +283,16 @@ class Life(World):
         self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "ALLOCATED")        # one look is not enough
         self.rounds(4)
         self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
+
+    def test_slurm_cannot_be_copied_into_the_pod(self):
+        """The job's container then never starts. The webhook's init container, which comes with ours, was well."""
+        self.slurm.job(1000)
+        self.rounds()
+        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"name": "job", "state": {"waiting": {"reason": "PodInitializing"}}}], "initContainerStatuses": [
+            {"name": "init", "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
+            {"name": "slurm", "state": {"terminated": {"reason": "Error", "exitCode": 1, "message": "cp: No space left on device"}}}]}
+        self.rounds(3)
+        self.assertIn("Pod 0 could not be made ready: slurm ended with Error, exit code 1: cp: No space left on device", "\n".join(self.messages))
 
     def test_out_of_memory(self):
         self.start(requeue=True)
@@ -721,6 +732,26 @@ class Manifest(unittest.TestCase):
     def test_the_pods_look_for_slurm_where_the_head_has_it(self):
         env = {e["name"]: e["value"] for e in self.make()["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env["SLURM_MIO_PREFIX"], CLUSTER["slurm"])
+
+    def test_the_pods_bring_slurm_from_the_image_of_the_head(self):
+        """A new version of the image then never meets a head that runs with the old one."""
+        for marks, more in ({}, {}), ({}, {"gpus": 2}), ({"share": "1"}, {}):
+            with self.subTest(marks=marks, more=more):
+                spec = self.make(marks, **more)["spec"]["template"]["spec"]
+                (init,), (job,) = spec["initContainers"], spec["containers"]
+                self.assertEqual(init["image"], "head-image")
+                self.assertIn({"name": "slurm", "emptyDir": {}}, spec["volumes"])
+                self.assertIn({"name": "slurm", "mountPath": CLUSTER["slurm"], "readOnly": True}, job["volumeMounts"])
+                self.assertEqual([m["name"] for m in init["volumeMounts"]], ["slurm"])
+                # No GPU for it, and else the same: the pod asks for nothing more, and stays Guaranteed
+                for kind in ("requests", "limits"):
+                    self.assertEqual(init["resources"][kind], {k: job["resources"][kind][k] for k in ("cpu", "memory")})
+
+    def test_a_slurm_in_the_workspace_is_not_copied(self):
+        with mock.patch.dict(CLUSTER, slurm="/home/u/slurm", slurm_image=""):
+            spec = self.make()["spec"]["template"]["spec"]
+        self.assertNotIn("initContainers", spec)
+        self.assertNotIn("slurm", [v["name"] for v in spec["volumes"]])
 
     def test_workspace_class_type_priority(self):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]

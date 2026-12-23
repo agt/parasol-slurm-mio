@@ -3,25 +3,24 @@
 | File | What it is |
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
-| `Dockerfile` | the tree as `/support/slurm`, to be copied into the k8s-support image. The heads, the shells and the jobs all use it. Not run yet |
-| `Dockerfile.head` | the controller's container: python3 and the broker, no Slurm. Built, but not yet run in a head pod |
+| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
 | `patches/` | three small changes to slurmctld |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
 
-    docker build -t slurm-tree:26.11.1 recipe                         # Slurm
-    docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # the controller's image; both from the top of this repository
+    docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # from the top of this repository
 
-GitHub builds the second one and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
+GitHub builds it and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
 owner of the repository, and `HEAD_IMAGE` in `client/client.conf` has to name the same image.
 
-Or, for Slurm, without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
+Or Slurm alone, without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
 
     bash build-slurm.sh --work /scratch/w --out /scratch/out          # makes slurm-26.11.1
 
-Build on Ubuntu 20.04 and on nothing newer: a program runs on the glibc it was built with and on later ones. Images with Ubuntu 18.04 or older
-(glibc 2.27) cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
+Build on Ubuntu 20.04 and on nothing newer: a program runs on the glibc it was built with and on later ones. On an older one
+(tried: glibc 2.27 of Ubuntu 18.04 and 2.28 of Rocky 8) the commands and `slurmd` still run, but not `slurmctld` with Lua, which needs 2.29 and runs only in our own
+image. Alpine has no glibc and cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
 
 The script stops if a checksum is wrong, if a library is not found inside the tree or in glibc, or if a patch does not fit exactly.
 
@@ -34,18 +33,16 @@ sview, curl.
 
 ## Use
 
-The tree is made for `/opt/k8s-support/slurm`. A copy or a symbolic link there needs no variable except `PATH` and `SLURM_CONF`:
+The tree is made for `/opt/slurm-mio/slurm`, where the image has it. An init container in this image copies it into a volume, and the shell and the pods
+of jobs, which run in other images, have that volume at the same place. So nothing has to be in the k8s-support image, and a head and its jobs always
+have the same Slurm. `kubectl` is in its `bin`, one minor version before the newest at the time of the build. The build looks that up. A copy or a symbolic link there needs no variable except `PATH` and `SLURM_CONF`:
 
-    ln -sfn /somewhere/slurm-26.11.1 /opt/k8s-support/slurm
+    ln -sfn /somewhere/slurm-26.11.1 /opt/slurm-mio/slurm
 
 Run from any other place, two things must be said, because plugins and slurmstepd are looked up by the built-in path:
 
     slurm.conf:   PluginDir=/somewhere/slurm-26.11.1/lib/slurm
     command:      slurmd -d /somewhere/slurm-26.11.1/sbin/slurmstepd ...
-
-In the Dockerfile of the k8s-support image:
-
-    COPY --from=slurm-tree:26.11.1 /support/slurm /support/slurm
 
 On `dsmlp-login`, `client/` is all that is needed: `slurm-mio`, with `client.conf` and `head.json` beside it, and `kubectl`.
 
@@ -83,8 +80,8 @@ This is a reading by an engineer, not legal advice.
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
    `_slurm_rpc_kill_jobs` in `proc_req.c`)?
 3. The change log: anything about dynamic nodes, stepmgr, requeue, state.
-4. A head that already runs keeps its Slurm, and new pods of jobs get the new one at once. slurmctld may be newer than slurmd (three releases back), never
-   older: with a new major version a head has to close before its next job. Until then `job/node-entry.sh` stops the job with a message.
+4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
+   with the old one: slurmctld may be newer than slurmd (three releases back), never older.
 5. The libraries: raise them when there is a security fix. OpenSSL is used here only for HMAC signatures of Slurm's own tokens.
 
 Where the sums come from. Slurm: SchedMD's list. The Ubuntu archives: `Sources.xz` of the release (index: `InRelease`, signed). PMIx and oac: GitHub

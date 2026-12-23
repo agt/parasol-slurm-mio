@@ -75,6 +75,7 @@ elif args[:2] == ["delete", "pod"]:
     write("build-phases", "")
 elif args[:2] == ["get", "pods"]:
     if "containerStatuses" in query:
+        assert ".initContainerStatuses[*]" in query, "an image of the head that cannot be fetched is seen only there"
         print(read("trouble"))
     elif "deletionTimestamp" in query:
         for line in (take("pods") or "head-1||True").split(";") if runs else []:

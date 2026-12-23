@@ -18,7 +18,7 @@
 #   CLUSTER      name of the user's Slurm; the names of the objects in MANIFEST are made from it
 #   MANIFEST     the Kubernetes objects, with @NAMES@ to fill in
 #   IMAGE        of the shell, if the user names none
-#   HEAD_IMAGE   of the controller
+#   HEAD_IMAGE   of the controller. Its Slurm is copied into the pods
 #   SLURM        where the pods have Slurm
 # and may set
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
@@ -107,7 +107,7 @@ explain() {
             [2-9]|[1-9][0-9]*)  [[ -z $gone && -z $hopeless && -n $text && $waits == *": CrashLoopBackOff: "* ]] && why=$text hopeless=$made ;;
             place)              [[ -n $gone || -n $why ]] || why=$text ;;
         esac
-    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
+    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.initContainerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
     [[ -z $making || -n $why ]] || why="a machine gets the pod ready. If it has not had the image ${image:-$its_image} before, it fetches that first, which can take many minutes"
 }
 

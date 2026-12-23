@@ -1,5 +1,5 @@
 name: Build head image
-# Builds recipe/Dockerfile.head, the controller's container of the head pod, and publishes it as slurm-head.
+# Builds recipe/Dockerfile.head and publishes it as slurm-head: the controller's container of the head pod, with the Slurm for all pods.
 # It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". The first is 26.11.1, the version of Slurm, which
 # HEAD_IMAGE in client/client.conf names. A change of head/ or job/ under the same Slurm needs a new tag, such as 26.11.1-2, there too:
 # machines that have an image do not fetch it again (imagePullPolicy in client/head.json).
@@ -24,6 +24,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The builder that comes with Docker cannot keep the stage in which Slurm is built
+      - name: Set up the builder
+        uses: docker/setup-buildx-action@v4
+
       - name: Log in to registry
         uses: docker/login-action@v4
         with:
@@ -46,3 +50,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Slurm is built again only when its recipe changes. Else the layer with it stays the same, and the machines do not fetch it again.
+          # It is kept in the registry, because one tag cannot read what GitHub keeps for another
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max

@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (153), 45 seconds
+test/run.sh                                                             # all unit tests (158), 45 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -32,7 +32,7 @@ runs real processes on real clocks. The four tests of `test_settings.SameAsLaunc
 `launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. No CI runs the tests, and there is no linter or formatter configuration. Lines run to
 about 200 characters; do not reformat.
 
-To use it on the real cluster as a user would, from `dsmlp-login`, but without the two images, with the repository checked out in a workspace:
+To use it on the real cluster as a user would, from `dsmlp-login`, but without the image, with the repository checked out in a workspace:
 
 ```sh
 test/live/install.sh [--slurm TREE | --build] [DIR]    # DIR: slurm-mio-runtime in the home directory of the workspace
@@ -65,11 +65,10 @@ Slurm itself (`recipe/README.md`, which also has the steps for a new Slurm versi
 
 ```sh
 bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out   # only on Ubuntu 20.04 (glibc 2.31); 3 GB local disk
-docker build -t slurm-tree:26.11.1 recipe                          # the tree for /opt/k8s-support/slurm, in all pods
-docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, from the top of the repository
+docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, with that Slurm, from the top of the repository
 ```
 
-`Dockerfile.head` has been built and its modules load, but it has not run in a head pod. `Dockerfile` has not been run yet.
+The image has been built, but it has not run in a head pod.
 `.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed.
 
 ## Where the code runs
@@ -77,9 +76,9 @@ docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the control
 | Where | What | May use |
 |---|---|---|
 | Login node | `client/slurm-mio`, with `client.conf` and the manifest `head.json` | bash and kubectl |
-| Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, with `/opt/k8s-support/slurm` |
-| Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/k8s-support/slurm`, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
-| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools. Slurm comes from where the head has it (`SLURM_MIO_PREFIX`, else `/opt/k8s-support/slurm`) or the image |
+| Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, with `/opt/slurm-mio/slurm` from the init container: Slurm, and `kubectl` in its `bin` |
+| Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/slurm-mio/slurm`, both in the image, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
+| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools. Slurm comes from the init container `slurm`, at the same place as in the head (`SLURM_MIO_PREFIX`) |
 
 The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported functions do not reach them.
 
@@ -155,8 +154,12 @@ found is fixed together with the test that shows it.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
   twice. `SAVE_MAX_WAIT=0` and two of the three patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods.
-- A head that runs keeps its Slurm, and must be at least as new as the Slurm of every new job pod: a newer `slurmd` never
-  registers, and `node-entry.sh` stops with a message. The patches change nothing in the protocol.
+- **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
+  the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
+  `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in
+  `client.conf` names another place, such as a workspace, the pods see it there, and nothing is copied (`slurm_image` in `head.py`).
+- A head must be at least as new as the Slurm of every job pod: a newer `slurmd` never registers, and `node-entry.sh` stops with a
+  message. That can happen only with a Slurm that does not come from the image of the head. The patches change nothing in the protocol.
 - What runs in the pods of jobs is kept in `$DATA/job/VERSION/`, where VERSION is a hash of `job/*`. Any edit makes a new
   directory, and `slurm.conf` points to it; running jobs keep theirs.
 - `head.py` finds `job/` at `../../` from the package, and `Dockerfile.head` copies the same layout to `/opt/slurm-mio/`.

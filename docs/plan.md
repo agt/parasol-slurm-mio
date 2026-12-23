@@ -21,11 +21,11 @@ closes when it has no jobs and nobody is in the shell.
 | Paths | Only relative ones. *Changed on 22 December: see below* |
 | Where the head keeps its data | Under `private/`, the personal home, so that jobs can span workspaces later. At first one workspace serves the head and all its jobs. |
 | How job pods reach the head | A long-lived Service per user, which stays when the head closes or is replaced. |
-| Slurm in the images | Any image that a user names can be assumed to have it, from `/opt/k8s-support` or in the image itself. |
+| Slurm in the images | It comes from the head's image. An init container copies it into the head pod and each job pod (23 December). Before: from `/opt/k8s-support` |
 | Version | Slurm 26.11.1 |
 | The build | A recipe in this repository. Adam builds and publishes it. |
-| The head's image | A small one of its own, under `ghcr.io/ucsd-ets`. Only this one has the patched `slurmctld`. |
-| `kubectl` in job pods | Yes, in `/opt/k8s-support`. A job's pods use it to bring back a lost head. |
+| The head's image | One of its own, under `ghcr.io/ucsd-ets`, with the patched Slurm for all pods. |
+| `kubectl` in the shell and in job pods | Yes, from the head's image, beside Slurm's commands: the user's image may have none. One minor version before the newest at the time of the build, so it works with every API server that Kubernetes supports then (23 December) |
 | Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `~/.dsmlp` is not read. |
 | GPU classes | `small`, `medium`, `large`, `xlarge` |
 | The finished wrappers | Not released. Of that branch only the `launch.sh` fix for small pods goes out. |
@@ -121,7 +121,10 @@ on a machine that runs short the head can go before the jobs, and each `srun` an
 in it ends. Jobs from `sbatch` go on, and there is a new head.
 
 **One Slurm for all pods**, with the patches. They change only `slurmctld`, so nothing
-speaks against it, and there is one build and one place, `/opt/k8s-support/slurm`.
+speaks against it, and there is one build and one place, `/opt/slurm-mio/slurm` in the
+head's image. An init container copies it from there for the shell and into each job pod,
+beside the init container of the webhook. So `/opt/k8s-support` needs no change, and the
+other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at its start.
 
 | | 20 December | Now |
 |---|---|---|
@@ -272,8 +275,8 @@ such variables at all (`enableServiceLinks: false`).
 the same in every workspace. It holds the key, `slurm.conf`, Slurm's state, the
 logs, and the scripts that run in the pods of jobs, in a directory for each version
 of them. The head writes that directory, so that a job never runs with scripts of
-another version than the head that started it. From the image or `/opt/k8s-support` a
-job pod needs only Slurm. The login node needs `client/` and `kubectl`, and none of
+another version than the head that started it. Slurm itself comes from the image of the
+head. The login node needs `client/` and `kubectl`, and none of
 these files.
 
 **Paths.** The workspace is `/home/<user>` in every pod that runs in it: in the
@@ -334,13 +337,12 @@ The rules for `sbatch` are the same there, because they are in `slurmctld`.
 **GPU classes.** A pod's class is a label, `gpu-class`. The webhook makes the node
 selector from it, and replaces a selector that the pod brings.
 
-**Versions.** A head that runs keeps its Slurm, and new job pods get a new one at
-once. A `slurmd` that is newer than the head never registers. So heads that run from
-before have to close before a new major version goes into `/opt/k8s-support`. Until
-then the job is held with a message that says so.
+**Versions.** A head and the pods of its jobs have the same Slurm, because it comes from
+the image of the head. A new version comes with the next head. A `slurmd` that is newer
+than the head would never register, and the job would be held with a message that says so.
 
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
-of 14 tried). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
+of 14 tried), and in Docker also in the pods of jobs with 2.27 and 2.28. It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
 `slurmctld` writes each change at once and has three small patches; without them a
 crash loses what was submitted or cancelled in the last seconds.
 
@@ -440,7 +442,7 @@ The rest:
 | A workspace that the user is not in; an image that does not exist; a webhook that serves only one of the two containers; a head in another workspace while there are jobs | Each stops with a message that names the reason |
 | From nothing to the end of a first `srun`, images already there | 4 to 6 seconds |
 
-**A way to try it on PARASOL without the two images** is `test/live/install.sh`. It puts the code and
+**A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
 run with a stand-in for Kubernetes.
 
@@ -451,8 +453,8 @@ and a head that gives way to another workspace or image, but for the look into t
 tried in a container made with `runc`;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
-since Lua came in, and `recipe/Dockerfile`; the head's image in a head pod (it was
-built on 23 December, and its modules load). The
+since Lua came in, on PARASOL; the head's image in a head pod, with the init container
+that brings Slurm (built and tried in Docker on 23 December: the copy, and a small Slurm with workers in other images). The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
 runs, in images without Lua and without the other libraries. Three sources, of Slurm,
 PMIx and oac, came from the git repositories there, because the usual addresses
@@ -464,6 +466,9 @@ the pod up there was still no other one: it waits for the lost machine.
 
 **To be found out on PARASOL:**
 
+- **Does the webhook leave our init container in the pod?** It adds one of its own. If it
+  replaces the list, there is no Slurm in the shell and in the jobs. A dry run on the
+  server shows it: `kubectl create --dry-run=server -o yaml`.
 - **Does the webhook serve a pod with two containers?** Both need the home
   directory, `private/` and `/opt/k8s-support`. If only the first gets them, the
   controller's does not start, and the message is about
@@ -559,7 +564,6 @@ tried from another namespace.
 | Push `fix/small-pod-requests` in `launch-sh` and open the pull request | The small-pod fix; nothing here depends on it | Any time |
 | A repository for this code, on a server | Review | Any time |
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
-| Slurm in the `k8s-support` image, built from `recipe/Dockerfile` | Volunteers | The same |
 | `client/` on `dsmlp-login`, in a directory that is not on the default `PATH` | Volunteers, and only they | The same |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |

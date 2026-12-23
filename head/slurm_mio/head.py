@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-from . import conf, kube, settings, slurm
+from . import conf, kube, pods, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
 LOCAL = "/tmp/slurm"
@@ -48,6 +48,8 @@ class Head:
             "job_prefix": env.get("SLURM_MIO_JOB_PREFIX", "slurm"), "version": script_version(),
             "service": env["SLURM_MIO_SERVICE"],
             "slurm": slurm.PREFIX,                      # the jobs look for it in the same place first
+            # The image of this container, if its Slurm is in use: the pods of jobs copy it from there. Else they see it where it is, as in a workspace
+            "slurm_image": env.get("SLURM_MIO_HEAD_IMAGE", "") if slurm.PREFIX == pods.SLURM else "",
             "image": env["SLURM_MIO_IMAGE"],            # of the shell. A job that names no other gets the same, so that what is set up there works in the job
         }
         self.data = self.cluster["data"]

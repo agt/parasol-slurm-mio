@@ -60,6 +60,11 @@ def last_words(pod):
     if pod is None:
         return "Pod lost: it was deleted, or its machine is gone"
     ended = ((pod["status"].get("containerStatuses") or [{}])[0].get("state") or {}).get("terminated") or {}
+    for c in pod["status"].get("initContainerStatuses") or []:      # one that fails keeps the job's container from starting
+        failed = (c.get("state") or {}).get("terminated") or {}
+        if failed.get("exitCode"):
+            message = " ".join((failed.get("message") or "").split())[-300:]
+            return f"Pod {index_of(pod)} could not be made ready: {c['name']} ended with {failed.get('reason')}, exit code {failed['exitCode']}{message and ': ' + message}"
     why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
     if why == "OOMKilled":
         return f"Out of memory: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}. Ask for more with --mem"
