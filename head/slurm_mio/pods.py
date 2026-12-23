@@ -7,8 +7,10 @@ class; a nodeSelector for it would be replaced by "small". So a job that names a
 model must also name the class that has it, or its pods wait for ever.
 """
 from . import galends
+from .shape import number
 
 DNS = "cluster.local"
+LONGEST = 2**31 - 1             # seconds: the most that Kubernetes takes as a deadline
 
 
 def request(shape, features, terms=None):
@@ -16,7 +18,15 @@ def request(shape, features, terms=None):
     return " ".join([str(shape), *features, *([str(terms)] if terms else [])])
 
 
-def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=None):
+def deadline(time_limit, settings):
+    """In seconds from the start of a pod. It must be long enough from the beginning, because Kubernetes only lets us lower it.
+    The broker does so when the job runs, but not for a job without an end."""
+    if (time_limit or {}).get("infinite"):
+        return LONGEST
+    return min(settings["waiting_deadline_seconds"] + 60 * number(time_limit), LONGEST)
+
+
+def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=None, time_limit=None):
     """"sid" is the Slurm job, "marks" what job_submit.lua stored with it, "terms" what to ask the reservation system for, if it is needed."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
@@ -53,7 +63,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
     spec = {
         "restartPolicy": "Never",
         "priorityClassName": marks.get("prio") or "normal",
-        "activeDeadlineSeconds": settings["waiting_deadline_seconds"],
+        "activeDeadlineSeconds": deadline(time_limit, settings),
         "enableServiceLinks": False,                            # no variables for every Service of the namespace
         "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [     # special machines only if nothing else is free
             {"weight": 10, "preference": {"matchExpressions": [{"key": "dsmlp/unique-node", "operator": "DoesNotExist"}]}}]}},

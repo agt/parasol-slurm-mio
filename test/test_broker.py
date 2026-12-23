@@ -16,6 +16,7 @@ def n(value):
 
 
 UNSET = {"set": False, "infinite": False, "number": 0}
+FOREVER = {"set": True, "infinite": True, "number": 0}           # --time=UNLIMITED
 
 
 def stamp(t):
@@ -371,21 +372,22 @@ class Life(World):
         self.assertIn("job 1002, which comes first", self.slurm.jobs["1003"]["admin_comment"])
 
     def test_limits(self):
-        for job, text in (({"time_limit": n(800)}, "12 hours"), ({"time_limit": {"set": True, "infinite": True, "number": 0}}, "12 hours"), ({"cpus_per_task": n(200)}, "CPUs"),
+        for job, text in (({"cpus_per_task": n(200)}, "CPUs"),
                           ({"tres_per_node": "gres/gpu:k80:1"}, "no GPU type k80"), ({"node_count": n(9), "flags": []}, "pods (nodes)")):
             self.setUp()
             self.slurm.job(1000, **job)
             self.rounds(2)
             self.assertEqual(self.kube.jobs, {}, job)
             self.assertIn(text, self.slurm.jobs["1000"]["admin_comment"])
-        self.setUp()
-        self.slurm.job(1000, time_limit=n(2000), extra="prio=low")
-        self.rounds()
-        self.assertTrue(self.kube.jobs)
 
-    def test_the_deadline_follows_the_time_limit(self):
-        self.start(time_limit=n(10))
-        self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - 720), 5)
+    def test_a_job_may_run_as_long_as_it_likes(self):
+        """How long is for the reservation system to say. The pods must not end before the job: 14 days were once the most."""
+        for limit, seconds in (n(10), 720), (n(60 * 24 * 60), 60 * 86400 + 120), (FOREVER, 2**31 - 1):
+            for prio in "", "prio=low":
+                with self.subTest(limit=limit, prio=prio):
+                    self.setUp()
+                    self.start(time_limit=limit, extra=prio)
+                    self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - seconds), 5)
 
     def test_one_strange_job_does_not_hide_an_error(self):
         self.slurm.job(1000, extra=None)
@@ -620,13 +622,20 @@ class Reservations(World):
         self.assertIn("slurm-1003-t1", self.kube.jobs)
 
     def test_time_limits(self):
-        for resv, minutes, text in ("", 720, ""), ("", 721, "12 hours"), (" resv=wait", 10080, ""), (" resv=42", 10080, ""), (" resv=42", 10081, "with a GPU booking can run for 168 hours"), (" resv=on-demand", 721, "12 hours"):
-            with self.subTest(resv, minutes=minutes):
+        """Galends decides how long is too long. We only need a number to ask it for."""
+        month, endless = {"time_limit": n(43200)}, {"time_limit": FOREVER}
+        for resv, more, seconds in (("", month, "2592000"), (" resv=wait", month, "2591100"), (" resv=42", month, None), (" resv=42", endless, None),
+                                    ("", {**endless, "time_minimum": n(120)}, "7200"), ("", endless, ""), (" resv=wait", endless, ""), ("", {**endless, "time_minimum": n(1)}, "")):
+            with self.subTest(resv, **more):
                 self.setUp()
-                self.gpu(extra="class=medium" + resv, time_limit=n(minutes))
+                self.gpu(extra="class=medium" + resv, **more)
                 self.rounds()
-                self.assertEqual(self.slurm.jobs["1000"]["hold"], bool(text))
-                self.assertIn(text, self.comment())
+                self.assertEqual(self.slurm.jobs["1000"]["hold"], seconds == "")
+                if seconds == "":
+                    self.assertIn("Refused: a GPU reservation cannot be without an end. Say how long", self.comment())
+                    self.assertEqual(self.kube.jobs, {})
+                else:
+                    self.assertEqual(self.kube.jobs[self.GANG]["metadata"]["annotations"].get("galends/minimum-runtime-seconds"), seconds)
 
     def test_a_running_job_is_stopped(self):
         for requeue in False, True:

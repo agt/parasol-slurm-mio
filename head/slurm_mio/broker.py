@@ -464,7 +464,7 @@ class Broker:
         shape, marks = self.shape(job), marks_of(job)
         terms = self.terms(job, shape, marks)
         booked = bool(terms and terms.mode != galends.ON_DEMAND)
-        if text := self.too_big(job, shape, marks, booked):
+        if text := self.too_big(job, shape, terms):
             self.hold(whole, "Refused: " + text)
             return
         serial = int(marks.get("serial", 0)) + 1
@@ -486,7 +486,7 @@ class Broker:
             # First the mark, then the gang. After a crash between them the job has a gang that does not exist, which repairs itself
             if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
                 continue
-            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own), terms)
+            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own), terms, job["time_limit"])
             try:
                 refusal = self.kube.create_job(manifest)
             except Trouble:                                     # not a verdict, and not the job's fault: the next round tries the same name again
@@ -505,15 +505,14 @@ class Broker:
             for k, v in podlib.shape_of(manifest).items():
                 self.used[k] += v
 
-    def too_big(self, job, shape, marks, booked):
+    def too_big(self, job, shape, terms):
         most, limit = self.settings["largest_pod"], self.settings["job_limit"]
         kinds = self.settings["gpu_types"]
         if shape.gpu_type and shape.gpu_type not in kinds:
             return f"there is no GPU type {shape.gpu_type}; there are {', '.join(kinds)}"
-        prio = marks.get("prio", "normal")
-        longest, asked = self.settings["longest_minutes"]["booking" if booked else prio], job["time_limit"]
-        if asked.get("infinite") or number(asked) > longest:
-            return f"a job {'with a GPU booking' if booked else f'of {prio} priority'} can run for {longest // 60} hours at most" + (". With --qos=low it can run longer, but may be stopped to make room" if prio == "normal" and not booked else "")
+        # How long a job may run is no concern of ours. But a lease, or the search for a booking that fits, needs a number
+        if terms and terms.mode != galends.BOOKING and job["time_limit"].get("infinite") and number(job.get("time_minimum")) <= 1:
+            return "a GPU reservation cannot be without an end. Say how long the job may run (--time), or how long nobody may stop it (--time-min)"
         for have, allowed, what in (
                 (shape.cpus, most["cpus"], "CPUs in one pod"), (shape.memory_mb, most["memory_mb"], "MB of memory in one pod"), (shape.gpus, most["gpus"], "GPUs in one pod"),
                 (shape.pods, limit["pods"], "pods (nodes) for one job"), (shape.pods * shape.cpus, limit["cpus"], "CPUs for one job"),

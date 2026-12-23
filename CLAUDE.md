@@ -175,10 +175,11 @@ found is fixed together with the test that shows it.
 - `/run/slurmctld` in the head pod has the socket, `conf/` with what `slurmctld` and the shell read, and `in-use`, whose time
   says when somebody was last in the shell.
 - `head/slurm_mio/settings.json` has the limits and defaults, with the same values as `launch.sh` in the `launch-sh`
-  repository; when a policy changes there, it has to change here. `job_limit.pods` is 1 until jobs of several pods
+  repository; when a policy changes there, it has to change here. But a job may run for any time: the longest times of `launch.sh`
+  were left out on purpose, because the reservation system decides that. `job_limit.pods` is 1 until jobs of several pods
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
-  `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`;
-  `longest_minutes.booking` is for jobs that use a booking, by name or with `wait`. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+  `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
+  `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 
 ## The tests
 
