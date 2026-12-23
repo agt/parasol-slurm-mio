@@ -3,6 +3,7 @@
 
 DATA=$SLURM_MIO_DATA
 export SLURM_CONF=/tmp/slurm/conf/slurm.conf
+read -r me < /proc/sys/kernel/hostname      # not every image has the program "hostname"
 
 # Slurm comes from the place where the head has it, from /opt/k8s-support, or from the image itself
 find_slurm() {
@@ -13,7 +14,7 @@ find_slurm() {
     return 1
 }
 
-log() { echo "[$(hostname) $(date -u +%T.%3N)] $*" | tee -a "$DATA/log/pods.log"; }
+log() { echo "[$me $(date -u +%T.%3N)] $*" | tee -a "$DATA/log/pods.log"; }
 
 # Does the head answer? SLURM_HEAD is the name of its Service.
 head_answers() { timeout 2 bash -pc ": < /dev/tcp/$SLURM_HEAD/6817" 2>/dev/null; }

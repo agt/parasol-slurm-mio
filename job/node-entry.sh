@@ -4,7 +4,6 @@
 here=$(cd "$(dirname "$0")" && pwd)
 ls "$SLURM_MIO_DATA" > /dev/null          # or NFS goes on saying for a while that a new file does not exist
 source "$here/common.sh"
-me=$(hostname)
 gang=${me%-*}
 
 find_slurm || { log "this image has no Slurm: no slurmd in ${SLURM_MIO_PREFIX:-/none}, /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
@@ -41,7 +40,7 @@ if (( SLURM_MIO_GPUS > 0 )); then
 fi
 
 # The addresses of the gang's nodes; task-prolog.sh adds the others'. DNS may lag, and one name that does not resolve blocks the whole job.
-echo "$(hostname -i | awk '{print $1}') $me" > /tmp/slurm/hosts
+echo "$(getent ahostsv4 "$me" | awk '{print $1; exit}') $me" > /tmp/slurm/hosts
 export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
 env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
 

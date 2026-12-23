@@ -342,7 +342,8 @@ the image of the head. A new version comes with the next head. A `slurmd` that i
 than the head would never register, and the job would be held with a message that says so.
 
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
-of 14 tried), and in Docker also in the pods of jobs with 2.27 and 2.28. It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
+of 14 tried). In Docker `slurmd` also ran with 2.27 and 2.28, but
+`job/node-entry.sh` does not start there: it needs `env --default-signal`. It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
 `slurmctld` writes each change at once and has three small patches; without them a
 crash loses what was submitted or cancelled in the last seconds.
 

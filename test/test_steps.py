@@ -1,12 +1,16 @@
-"""The steps of a job in its pod: job/common.sh, with processes that are named like those of Slurm, in an image without pgrep and pkill."""
+"""The steps of a job in its pod: job/common.sh, with processes that are named like those of Slurm, in an image that has only the most usual tools."""
 import contextlib
+import glob
 import os
+import re
 import signal
+import socket
 import subprocess
 import tempfile
 import unittest
 
-COMMON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../job/common.sh")
+JOB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../job")
+COMMON = JOB + "/common.sh"
 
 
 class Steps(unittest.TestCase):
@@ -71,6 +75,22 @@ class Steps(unittest.TestCase):
             self.assertEqual(p.stdout.readline(), "143\n")          # the task has ended, and its slurmstepd can say so
             self.assertIsNone(p.poll())
         os.kill(other, 0)                                           # still there
+
+
+class Tools(unittest.TestCase):
+    def test_what_some_images_lack(self):
+        """Slim ones of Debian, and those of AlmaLinux and Rocky, have no ps, pgrep and pkill. openSUSE has no hostname."""
+        for path in glob.glob(JOB + "/*.sh"):
+            with open(path) as f:
+                for line in f:
+                    self.assertNotRegex(re.sub(r"(^|\s)#.*", "", line), r"(?<![\w/.$-])(ps|pgrep|pkill|hostname)(?![\w=-])", os.path.basename(path))
+
+    def test_the_log_names_the_pod(self):
+        with tempfile.TemporaryDirectory() as data:
+            os.mkdir(data + "/log")
+            subprocess.run(["/bin/bash", "-pc", f"hostname() {{ exit 9; }}; source {COMMON}; log hello"], env={"PATH": "/usr/bin:/bin", "SLURM_MIO_DATA": data}, check=True, stdout=subprocess.DEVNULL)
+            with open(data + "/log/pods.log") as f:
+                self.assertRegex(f.read(), rf"^\[{re.escape(socket.gethostname())} [\d:.]+\] hello\n$")
 
 
 if __name__ == "__main__":
