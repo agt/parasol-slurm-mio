@@ -40,8 +40,7 @@ def slurm_conf(cluster, settings):
         f"JobCompLoc={data}/jobcomp.txt",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
         "LaunchParameters=use_interactive_step",
-        # srun in a job needs no head: a step manager in the job's first pod answers it
-        "SlurmctldParameters=enable_stepmgr",
+        # For the step managers. Not SlurmctldParameters=enable_stepmgr, which gives one to every job: job_submit.lua says which jobs get one, and why
         "PrologFlags=Contain",
         # Not backfill: it does not save a job's start at once, so the job runs twice if slurmctld crashes. Each job has nodes of its own, so there is nothing to fill
         "SchedulerType=sched/builtin",

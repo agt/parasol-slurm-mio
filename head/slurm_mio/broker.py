@@ -41,6 +41,7 @@ MUTE = 60               # for running pods to register
 REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
 GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
+LAST_WORDS = 15         # that a pod must have left for the tasks of a typed command to end: KillWait and a little more. If they are cut off, srun says 0
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
 REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
 LIMITS_EVERY = 300      # between two looks at the user's quota and limits. Before a job is refused for them they are read again
@@ -159,7 +160,7 @@ class Broker:
         self.log(f"job {sid}: {text}")
 
     def tell(self, job, sid, text):
-        """On the terminal of a typed srun or salloc."""
+        """On the terminal of a typed srun or salloc. Of a pod that is lost, Slurm itself says only "Node failure" there."""
         if not job["batch_flag"]:
             self.slurm.command("notify", sid, text)
 
@@ -327,6 +328,7 @@ class Broker:
             hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
             self.log(f"job {sid}: {text}")
             self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
+            self.tell(job, sid, text)
             for node, t in down:
                 self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
         elif leaving and "RUNNING" in job["job_state"]:
@@ -368,11 +370,15 @@ class Broker:
             self.lasting("leaving " + gang, True)
             self.log(f"job {sid}: {text}; {left:.0f} s left; its own signal: {own}")
             self.update(f"jobid={sid}", f"admincomment={text}")
+            self.tell(job, sid, text)
             if own:
                 self.slurm.command(*own, sid, tool="scancel")
         if own and left > self.settings["notice_seconds"]:
             return
-        if job["requeue"]:
+        if not job["batch_flag"] and left > LAST_WORDS:
+            # Not its node: when that is down, a typed srun or salloc comes back at once, without the last words of its tasks
+            self.slurm.command(sid, tool="scancel")
+        elif job["requeue"]:
             self.slurm.command("requeue", sid)
         else:                   # Slurm sends the kill order to a node that is down, too, so the tasks there have their KillWait as well
             self.update(f"jobid={sid}", "requeue=0")
