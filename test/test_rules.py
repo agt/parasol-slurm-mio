@@ -176,6 +176,22 @@ class Directory(Rules):
                     self.assertIn(f"note: {directory} is not one of your directories, which all pods have. If the job's image does not have it either", said[0])
 
 
+class Output(Rules):
+    """What only the job's pod has is gone with it, and the job is COMPLETED all the same."""
+
+    def test_a_file_of_the_pod_alone(self):
+        for file, directory in ("/scratch/o", "/scratch"), ("/pod-tmp/%u/%x-%j.out", "/pod-tmp"):
+            for option, field in ("--output", "std_out"), ("--error", "std_err"):
+                with self.subTest(file, option=option):
+                    said = self.refused(**{"std_out": self.home + "/o", field: file})
+                    self.assertEqual(said, f"{option}={file}: each pod has a {directory} of its own, and the file would be lost with the job's pod. Name a file in your home")
+
+    def test_any_other(self):
+        for file in self.home + "/o", self.home + "/%x/%j.out", "/home/%u/o", "/dev/null", "/scratchy/o":
+            with self.subTest(file):
+                self.assertEqual(self.accepted(std_out=file, std_err=file)[1], [])
+
+
 class Steps(Rules):
     """Only batch jobs get a step manager. A typed srun or salloc would wait for ever if its pod dies, because slurmctld tells nobody but the step manager in that pod."""
 

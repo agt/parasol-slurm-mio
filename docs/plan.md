@@ -225,7 +225,8 @@ shell and in the jobs. `slurm-mio` starts the shell in the directory where it wa
 typed, if that is in the workspace. A job from a directory that each pod has for
 itself, such as `/tmp`, is refused, unless its output goes elsewhere. So is one from a
 directory that is not the user's, because perhaps only the image of the shell has it.
-The rules cannot look there: they run in the controller's container.
+The rules cannot look there: they run in the controller's container. A batch job that
+names a file in `/tmp` or the like with `--output` or `--error` is refused from anywhere.
 
 **The workspace** is the one that `--workspace` names, else the one of the directory
 where `slurm-mio` was typed, else the user's default. The head keeps it until it closes.
@@ -474,6 +475,10 @@ From a check of 21 December with Guaranteed pods, without GPUs
   not saved yet. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
 - The same for a step of a `salloc` that ended in such a moment: the next `srun` there says
   only "queued" and waits for ever. `srun --overlap` works, and so does a new `salloc`.
+- The check of `--output` only compares names. It does not see a link that leads to `/tmp`,
+  other spellings such as `//tmp/x`, or what `scontrol update StdOut=` sets later. Nor does
+  it see the files of a typed `srun`. With `%t`, `%n` or `%N` in the name they are written in
+  the pods, so `srun -o /tmp/x-%t` loses them.
 - The quota of a namespace counts requests, and the head cannot read it. The broker checks
   only `user_limit`, so it may make gangs that the quota then holds back: they wait in no
   fixed order, each until Kubernetes tries again. `user_limit` has to fit within the quota.

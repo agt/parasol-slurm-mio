@@ -59,12 +59,12 @@ local function inside(path, directory)
     return path == directory or path:sub(1, #directory + 1) == directory .. "/"
 end
 
--- Is it in a directory that each pod has for itself, so that what the job writes there is gone with it?
+-- Is it in a directory that each pod has for itself, so that what the job writes there is gone with it? Returns that directory
 local function pod_only(path)
     for _, d in ipairs(PARASOL.pod_only) do
-        if inside(path, d) then return true end
+        if inside(path, d) then return d end
     end
-    return path == "/"
+    return path == "/" and path
 end
 
 -- This runs in the controller's container. That has the user's directories, as all pods have, but not what is in the image of the shell or the job
@@ -123,6 +123,12 @@ function slurm_job_submit(job, partitions, uid)
         end
         if unknown then slurm.log_user("note: %s is not one of your directories, which all pods have. If the job's image does not have it either, the job starts in /tmp", directory) end
     end
+    -- Wherever the job starts: a file that only its pod has is lost, too, and the job is COMPLETED all the same. Slurm does not say here which files a typed srun has
+    for _, o in ipairs{{"--output", job.std_out}, {"--error", job.std_err}} do
+        local where = o[2] and pod_only(o[2])
+        if where then return refuse("%s=%s: each pod has a %s of its own, and the file would be lost with the job's pod. Name a file in your home", o[1], o[2], where) end
+    end
+
     -- In a batch job srun asks a step manager in the job's first pod, and needs no head. A typed srun or salloc gets none: slurmctld tells only the
     -- step manager that a pod is lost, and if that was the first one, the command would wait for ever
     if job.script then job.bitflags = job.bitflags | slurm.STEPMGR_ENABLED end

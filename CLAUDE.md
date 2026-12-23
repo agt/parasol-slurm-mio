@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (130), 45 seconds
+test/run.sh                                                             # all unit tests (132), 45 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class

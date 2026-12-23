@@ -66,6 +66,7 @@ t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc 
 t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /dev/null; same "$(cat ab.out)" /tmp; }
 t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
+t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ $? == 1 && $out == *"--output=/scratch/oo.out: each pod has a /scratch of its own"* ]] && ok || no "$out"; }
 t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
 
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
