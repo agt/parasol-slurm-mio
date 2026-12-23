@@ -461,18 +461,17 @@ class Broker:
         a while, so it says itself that it has ended, or that it has other pods
         now. A job that is missing from its answer says nothing: perhaps
         slurmctld was just starting."""
-        ended, array_known = {}, set()
-        for job in everything:
-            ended[name_of(job)] = job
-            array_known.add(number(job["array_job_id"]))
+        jobs = {name_of(j): j for j in everything}
+        # By its mark, too: when an array is cancelled while its last pods start, its own record no longer says which element was the last
+        ended = {marks_of(j).get("gang") for j in everything if not set(j["job_state"]) & LIVE}
         for gang, manifest in list(self.going.items()):
             sid = manifest["metadata"]["labels"]["slurm-mio/job"].replace("-", "_")
-            known = gang in self.live or sid in ended
+            known = gang in self.live or gang in ended or sid in jobs
             unknown_for = self.lasting("unknown " + gang, not known)
             if gang in self.live:
                 continue
             if known:
-                self.drop(gang, f"job {sid} has ended" if not set(ended[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
+                self.drop(gang, f"job {sid} has ended" if gang in ended or not set(jobs[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
             elif unknown_for > UNKNOWN_WAIT and everything_is_well(self.slurm, sid):
                 self.drop(gang, f"Slurm has not known job {sid} for {unknown_for:.0f} s")
             else:
@@ -486,5 +485,6 @@ class Broker:
 
 
 def everything_is_well(slurm_, sid):
-    """Slurm answers for this one job, and says itself that there is none."""
-    return "Invalid job id" in slurm_.command("show", "job", sid)
+    """Slurm answers for this one job, and says itself that there is none. It has other words if it still knows others of the same array."""
+    answer = slurm_.command("show", "job", sid)
+    return "Invalid job id" in answer or f"Job {sid} not found" in answer

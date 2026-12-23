@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (132), 45 seconds
+test/run.sh                                                             # all unit tests (135), 45 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -126,8 +126,9 @@ found is fixed together with the test that shows it.
   where the old one stopped.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
-  only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
-  decides nothing.
+  only if `scontrol show job ID` says "Invalid job id", or "Job ID_N not found" for one element of an array. A round with
+  a missing answer raises `Away` or `Trouble` and decides nothing. A record that has ended says with its mark `gang` which
+  pods were its own: the record of an array that was cancelled while it waited has no element number any more.
 - **The two containers fail apart.** A program in the shell that takes too much memory must not end `slurmctld`, and the
   shell goes on when `slurmctld` ends. So nothing of ours that jobs need may run in the shell's container, and the pod has
   no `shareProcessNamespace`: `pkill -u $USER` in the shell would reach `slurmctld`.

@@ -92,6 +92,16 @@ t_salloc_shell_memory() { L salloc $small <<< "$big" > big.out 2>&1; came_back $
 # Kubernetes ends the pod with a grace period, as when it needs the room. The command says so, and still shows the last words of its program and its status
 t_srun_deleted_gently() { L srun $small -J "dg$$" bash -c 'trap "sleep 3; echo last words; exit 7" TERM; echo up; while :; do sleep .2; done' > dg.out 2>&1 & p=$!; for i in {1..60}; do grep -q '^up' dg.out && break; sleep 1; done; kubectl delete "$(pod_of "$(L squeue -h -n "dg$$" -o %i)")" --wait=false > /dev/null; wait $p; rc=$?; [[ $rc == 7 && $(cat dg.out) == *"srun: Kubernetes ends pod 0: it was deleted"*"last words"* ]] && ok || no "status $rc: $(cat dg.out)"; }
 
+# Cancelled by name while the pods start, which here never ends: then Slurm's record of the array no longer says which element was the last
+t_array_cancelled() {
+    j=$(L sbatch $small -a 1-3 -J "ac$$" --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag --wrap true | job)
+    for i in {1..100}; do [[ -n $(pod_of "$j-3") ]] && break; sleep 0.5; done
+    [[ -n $(pod_of "$j-3") ]] || { no "its pods never came"; return; }
+    L scancel -n "ac$$"
+    for i in {1..30}; do left=$(kubectl get pods -l "slurm-probe=$track" -o name | grep -- "-$j-"); [[ -z $left ]] && break; sleep 1; done
+    [[ -z $left ]] && ok || no "still there: $left"
+}
+
 # With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
 g="--mem=4G -t 5"
 t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap 'nvidia-smi -L | wc -l; echo $CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | wc -l; srun -n1 sh -c "echo \$CUDA_VISIBLE_DEVICES"' > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }

@@ -53,7 +53,10 @@ class FakeSlurm:
             return "Unable to contact slurm controller"
         self.log.append(" ".join((tool,) + words))
         if words[0] == "show":
-            return "" if words[2] in self.jobs else "slurm_load_jobs error: Invalid job id specified"
+            sid, array = words[2], words[2].split("_")[0]
+            if sid in map(broker.name_of, self.jobs.values()):
+                return ""
+            return f"Job {sid} not found" if sid != array and any(k.split("_")[0] == array for k in self.jobs) else "slurm_load_jobs error: Invalid job id specified"
         if tool == "scancel" and len(words) == 1:
             self.jobs[words[0]]["job_state"] = ["CANCELLED", "COMPLETING"]
         if words[0] == "delete":
@@ -75,6 +78,12 @@ class FakeSlurm:
                 key = {"admincomment": "admin_comment"}.get(k, k)
                 j[key] = bool(int(v)) if k == "requeue" else v
         return ""
+
+    def cancel_waiting(self, number):
+        """scancel -t PENDING, and so do -u and -n with what waits. The array's own record then no longer says which element was the last."""
+        for k, j in self.jobs.items():
+            if k.split("_")[0] == str(number) and j["job_state"] == ["PENDING"]:
+                j.update(job_state=["CANCELLED"], array_task_string="")
 
     def split(self, name):
         """One element of a waiting array becomes a record of its own."""
@@ -177,6 +186,21 @@ class World(unittest.TestCase):
         self.rounds()
         return gang
 
+    def start_array(self, elements, waiting=0):
+        """An array whose elements run on their pods, but for the last ones, whose pods have not come yet."""
+        self.slurm.job(2000, array_job_id=n(2000), array_task_string=elements)
+        self.rounds()
+        all_ = list(broker.elements(elements))
+        for e in all_[:len(all_) - waiting]:
+            self.arrive(f"slurm-2000-{e}-t1")
+        self.rounds()
+        for e in all_[:len(all_) - waiting]:
+            job = next(j for j in self.slurm.jobs.values() if broker.name_of(j) == f"2000_{e}")
+            self.assertEqual(job["partition"], "pods", self.messages)
+            job.update(job_state=["RUNNING"], array_task_string="", array_task_id=n(e), start_time=n(int(self.time)))
+            self.slurm.nodes[f"slurm-2000-{e}-t1-0"]["state"] = ["ALLOCATED", "DYNAMIC_NORM"]
+        self.rounds()
+
 
 class Fault1(World):
     """A restarting slurmctld answers "no jobs" without an error, and the prototype then deleted the pods of running jobs."""
@@ -208,6 +232,15 @@ class Fault1(World):
         del self.slurm.jobs["1000"]
         self.rounds(broker.UNKNOWN_WAIT + 5)
         self.assertEqual(self.kube.deleted, [gang])
+
+    def test_an_element_that_slurm_has_really_forgotten(self):
+        """If it still knows others of the array, it says so in other words."""
+        self.start_array("1-3")
+        del self.slurm.jobs["2000_1"]
+        self.rounds(broker.UNKNOWN_WAIT - 5)
+        self.assertEqual(self.kube.deleted, [])
+        self.rounds(10)
+        self.assertEqual(self.kube.deleted, ["slurm-2000-1-t1"])
 
     def test_a_head_that_is_new_keeps_the_pods_too(self):
         self.start()
@@ -365,6 +398,22 @@ class Life(World):
             self.arrive(gang)
         self.rounds(2)
         self.assertEqual([j["partition"] for j in self.slurm.jobs.values()], ["pods", "pods"], self.messages)
+
+    def test_an_array_is_cancelled_while_its_pods_start(self):
+        self.slurm.job(2000, array_job_id=n(2000), array_task_string="1-3")
+        self.rounds(3)
+        self.assertEqual(len(self.kube.jobs), 3)
+        self.slurm.cancel_waiting(2000)
+        self.rounds(2)
+        self.assertEqual(self.kube.jobs, {})
+        self.assertFalse(self.broker.alive)                 # or the head would never close
+
+    def test_only_what_waits_of_an_array_is_cancelled(self):
+        self.start_array("0-2", waiting=1)
+        self.slurm.cancel_waiting(2000)
+        self.rounds(broker.UNKNOWN_WAIT * 2)
+        self.assertEqual(self.kube.deleted, ["slurm-2000-2-t1"])
+        self.assertEqual(sorted(self.kube.jobs), ["slurm-2000-0-t1", "slurm-2000-1-t1"])
 
     def test_the_users_share(self):
         self.settings["user_limit"] = {"pods": 2, "cpus": 100, "memory_mb": 10**6, "gpus": 2}
