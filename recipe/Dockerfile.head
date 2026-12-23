@@ -2,7 +2,7 @@
 # It is also the init container of the head pod and of all job pods. There it copies its Slurm into a volume, for the containers that run
 # in an image of the user's (client/head.json, head/slurm_mio/pods.py). So a head and its jobs always have the same Slurm.
 #
-#   cd parasol-slurm-mio && docker build -f recipe/Dockerfile.head -t ghcr.io/ucsd-ets/slurm-head:26.11.1 .
+#   cd parasol-slurm-mio && docker build -f recipe/Dockerfile.head -t ghcr.io/agt/slurm-head:26.11.1 .
 
 # The oldest glibc that the course images have (2.31). What is built here also runs on newer systems; the other way round it does not.
 # Only the recipe is copied, so a change of the broker does not build Slurm again.

@@ -24,7 +24,7 @@ closes when it has no jobs and nobody is in the shell.
 | Slurm in the images | It comes from the head's image. An init container copies it into the head pod and each job pod (23 December). Before: from `/opt/k8s-support` |
 | Version | Slurm 26.11.1 |
 | The build | A recipe in this repository. Adam builds and publishes it. |
-| The head's image | One of its own, under `ghcr.io/ucsd-ets`, with the patched Slurm for all pods. |
+| The head's image | One of its own, under `ghcr.io/ucsd-ets`, but under `ghcr.io/agt` as long as the repository is there, with the patched Slurm for all pods. |
 | `kubectl` in the shell and in job pods | Yes, from the head's image, beside Slurm's commands: the user's image may have none. One minor version before the newest at the time of the build, so it works with every API server that Kubernetes supports then (23 December) |
 | Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `~/.dsmlp` is not read. |
 | GPU classes | `small`, `medium`, `large`, `xlarge` |
