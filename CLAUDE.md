@@ -29,7 +29,7 @@ test/run.sh -k workspace                                                # by par
 `test/run.sh` sets `PYTHONPATH=head` and runs `python3 -m unittest` in `test/`. Only the standard library is used.
 `test_rules.py` needs a `lua5.4` or `lua5.3` and is skipped without one. `test_client.py` takes nearly all the time: it
 runs real processes on real clocks. The four tests of `test_settings.SameAsLaunchSh` are skipped unless a working copy of
-`launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. There is no CI and no linter or formatter configuration. Lines run to
+`launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. No CI runs the tests, and there is no linter or formatter configuration. Lines run to
 about 200 characters; do not reformat.
 
 To use it on the real cluster as a user would, from `dsmlp-login`, but without the two images, with the repository checked out in a workspace:
@@ -69,7 +69,8 @@ docker build -t slurm-tree:26.11.1 recipe                          # the tree fo
 docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, from the top of the repository
 ```
 
-Neither Dockerfile has been run yet.
+`Dockerfile.head` has been built and its modules load, but it has not run in a head pod. `Dockerfile` has not been run yet.
+`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed.
 
 ## Where the code runs
 

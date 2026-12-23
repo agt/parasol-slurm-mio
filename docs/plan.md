@@ -451,7 +451,8 @@ and a head that gives way to another workspace or image, but for the look into t
 tried in a container made with `runc`;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
-since Lua came in, and the Dockerfiles, because there is no Docker here. The
+since Lua came in, and `recipe/Dockerfile`; the head's image in a head pod (it was
+built on 23 December, and its modules load). The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
 runs, in images without Lua and without the other libraries. Three sources, of Slurm,
 PMIx and oac, came from the git repositories there, because the usual addresses

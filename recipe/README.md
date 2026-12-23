@@ -4,7 +4,7 @@
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile` | the tree as `/support/slurm`, to be copied into the k8s-support image. The heads, the shells and the jobs all use it. Not run yet |
-| `Dockerfile.head` | the controller's container: python3 and the broker, no Slurm. Not run yet |
+| `Dockerfile.head` | the controller's container: python3 and the broker, no Slurm. Built, but not yet run in a head pod |
 | `patches/` | three small changes to slurmctld |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -13,7 +13,10 @@
     docker build -t slurm-tree:26.11.1 recipe                         # Slurm
     docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # the controller's image; both from the top of this repository
 
-Or without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
+GitHub builds the second one and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
+owner of the repository, and `HEAD_IMAGE` in `client/client.conf` has to name the same image.
+
+Or, for Slurm, without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
 
     bash build-slurm.sh --work /scratch/w --out /scratch/out          # makes slurm-26.11.1
 
