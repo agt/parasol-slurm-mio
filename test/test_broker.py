@@ -269,9 +269,9 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42")
+        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42 untimed=1")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "slurm-1000-t1"])
+        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "1", "slurm-1000-t1"])
         self.assertEqual(self.kube.jobs[gang]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"], {"cpu": "500m", "memory": "1074Mi"})
 
     def test_a_pod_is_lost(self):
@@ -463,7 +463,13 @@ class Reservations(World):
 
     def test_what_the_controller_is_told(self):
         for resv, more, mode, notes in (
-                ("", {}, "reservation", {"minimum-runtime-seconds": "2700"}),                                   # an hour, less the slack
+                ("", {}, "on-demand", {"minimum-runtime-seconds": "3600"}),
+                (" untimed=1", {"time_limit": n(360)}, "on-demand", {"minimum-runtime-seconds": "3600"}),          # not six hours, which is only the default
+                (" untimed=1", {"time_limit": n(360), "time_minimum": n(1)}, "on-demand", {"minimum-runtime-seconds": "3600"}),
+                (" untimed=1", {"time_limit": n(30)}, "on-demand", {"minimum-runtime-seconds": "1800"}),
+                ("", {"time_limit": n(360)}, "on-demand", {"minimum-runtime-seconds": "21600"}),
+                (" resv=wait untimed=1", {"time_limit": n(360)}, "reservation", {"minimum-runtime-seconds": "20700"}),
+                (" resv=wait", {}, "reservation", {"minimum-runtime-seconds": "2700"}),                         # an hour, less the slack
                 (" resv=wait", {"time_minimum": n(30)}, "reservation", {"minimum-runtime-seconds": "900"}),
                 (" resv=wait", {"time_limit": n(5)}, "reservation", {"minimum-runtime-seconds": "60"}),
                 (" resv=on-demand", {}, "on-demand", {"minimum-runtime-seconds": "3600"}),
@@ -515,7 +521,7 @@ class Reservations(World):
 
     def test_what_it_says_is_read_now_and_then(self):
         for i in range(10):
-            self.gpu(1000 + i)
+            self.gpu(1000 + i, extra="class=medium resv=wait")
         self.rounds(60)
         self.assertLessEqual(self.kube.asked, 5)
         self.kube.deaf = True
@@ -602,7 +608,7 @@ class Reservations(World):
     def test_who_waits_for_a_booking_is_in_nobodys_way(self):
         self.settings["user_limit"] = {"pods": 3, "cpus": 100, "memory_mb": 10**6, "gpus": 2}
         for i in range(5):
-            self.gpu(1000 + i)
+            self.gpu(1000 + i, extra="class=medium resv=wait")
         self.gpu(1005, extra="class=medium resv=on-demand")
         self.gpu(1006, extra="class=medium resv=on-demand")
         self.rounds(3)
@@ -614,7 +620,7 @@ class Reservations(World):
         self.assertIn("slurm-1003-t1", self.kube.jobs)
 
     def test_time_limits(self):
-        for resv, minutes, text in ("", 10080, ""), (" resv=42", 10080, ""), (" resv=42", 10081, "with a GPU booking can run for 168 hours"), (" resv=on-demand", 721, "12 hours"):
+        for resv, minutes, text in ("", 720, ""), ("", 721, "12 hours"), (" resv=wait", 10080, ""), (" resv=42", 10080, ""), (" resv=42", 10081, "with a GPU booking can run for 168 hours"), (" resv=on-demand", 721, "12 hours"):
             with self.subTest(resv, minutes=minutes):
                 self.setUp()
                 self.gpu(extra="class=medium" + resv, time_limit=n(minutes))

@@ -153,9 +153,9 @@ such a class would have waited for ever. Which classes these are is the list `ga
 
 | Question | Decision |
 |---|---|
-| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease that is charged, `wait` for whichever booking of the user has room and time enough. Without the option: `wait` |
+| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease that is charged, `wait` for whichever booking of the user has room and time enough. Without the option: `on-demand` |
 | What the reservation covers | The whole job. Its Kubernetes Job is made asleep, and the controller of Galends wakes it when one reservation covers all pods |
-| How long nobody may stop the job | `--time-min`, else `--time` |
+| How long nobody may stop the job | `--time-min`, else `--time`. On demand without either: a lease of 1 hour, and the job may run for 6 |
 | Who is asked for the hours | The workspace. `--account` stays without effect |
 | Longest job | 7 days with a booking, by name or with `wait`. On demand as without reservations: 12 hours, or 48 with `--qos=low` |
 | A job may be stopped soon | `squeue` shows every warning of Galends. At a risk of a half or more the job gets its own `--signal`, once |
@@ -163,14 +163,22 @@ such a class would have waited for ever. Which classes these are is the list `ga
 
 What follows from it, or was added:
 
-- **Nobody is charged without asking**, but a user without a booking waits until they do something. So
-  a note at submission says that the job waits, and how to run it on demand. `scontrol update
-  jobid=N reservation=on-demand` changes a job that waits.
-- **A lease that ends early costs more than the time used.** After its first two hours Galends also charges a part of
-  what is left of the lease within the next 24 hours, and a job without `--time` asks for 6 hours. The note at
-  submission says so. `--time-min` makes the lease shorter, and the job may be stopped after it.
+- **A job is charged unless its user says otherwise.** The first choice was `wait`, for which a user without a booking
+  waits until they do something. A note at submission says that the job is charged, and how to use a booking.
+  `scontrol update jobid=N reservation=wait` changes a job that has no pods yet.
+- **A job without a time has a short lease**, because a lease that ends early costs more than the time used. After its first
+  two hours Galends also charges a part of what is left of it within the next 24 hours. So a lease of 6 hours, our default
+  time limit, would be dear for a job of 10 minutes. After the lease the job goes on without charge, but may
+  be stopped. It comes back only with `--requeue`. `job_submit.lua` leaves the mark `untimed`, because later nobody
+  can see whether the time limit was typed. A time that is given later takes the mark away.
+- The controller of Galends adds 10 minutes to each lease for the start (`ONDEMAND_LEASE_BUFFER_MINUTES`), so
+  the lease of 1 hour is one of 70 minutes there.
+- **An on-demand job does not wait for a booking that opens soon.** It uses one that is open and fits. If one opens
+  later, the job moves to it only after its lease.
 - **A job that waits for a booking keeps the head open**, with its share of the quota, also if the
   booking never comes. It is the price of not holding such jobs.
+- **Jobs without any guarantee, for free, were put off.** The controller of Galends can do that for a single pod, but not
+  for a whole Job, and a job on demand does not push them out.
 - With `wait`, 15 minutes less are asked for than the job may run (`booking_slack_minutes`). Galends
   compares the time with what is left of the booking, so a job of 4 hours would be too long for a booking of
   4 hours a second after it has opened. Seen with the code of its controller. In the last minutes such a job

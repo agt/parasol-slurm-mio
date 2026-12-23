@@ -85,6 +85,7 @@ def submit_rules(settings, home):
     table = ", ".join(f"{k} = {{{', '.join(json.dumps(n) for n in v)}}}" for k, v in names.items())
     table += ", model_class = {" + ", ".join(f"[{json.dumps(k)}] = {json.dumps(v)}" for k, v in settings["gpu_type_class"].items()) + "}"
     table += f", default_class = {json.dumps(settings['default_gpu_class'])}"
+    table += f", default_minutes = {settings['default_minutes']}, lease_minutes = {settings['default_lease_minutes']}"
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_submit.lua")) as f:
         return f"PARASOL = {{{table}, home = {json.dumps(home)}}}\n" + f.read()
 

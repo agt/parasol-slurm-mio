@@ -4,6 +4,7 @@
     "gpu_type_class": {"a5000": "medium", "h100": "medium", "l40s": "large"},
     "default_gpu_class": "small",
     "galends_classes": [],
+    "default_lease_minutes": 60,
     "booking_slack_minutes": 15,
     "warning_signal_risk": 0.5,
     "largest_pod": {"cpus": 128, "memory_mb": 655360, "gpus": 8},

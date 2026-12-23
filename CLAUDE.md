@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (151), 45 seconds
+test/run.sh                                                             # all unit tests (153), 45 seconds
 test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -106,8 +106,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    it would take both containers and much of the user's quota.
    For a GPU class in `galends_classes` the gang is made asleep (`suspend: true`), and the controller of the GPU reservation system
    wakes it when a booking or a lease covers all its pods (`galends.py`; `docs/SLURM-INTEGRATION.md` in the repository
-   `gpu-reservation-controller` is the other side). `--reservation` says which: `res-42`, `on-demand`, or `wait` for whichever
-   booking of the user fits, which is also the default. The list is empty as delivered, and then nothing of this happens.
+   `gpu-reservation-controller` is the other side). `--reservation` says which: `res-42`, `on-demand`, which is also the default, or
+   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job.
@@ -123,8 +123,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 Much of the design is there to cure the faults in `docs/plan.md`, and these points hold it together. A fault that is
 found is fixed together with the test that shows it.
 
-- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv` from
-  `job_submit.lua`, then `gang serial bad restart rq user` from the broker, and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
+- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv untimed` from
+  `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later), then `gang serial bad restart rq user` from the broker, and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
@@ -177,7 +177,8 @@ found is fixed together with the test that shows it.
 - `head/slurm_mio/settings.json` has the limits and defaults, with the same values as `launch.sh` in the `launch-sh`
   repository; when a policy changes there, it has to change here. `job_limit.pods` is 1 until jobs of several pods
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
-  `galends_classes` are the classes that need a reservation; `longest_minutes.booking` is for jobs that use a booking, by name or with `wait`. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+  `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`;
+  `longest_minutes.booking` is for jobs that use a booking, by name or with `wait`. `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 
 ## The tests
 

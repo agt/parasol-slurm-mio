@@ -35,13 +35,17 @@ def class_of(shape, marks, settings):
 
 
 def terms(job, shape, marks, settings):
-    """What to ask the reservation system for, or None if the job does not need it. The mark "resv" is the user's --reservation."""
+    """What to ask the reservation system for, or None if the job does not need it. The mark "resv" is the user's --reservation,
+    and "untimed" says that the job came without --time and --time-min. Its time limit is only our default then, and too long to pay for."""
     if not shape.gpus or class_of(shape, marks, settings) not in settings["galends_classes"]:
         return None
     least = number(job.get("time_minimum"))                     # --time-min. Slurm itself writes 1 for a job with --deadline alone
-    seconds = 60 * (least if least > 1 else number(job["time_limit"]))
-    asked = marks.get("resv", "wait")
+    limit = number(job["time_limit"])
+    seconds = 60 * (least if least > 1 else limit)
+    asked = marks.get("resv", "on-demand")
     if asked == "on-demand":
+        if "untimed" in marks and least <= 1:
+            seconds = 60 * min(settings["default_lease_minutes"], limit or 10**9)
         return Terms(ON_DEMAND, max(seconds, 60))
     if asked.isdigit():
         return Terms(BOOKING, max(seconds, 60), asked)

@@ -8,7 +8,8 @@
 --
 -- conf.py puts a table before this text:
 --   PARASOL = {classes = {...}, models = {...}, pod_only = {...}, home = "...",
---              galends = {classes that need a reservation}, model_class = {model = class}, default_class = "..."}
+--              galends = {classes that need a reservation}, model_class = {model = class}, default_class = "...",
+--              default_minutes = N, lease_minutes = N}
 
 local OPTIONS = {tres_per_node = "--gres", tres_per_job = "--gpus", tres_per_task = "--gpus-per-task", tres_per_socket = "--gpus-per-socket"}
 
@@ -135,10 +136,16 @@ function slurm_job_submit(job, partitions, uid)
         if not class then if model then class = PARASOL.model_class[model] else class = PARASOL.default_class end end
         if gpus and class and has(PARASOL.galends, class) then
             marks.resv = asked
-            if not asked then
-                slurm.log_user("note: this job waits until a GPU booking of yours of class %s has room for it, and time enough for its --time-min or --time. To run it without a booking, for a charge: --reservation=on-demand", class)
-            elseif asked == "on-demand" then
-                slurm.log_user("note: this job runs on demand and is charged from the moment it is given GPUs. If it ends long before its --time-min or --time, a part of the rest is charged too, so ask for no more than it needs")
+            -- Slurm fills in the time limit after this, and then nobody can see that it is only the default
+            if job.time_limit == slurm.NO_VAL and job.time_min == slurm.NO_VAL then marks.untimed = 1 end
+            if not asked or asked == "on-demand" then
+                if marks.untimed then
+                    slurm.log_user("note: this job runs on demand. It is charged for about its first %d minutes, and after them it may be stopped to make room. It ends after %g hours. For other times: --time, --time-min",
+                                   PARASOL.lease_minutes, PARASOL.default_minutes / 60)
+                else
+                    slurm.log_user("note: this job runs on demand and is charged from the moment it is given GPUs. If it ends long before its --time-min or --time, a part of the rest is charged too, so ask for no more than it needs")
+                end
+                if not asked then slurm.log_user("note: to use a GPU booking of yours instead: --reservation=res-42 with its number, or --reservation=wait for whichever fits") end
             end
         elseif asked and asked:match("^%d") and gpus then
             return refuse("--reservation=%s: %s. Name the class of your booking with -p: %s", typed,
@@ -168,7 +175,7 @@ function slurm_job_submit(job, partitions, uid)
 
     if job.extra then slurm.log_user("note: ignoring --extra: PARASOL uses it itself") end
     local extra = {}
-    for _, name in ipairs{"image", "class", "prio", "share", "resv"} do
+    for _, name in ipairs{"image", "class", "prio", "share", "resv", "untimed"} do
         if marks[name] then extra[#extra + 1] = name .. "=" .. marks[name] end
     end
     job.extra = table.concat(extra, " ")
@@ -178,10 +185,10 @@ end
 
 -- The broker changes jobs all the time, and a user may. "scontrol update
 -- jobid=N reservation=res-42" is for the broker, too: it sees that the mark has
--- changed, and asks anew
+-- changed, and asks anew. So does a new time limit
 function slurm_job_modify(job, record, partitions, uid)
     if #PARASOL.galends > 0 and job.reservation then
-        local asked = job.reservation == "" and "wait" or reservation(job.reservation)
+        local asked = job.reservation == "" and "on-demand" or reservation(job.reservation)
         if not asked then return refuse(RESERVATION, job.reservation) end
         if record.partition ~= "batch" then return refuse("this job has its pods already, and they stay under the reservation that they have") end
         local extra = (" " .. (record.extra or "")):gsub(" resv=%S+", ""):sub(2)
@@ -189,5 +196,8 @@ function slurm_job_modify(job, record, partitions, uid)
         job.extra = "resv=" .. asked .. (extra ~= "" and " " .. extra or "")
         job.reservation = ""
     end
+    local timed = job.time_limit and job.time_limit ~= slurm.NO_VAL or job.time_min and job.time_min ~= slurm.NO_VAL
+    local extra, found = (" " .. (job.extra or record.extra or "")):gsub(" untimed=1%f[%s\0]", "", 1)
+    if timed and found > 0 then job.extra = extra:sub(2) end
     return slurm.SUCCESS
 end
