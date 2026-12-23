@@ -1,0 +1,77 @@
+"""The steps of a job in its pod: job/common.sh, with processes that are named like those of Slurm, in an image without pgrep and pkill."""
+import contextlib
+import os
+import signal
+import subprocess
+import tempfile
+import unittest
+
+COMMON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../job/common.sh")
+
+
+class Steps(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.proc = d.name          # only the processes of the test: there may be a real Slurm job around it
+
+    def seen(self, pid):
+        os.symlink(f"/proc/{pid}", f"{self.proc}/{pid}")
+
+    @staticmethod
+    def end(pid):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    def step(self, name):
+        """A slurmstepd with one task. Returns the task's number."""
+        # The task has blanks and a bracket in its name, which is what makes /proc/N/stat hard to read
+        text = "cp /bin/sleep \"$1/a ) b\" 2>/dev/null; \"$1/a ) b\" 60 & echo $!; wait $!; echo $?; read"
+        p = subprocess.Popen([name, "-c", text, "x", self.proc], executable="/bin/bash", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.kill)
+        task = int(p.stdout.readline())
+        self.addCleanup(self.end, task)
+        self.seen(p.pid)
+        self.seen(task)
+        return p, task
+
+    def run_it(self, text):
+        r = subprocess.run(["/bin/bash", "-pc", f"source {COMMON}; {text}"], env={"PATH": "/nowhere", "SLURM_MIO_DATA": "/nowhere", "SLURM_MIO_PROC": self.proc}, capture_output=True, text=True)
+        self.assertEqual(r.stderr, "")
+        return r.stdout.strip()
+
+    def look(self):
+        return self.run_it("steps && echo any; job_steps && echo job").split()
+
+    def test_nothing_runs(self):
+        self.step("bash slurmstepd: [5.batch]")                     # only speaks of one
+        os.mkdir(self.proc + "/99999")                              # has ended while somebody looked
+        self.assertEqual(self.look(), [])
+
+    def test_the_step_that_slurm_adds_is_no_work(self):
+        self.step("slurmstepd: [5.extern]")
+        self.assertEqual(self.look(), ["any"])
+
+    def test_a_job(self):
+        for name in ("5.batch", "5.0", "5.interactive"):
+            with self.subTest(name):
+                p, _ = self.step(f"slurmstepd: [{name}]")
+                self.assertEqual(self.look(), ["any", "job"])
+                self.assertEqual(self.run_it('steps; echo "${stepds[@]}"'), str(p.pid))
+                os.remove(f"{self.proc}/{p.pid}")
+
+    def test_only_the_tasks_get_the_signal(self):
+        steps = [self.step("slurmstepd: [5.batch]")[0], self.step("slurmstepd: [5.0]")[0]]
+        _, other = self.step("python")
+        self.run_it("signal_tasks TERM")
+        for p in steps:
+            self.assertEqual(p.stdout.readline(), "143\n")          # the task has ended, and its slurmstepd can say so
+            self.assertIsNone(p.poll())
+        os.kill(other, 0)                                           # still there
+
+
+if __name__ == "__main__":
+    unittest.main()

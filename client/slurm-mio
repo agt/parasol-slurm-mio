@@ -190,11 +190,15 @@ run() {
 # The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,
 # or an srun with its job and its GPUs. A second stream beside it says every 20 seconds that this side is still here. When
 # that ends without a word, or is silent for 90 seconds, all of the session gets a HUP. tmux and nohup survive that, as usual.
-# "end" says that the first stream has ended. If the command has not, only the stream was broken, and it gets a HUP, too
+# "end" says that the first stream has ended. If the command has not, only the stream was broken, and it gets a HUP, too.
+# The image may have no pkill, so bash looks in /proc for the session of each process
 run_while_here() {
     local rc beat beater left="" pid
     exec {beat}> >(k exec -i -c shell "$pod" -- /bin/bash -c \
-        'while read -r -t 90 word && [[ $word != end ]]; do :; done; read -r sid < "/tmp/session.$1"; [[ $word != end ]] || kill -0 "$sid" || exit; pkill -HUP -s "$sid"' slurm-mio "$session" > /dev/null 2>&1)
+        'while read -r -t 90 word && [[ $word != end ]]; do :; done; read -r sid < "/tmp/session.$1" || exit; [[ $word != end ]] || kill -0 "$sid" || exit
+        all=()
+        for p in /proc/[0-9]*; do s=""; read -r -d "" s < "$p/stat"; set -- ${s##*) }; [[ ${4:-} != "$sid" ]] || all+=("${p##*/}"); done
+        kill -HUP "${all[@]}"' slurm-mio "$session" > /dev/null 2>&1)
     ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
     beater=$!
     # In the background, so that a signal to this script counts at once. It means that this side goes
