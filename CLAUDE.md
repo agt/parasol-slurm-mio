@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (165), 45 seconds
+test/run.sh                                                             # all unit tests (171), 45 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -184,6 +184,9 @@ found is fixed together with the test that shows it.
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
   `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+- `SETTINGS` in `client.conf` changes some of these without a new image, for heads that start from then on. It is JSON with only what differs, and
+  the client puts it into `SLURM_MIO_OVERRIDES` of the controller's container. `settings.py` merges it. A name that the image does not know does nothing,
+  because the client may be newer; a value of the wrong kind stops the head with a message. The `SETTINGS` of `test/live/cluster.sh` is another one: a jq filter.
 
 ## The tests
 

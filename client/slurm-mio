@@ -21,12 +21,14 @@
 #   HEAD_IMAGE   of the controller. Its Slurm is copied into the pods
 #   SLURM        where the pods have Slurm
 # and may set
+#   SETTINGS        what is to differ from head/slurm_mio/settings.json, as JSON: SETTINGS='{"idle_seconds": 900}'
+#                   It counts for each Slurm that this script starts from then on. It is no lock: users can change their own Slurm
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
 #   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
 #   user, NAMESPACE, WORKSPACES and PROC (for tests)
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE=""
+user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS=""
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -82,10 +84,13 @@ ready_pod() {
 }
 
 create() {
-    local text error
+    local text error settings back='\' quote='"'
     text=$(<"$MANIFEST") || die "cannot read $MANIFEST"
     text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user} text=${text//@WORKSPACE@/$workspace}
     text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM} text=${text//@HEAD_COMMAND@/$HEAD_COMMAND}
+    # JSON as a text in JSON. It comes last, so that nothing in it is taken for one of the names above. The quotes keep bash from giving "&" a meaning
+    settings=${SETTINGS//[$'\n\r\t']/ } settings=${settings//"$back"/"$back$back"} settings=${settings//"$quote"/"$back$quote"}
+    text=${text//@SETTINGS@/"$settings"}
     # A second try, for when somebody else has just made the same
     error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
 }

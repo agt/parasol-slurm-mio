@@ -238,6 +238,10 @@
                   {
                     "name": "SLURM_MIO_HEAD_IMAGE",
                     "value": "@HEAD_IMAGE@"
+                  },
+                  {
+                    "name": "SLURM_MIO_OVERRIDES",
+                    "value": "@SETTINGS@"
                   }
                 ],
                 "resources": {

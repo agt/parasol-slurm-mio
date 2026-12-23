@@ -40,7 +40,7 @@ def log(*words, file=None):
 class Head:
     def __init__(self):
         env = os.environ
-        self.settings = settings.load()
+        self.settings = settings.load(log)
         self.home = env["HOME"]
         self.cluster = {
             "name": env["SLURM_MIO_CLUSTER"], "workspace": env["SLURM_MIO_WORKSPACE"], "namespace": env["SLURM_MIO_NAMESPACE"],
@@ -267,6 +267,13 @@ class Head:
         return 0
 
 
+def main():
+    try:
+        return Head().run()
+    except settings.Wrong as e:
+        return give_up(str(e))
+
+
 def give_up(text):
     log(text)
     tell_user(text)
@@ -289,4 +296,4 @@ def script_version():
 
 
 if __name__ == "__main__":
-    sys.exit(Head().run())
+    sys.exit(main())

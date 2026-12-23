@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -68,6 +69,22 @@ class Start(World):
         self.assertNotRegex(json.dumps(d), "@[A-Z_]+@")
         self.mio("true")
         self.assertEqual(len(self.calls("apply")), 1)
+
+    def test_the_settings_of_the_site(self):
+        """They are JSON inside JSON, and arrive as they were written, but for the ends of the lines."""
+        given = {"idle_seconds": 900, "job_env": {"A": "a & b \\ \"c\" 'd' @IMAGE@ \\n $HOME"}, "labels": {}}
+        with open(self.dir + "/client.conf", "a") as f:
+            f.write("SETTINGS=" + shlex.quote(json.dumps(given, indent=1)) + "\n")
+        self.assertEqual(self.mio("true", SETTINGS="not ours")[0], 0)
+        self.assertEqual(json.loads(self.settings()), given)
+
+    def settings(self):
+        containers = self.deployment()["spec"]["template"]["spec"]["containers"]
+        return next(e["value"] for c in containers for e in c["env"] if e["name"] == "SLURM_MIO_OVERRIDES")
+
+    def test_no_settings_of_the_site(self):
+        self.assertEqual(self.mio("true", SETTINGS="{}")[0], 0)                     # a variable of the user's is not meant
+        self.assertEqual(self.settings(), "")
 
     def test_one_that_was_closed(self):
         self.mio("--image", "other", "true")

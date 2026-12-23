@@ -4,6 +4,7 @@ import json
 import os
 import re
 import unittest
+from unittest import mock
 
 from slurm_mio import conf, head, pods, settings
 
@@ -55,6 +56,44 @@ class Config(unittest.TestCase):
 
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
+
+
+class Overrides(unittest.TestCase):
+    """SETTINGS in client.conf, as it arrives in the controller's container."""
+
+    def load(self, given):
+        self.told = []
+        with mock.patch.dict(os.environ, SLURM_MIO_OVERRIDES=given if isinstance(given, str) else json.dumps(given)):
+            return settings.load.__wrapped__(lambda *w: self.told.append(" ".join(w)))
+
+    def test_only_what_is_named_changes(self):
+        ours = self.load("")
+        self.assertEqual((ours, self.told), (settings.load(), []))
+        new = self.load({"idle_seconds": 900, "warning_signal_risk": 1, "job_limit": {"pods": 2}, "galends_classes": ["large"], "gpu_type_class": {"h200": "xlarge"}, "labels": {"a": "b"}})
+        self.assertEqual(new, {**ours, "idle_seconds": 900, "warning_signal_risk": 1, "job_limit": {**ours["job_limit"], "pods": 2}, "galends_classes": ["large"],
+                               "gpu_type_class": {**ours["gpu_type_class"], "h200": "xlarge"}, "labels": {"a": "b"}})
+        self.assertEqual(len(self.told), 1)                         # the log says what is in use
+
+    def test_a_name_that_this_image_does_not_know(self):
+        self.assertEqual(self.load({"of_tomorrow": 1, "job_limit": {"disks": 1}}), self.load(""))
+        self.load({"of_tomorrow": 1, "job_limit": {"disks": 1}})
+        self.assertIn("of_tomorrow is not known here", self.told[1])
+        self.assertIn("job_limit.disks is not known here", self.told[2])
+
+    def test_what_cannot_be_used(self):
+        for given, says in (("{'idle_seconds': 900}", "not proper JSON"), ("[]", "JSON object"), ({"idle_seconds": "900"}, 'idle_seconds has to be a whole number from 0, and not "900"'),
+                            ({"idle_seconds": True}, "whole number"), ({"idle_seconds": 1.5}, "whole number"), ({"idle_seconds": -1}, "whole number"), ({"warning_signal_risk": None}, "a number"),
+                            ({"galends_classes": "large"}, "a list of names"), ({"job_limit": 2}, "a JSON object"), ({"job_limit": {"pods": "2"}}, "job_limit.pods has to be"),
+                            ({"job_env": {"A": 1}}, "job_env.A has to be a text")):
+            with self.subTest(given), self.assertRaises(settings.Wrong) as e:
+                self.load(given)
+            self.assertIn(says, str(e.exception))
+
+    def test_the_user_hears_what_is_wrong(self):
+        told = []
+        with mock.patch.object(head, "Head", side_effect=settings.Wrong("SETTINGS is wrong")), mock.patch.object(head, "tell_user", told.append), mock.patch.object(head, "log"):
+            self.assertEqual(head.main(), head.AGAIN)
+        self.assertEqual(told, ["SETTINGS is wrong"])
 
 
 class Manifest(unittest.TestCase):

@@ -26,7 +26,7 @@ closes when it has no jobs and nobody is in the shell.
 | The build | A recipe in this repository. Adam builds and publishes it. |
 | The head's image | One of its own, under `ghcr.io/ucsd-ets`, but under `ghcr.io/agt` as long as the repository is there, with the patched Slurm for all pods. |
 | `kubectl` in the shell and in job pods | Yes, from the head's image, beside Slurm's commands: the user's image may have none. One minor version before the newest at the time of the build, so it works with every API server that Kubernetes supports then (23 December) |
-| Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `~/.dsmlp` is not read. |
+| Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `SETTINGS` in `client.conf` can change some of them without a new image (23 December). It is no lock: users can change their own Deployment. `~/.dsmlp` is not read. |
 | GPU classes | `small`, `medium`, `large`, `xlarge` |
 | The finished wrappers | Not released. Of that branch only the `launch.sh` fix for small pods goes out. |
 | Tests | `agt` has a student's rights. Several GPUs may be used until 15 January 2027. The development cluster is set up like production, without GPUs. |
