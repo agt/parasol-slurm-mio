@@ -1,7 +1,7 @@
 #!/bin/bash
 # test/live/faults.sh DIR TRACK [FAULT ...]: what could lose a user's work,
 # provoked COUNT times each on the real cluster. DIR and TRACK as for
-# cluster.sh. FAULT: export restart headloss sbatch srun gone memory
+# cluster.sh. FAULT: export restart steps headloss sbatch srun gone memory
 # open needs IDLE=20 for cluster.sh, so it runs only when named.
 set -u
 dir=$(readlink -f "$1") track=$2; shift 2
@@ -38,6 +38,19 @@ f_restart() {
     echo "        job $j: $(tr '\n' ' ' < restart.out)| state $(state "$j"), deletions $deleted (1 is its own end), gaps over 10 s $p, tries while the head itself was being replaced $lost"
     [[ $squeue_says == "$j R" ]] || no "restart: squeue says $squeue_says"
     [[ $(cat restart.out) == $'start 0\nend' && $(state "$j") == COMPLETED && $deleted == 1 ]] && echo "ok      restart: $COUNT kills of slurmctld" || no restart
+}
+
+# slurmctld does not answer for 20 seconds. A batch job has a step manager in its first pod, so it goes on starting one step after another
+f_steps() {
+    local j gap i
+    j=$(L sbatch $small -N "${NODES:-2}" -o steps.out --wrap 'for i in $(seq 40); do srun echo "step $i" || echo "lost $i"; date +%s >> after; sleep .5; done' | job)
+    for i in {1..90}; do [[ -s after ]] && break; sleep 1; ls > /dev/null; done
+    kubectl exec -n "$user" "$(head_pod)" -c slurmctld -- pkill -STOP -x slurmctld; sleep 20
+    kubectl exec -n "$user" "$(head_pod)" -c slurmctld -- pkill -CONT -x slurmctld
+    for i in {1..60}; do [[ $(state "$j") == COMPLETED ]] && break; sleep 1; done; ls > /dev/null
+    gap=$(awk 'NR > 1 && $1 - last > most { most = $1 - last } { last = $1 } END { print most + 0 }' after)
+    [[ $(state "$j") == COMPLETED && $(grep -c '^step' steps.out) == $(( 40 * ${NODES:-2} )) ]] && ! grep -q '^lost' steps.out && (( gap < 10 )) \
+        && echo "ok      steps: 40, at most $gap s from one to the next" || no "steps: $(state "$j"), $gap s from one to the next, $(sort steps.out | uniq -c | sort -rn | head -3)"
 }
 
 # The same with the whole head pod
@@ -167,6 +180,6 @@ f_open() {
     done
 }
 
-for f in ${*:-export restart headloss sbatch srun gone memory}; do "f_$f"; done
+for f in ${*:-export restart steps headloss sbatch srun gone memory}; do "f_$f"; done
 echo "files in $work"
 (( bad == 0 ))

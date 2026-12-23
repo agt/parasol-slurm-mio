@@ -291,12 +291,19 @@ crash loses what was submitted or cancelled in the last seconds.
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
 never need the address of a pod. The manifest also gives the head the Service's name,
 in `SLURM_MIO_SERVICE`. It is an ordinary Service with an address of its own. With a
-headless one, commands failed for some seconds when a head was replaced. A job's own
-steps do not need the head at all.
+headless one, commands failed for some seconds when a head was replaced.
 
 The Service leads to the head only while both containers are ready. When the shell
 runs out of memory, jobs cannot reach `slurmctld` for the seconds until it is back.
 They wait.
+
+**Steps.** Those of a batch job do not need the head at all: a step manager in the
+job's first pod starts them. A typed `srun` or `salloc` has none, and `slurmctld` starts
+its steps. Of a job with a step manager, `slurmctld` tells nobody else that a pod is
+lost, and if the step manager is in that pod, the command would never come back. Without
+one it comes back as soon as its node is down. So when Kubernetes ends a pod and gives it
+some time, the broker cancels the job of a typed command, and sets the node down only for
+a batch job. In this way the last words of the program still come, and its status.
 
 `slurmctld` and the shell do not go through the Service. Their `slurm.conf` has the
 host name of the pod. A waiting `srun` is called back at the address of the head's
@@ -461,6 +468,12 @@ From a check of 21 December with Guaranteed pods, without GPUs
 - PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cure chosen: `slurm-mio --reset`.
+- A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
+  pod dies, because a batch job has a step manager. Only a change in Slurm could cure it.
+- A job that got its number less than 10 ms before `slurmctld` was killed is lost: it was
+  not saved yet. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
+- The same for a step of a `salloc` that ended in such a moment: the next `srun` there says
+  only "queued" and waits for ever. `srun --overlap` works, and so does a new `salloc`.
 - The quota of a namespace counts requests, and the head cannot read it. The broker checks
   only `user_limit`, so it may make gangs that the quota then holds back: they wait in no
   fixed order, each until Kubernetes tries again. `user_limit` has to fit within the quota.
@@ -549,8 +562,9 @@ there and not under `private/`.
   cgroups.
 - **A listening daemon in each pod.** Until C2 the key, readable only by the user, is the
   only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted.
-- **The head is one more thing that can fail.** Steps go on without it, and jobs are not
-  lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod does.
+- **The head is one more thing that can fail.** The steps of batch jobs go on without it, and
+  jobs are not lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod
+  does.
 - **The shell invites work that belongs into a job.** Its limits are small, and it has
   no GPU.
 - **The API server carries what is typed and shown in the shell**, as it does today for

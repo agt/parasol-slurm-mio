@@ -54,6 +54,8 @@ class FakeSlurm:
         self.log.append(" ".join((tool,) + words))
         if words[0] == "show":
             return "" if words[2] in self.jobs else "slurm_load_jobs error: Invalid job id specified"
+        if tool == "scancel" and len(words) == 1:
+            self.jobs[words[0]]["job_state"] = ["CANCELLED", "COMPLETING"]
         if words[0] == "delete":
             self.nodes.pop(words[1].partition("=")[2], None)
         if words[0] == "hold":
@@ -257,6 +259,40 @@ class Life(World):
         self.rounds()
         self.assertIn("Out of memory", self.slurm.jobs["1000"]["admin_comment"])
         self.assertFalse(self.slurm.jobs["1000"]["requeue"])
+
+    def test_a_typed_command_is_told_why(self):
+        """Slurm itself says only "Node failure" there."""
+        gang = self.start(batch_flag=False)
+        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}
+        self.rounds()
+        told = [w for w in self.slurm.log if " notify " in w or "state=down" in w]
+        self.assertRegex(told[0], "^scontrol notify 1000 Out of memory: .* Ask for more with --mem$")
+        self.assertIn(f"nodename={gang}-0 state=down", told[1])                         # after it, the command has gone
+
+    def test_kubernetes_ends_the_pod_of_a_batch_job(self):
+        gang = self.start()
+        self.kube.pods[0]["metadata"]["deletionTimestamp"] = stamp(self.time + 30)
+        self.rounds()
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
+        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Kubernetes ends pod 0: it was deleted")
+        self.assertFalse([w for w in self.slurm.log if "scancel" in w or " notify " in w])
+
+    def test_kubernetes_ends_the_pod_of_a_typed_command(self):
+        """If its node were down, srun would come back at once, and what the program still says would be lost."""
+        gang = self.start(batch_flag=False)
+        self.kube.pods[0]["metadata"]["deletionTimestamp"] = stamp(self.time + 30)
+        self.rounds(3)
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "ALLOCATED")
+        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Kubernetes ends pod 0: it was deleted")
+        self.assertEqual([w for w in self.slurm.log if "scancel" in w or " notify " in w], ["scontrol notify 1000 Kubernetes ends pod 0: it was deleted", "scancel 1000"])
+
+    def test_a_typed_command_without_time_for_last_words(self):
+        """If the tasks are cut off, srun never hears how they ended, and says 0."""
+        gang = self.start(batch_flag=False)
+        self.kube.pods[0]["metadata"]["deletionTimestamp"] = stamp(self.time + 5)
+        self.rounds()
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
+        self.assertFalse([w for w in self.slurm.log if "scancel" in w])
 
     def test_hold_gives_the_pods_back(self):
         self.slurm.job(1000)

@@ -123,6 +123,9 @@ function slurm_job_submit(job, partitions, uid)
         end
         if unknown then slurm.log_user("note: %s is not one of your directories, which all pods have. If the job's image does not have it either, the job starts in /tmp", directory) end
     end
+    -- In a batch job srun asks a step manager in the job's first pod, and needs no head. A typed srun or salloc gets none: slurmctld tells only the
+    -- step manager that a pod is lost, and if that was the first one, the command would wait for ever
+    if job.script then job.bitflags = job.bitflags | slurm.STEPMGR_ENABLED end
 
     -- --export=NAME makes Slurm ask for a login environment, which only root can get, and it would hold the job. The rest comes from the pod: job/task-prolog.sh
     if job.script and job.environment.SLURM_GET_USER_ENV == "1" then job.environment.SLURM_GET_USER_ENV = "0" end

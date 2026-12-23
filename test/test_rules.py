@@ -13,9 +13,9 @@ from slurm_mio import broker, conf
 
 LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
 SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
-# Slurm's own functions, and the job as text afterwards
+# Slurm's own functions, and the job as text afterwards. Slurm gives all numbers as floats
 AROUND = """
-slurm = {SUCCESS = 0, ERROR = -1}
+slurm = {SUCCESS = 0, ERROR = -1, STEPMGR_ENABLED = 2.0^41}
 function slurm.log_user(...) print("say " .. string.format(...)) end
 %s
 local job = %s
@@ -43,7 +43,7 @@ class Rules(unittest.TestCase):
 
     def submit(self, script="#!/bin/bash\n", **job):
         """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc."""
-        job = {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
+        job = {"work_dir": self.home, "bitflags": 0.0, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
         r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules(SETTINGS, self.home), lua(job)), capture_output=True, text=True)
         self.assertEqual(r.stderr, "")
         said, after, env, rc = [], {}, {}, None
@@ -174,6 +174,20 @@ class Directory(Rules):
                     said = self.accepted(work_dir=directory, **job)[1]
                     self.assertEqual(len(said), 1)
                     self.assertIn(f"note: {directory} is not one of your directories, which all pods have. If the job's image does not have it either", said[0])
+
+
+class Steps(Rules):
+    """Only batch jobs get a step manager. A typed srun or salloc would wait for ever if its pod dies, because slurmctld tells nobody but the step manager in that pod."""
+
+    def test_a_batch_job(self):
+        for flags in 0, 8, 1 << 41:
+            job, _ = self.accepted(bitflags=float(flags))
+            self.assertEqual(int(float(job["bitflags"])), flags | 1 << 41)
+
+    def test_a_typed_command(self):
+        """With --stepmgr it asks for one itself: srun --async needs that."""
+        for flags in 8, 1 << 41:
+            self.assertEqual(int(float(self.accepted(script=None, bitflags=float(flags))[0]["bitflags"])), flags)
 
 
 class Export(Rules):
