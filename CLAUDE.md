@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (295), a minute
+test/run.sh                                                             # all unit tests (298), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -143,8 +143,9 @@ found is fixed together with the test that shows it.
   calculates nothing itself.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
-  only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
-  decides nothing.
+  only if `scontrol show job ID` says "Invalid job id", or "Job ID_N not found" for one element of an array. A round with
+  a missing answer raises `Away` or `Trouble` and decides nothing. A record that has ended says with its mark `gang` which
+  pods were its own: the record of an array that was cancelled while it waited has no element number any more.
 - **A watch only says that something has changed.** The broker then asks for the Jobs and after them the pods, and decides everything on these two
   whole answers: when a pod dies Kubernetes deletes the others of its gang, and two streams could tell it in the wrong order. After it has written something itself
   it asks again, too (`seen = None`), so every new request that writes needs this. While a watch does not run, it asks in each round. Events may be listed in
