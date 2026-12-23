@@ -6,15 +6,32 @@ the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
 class; a nodeSelector for it would be replaced by "small". So a job that names a
 model must also name the class that has it, or its pods wait for ever.
 """
+from . import galends
+from .shape import number
 
 DNS = "cluster.local"
+LONGEST = 2**31 - 1             # seconds: the most that Kubernetes takes as a deadline
 
 
-def job_manifest(name, sid, shape, marks, cluster, settings, features):
-    """"sid" is the Slurm job, "marks" what job_submit.lua stored with it."""
+def request(shape, features, terms=None):
+    """What a gang was made for, to see whether the job has been changed since."""
+    return " ".join([str(shape), *features, *([str(terms)] if terms else [])])
+
+
+def deadline(time_limit, settings):
+    """In seconds from the start of a pod. It must be long enough from the beginning, because Kubernetes only lets us lower it.
+    The broker does so when the job runs, but not for a job without an end."""
+    if (time_limit or {}).get("infinite"):
+        return LONGEST
+    return min(settings["waiting_deadline_seconds"] + 60 * number(time_limit), LONGEST)
+
+
+def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=None, time_limit=None):
+    """"sid" is the Slurm job, "marks" what job_submit.lua stored with it, "terms" what to ask the reservation system for, if it is needed."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
-    if gpu_class := marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
+    # Without the label the webhook takes its default. The reservation system has to see it on the pods
+    if gpu_class := galends.class_of(shape, marks, settings) if terms else marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
         labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
     node = f"CPUs={shape.cpus} RealMemory={shape.memory_mb} {gres}Feature={','.join(['pod', name, *features])}"
@@ -46,7 +63,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     spec = {
         "restartPolicy": "Never",
         "priorityClassName": marks.get("prio") or "normal",
-        "activeDeadlineSeconds": settings["waiting_deadline_seconds"],
+        "activeDeadlineSeconds": deadline(time_limit, settings),
         "enableServiceLinks": False,                            # no variables for every Service of the namespace
         "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [     # special machines only if nothing else is free
             {"weight": 10, "preference": {"matchExpressions": [{"key": "dsmlp/unique-node", "operator": "DoesNotExist"}]}}]}},
@@ -57,10 +74,10 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
     }
     if shape.gpu_type:
         spec["nodeSelector"] = {"gputype": shape.gpu_type}
-    return {
+    manifest = {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": name, "namespace": cluster["namespace"], "labels": labels,
-                     "annotations": {"slurm-mio/shape": str(shape), "slurm-mio/request": " ".join([str(shape), *features])}},
+                     "annotations": {"slurm-mio/shape": str(shape), "slurm-mio/request": request(shape, features, terms)}},
         "spec": {
             "completionMode": "Indexed", "completions": shape.pods, "parallelism": shape.pods,
             "backoffLimit": 0,                                  # a job that loses a pod fails whole
@@ -68,6 +85,9 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features):
             "template": {"metadata": {"labels": labels}, "spec": spec},
         },
     }
+    if terms:
+        galends.write(manifest, terms, cluster["workspace"])
+    return manifest
 
 
 def shape_of(manifest):

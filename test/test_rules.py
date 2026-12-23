@@ -12,20 +12,25 @@ from unittest import mock
 from slurm_mio import broker, conf
 
 LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
-SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"]}
+SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"], "gpu_type_class": {"a5000": "medium"},
+            "default_gpu_class": "small", "galends_classes": [], "default_minutes": 360, "default_lease_minutes": 60}
+NO_VAL = 0xfffffffe           # Slurm's number for "not given"
 # Slurm's own functions, and the job as text afterwards
 AROUND = """
-slurm = {SUCCESS = 0, ERROR = -1}
+slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe}
 function slurm.log_user(...) print("say " .. string.format(...)) end
 %s
 local job = %s
-print("rc " .. slurm_job_submit(job, {}, 1000))
+local record = %s
+print("rc " .. (record and slurm_job_modify(job, record, {}, 1000) or not record and slurm_job_submit(job, {}, 1000)))
 for k, v in pairs(job) do if type(v) ~= "table" and k ~= "script" then print("job " .. k .. "=" .. tostring(v)) end end
 for k, v in pairs(job.environment or {}) do print("env " .. k .. "=" .. v) end
 """
 
 
 def lua(value):
+    if value is None:
+        return "nil"
     if isinstance(value, dict):
         return "{" + ", ".join(f"[{json.dumps(k)}] = {lua(v)}" for k, v in value.items()) + "}"
     return json.dumps(value)
@@ -41,10 +46,13 @@ class Rules(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def submit(self, script="#!/bin/bash\n", **job):
-        """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc."""
-        job = {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
-        r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules(SETTINGS, self.home), lua(job)), capture_output=True, text=True)
+    galends = []
+
+    def submit(self, script="#!/bin/bash\n", record=None, **job):
+        """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc. With a record it is a change of that job."""
+        job = {"time_limit": NO_VAL, "time_min": NO_VAL, **job}
+        job = job if record else {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
+        r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules({**SETTINGS, "galends_classes": self.galends}, self.home), lua(job), lua(record)), capture_output=True, text=True)
         self.assertEqual(r.stderr, "")
         said, after, env, rc = [], {}, {}, None
         for line in r.stdout.splitlines():
@@ -104,7 +112,8 @@ class Marks(Rules):
                     self.assertEqual(self.accepted(shared=shared, script=script)[0]["extra"], extra)
 
     def test_the_broker_keeps_every_mark(self):
-        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1")[0]["extra"]
+        self.galends = ["medium"]
+        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1", reservation="wait")[0]["extra"]          # and no --time
         self.assertEqual(tuple(m.partition("=")[0] for m in extra.split()), broker.OURS)
 
     def test_an_image_that_would_break_the_marks(self):
@@ -174,6 +183,93 @@ class Directory(Rules):
                     said = self.accepted(work_dir=directory, **job)[1]
                     self.assertEqual(len(said), 1)
                     self.assertIn(f"note: {directory} is not one of your directories, which all pods have. If the job's image does not have it either", said[0])
+
+
+class Reservation(Rules):
+    """--reservation is Slurm's name for a reservation of its own. Here it is a booking in the GPU reservation system."""
+    galends = ["medium", "large"]
+    GPU = {"tres_per_job": "gres/gpu:1", "time_limit": 60}
+
+    def test_the_three_forms(self):
+        for typed, mark, notes in ("res-42", "42", 0), ("42", "42", 0), ("RES-042", "42", 0), ("wait", "wait", 0), ("on-demand", "on-demand", 1), ("On-Demand", "on-demand", 1):
+            for script in "#!/bin/bash\n", None:
+                with self.subTest(typed, script=script):
+                    job, said = self.accepted(partition="medium", reservation=typed, script=script, **self.GPU)
+                    self.assertEqual((job["extra"], job["reservation"], len(said)), (f"class=medium resv={mark}", "", notes))
+        self.assertIn("a part of the rest is charged too", said[0])
+
+    def test_the_default_is_on_demand(self):
+        """It is charged, so everybody is told, and how to use a booking."""
+        for given in {}, {"reservation": ""}:
+            job, said = self.accepted(partition="medium", **given, **self.GPU)
+            self.assertEqual((job["extra"], len(said)), ("class=medium", 2))
+            self.assertIn("runs on demand and is charged", said[0])
+            self.assertIn("--reservation=wait", said[1])
+
+    def test_a_job_that_does_not_say_how_long(self):
+        """The time limit is only the default then, which would make a long lease."""
+        gpu = {"partition": "medium", "tres_per_job": "gres/gpu:1"}
+        job, said = self.accepted(**gpu)
+        self.assertEqual((job["extra"], len(said)), ("class=medium untimed=1", 2))
+        self.assertIn("charged for about its first 60 minutes, and after them it may be stopped to make room. It ends after 6 hours", said[0])
+        self.assertEqual(self.accepted(reservation="wait", **gpu)[0]["extra"], "class=medium resv=wait untimed=1")     # it may be changed to on-demand later
+        for time in {"time_limit": 360}, {"time_min": 30}, {"time_limit": 0xffffffff}:
+            self.assertEqual(self.accepted(**gpu, **time)[0]["extra"], "class=medium")
+        self.assertEqual(self.accepted(partition="small", tres_per_job="gres/gpu:1")[0]["extra"], "class=small")
+
+    def test_a_time_that_comes_later(self):
+        rest = "gang=slurm-5-t1 serial=1 bad=0 restart=0 rq=0 user=a b"
+        for before, after in ((f"class=medium untimed=1 {rest}", f"class=medium {rest}"), (f"untimed=1 {rest}", rest), ("class=medium untimed=1", "class=medium"), ("untimed=1", "")):
+            record = {"partition": "batch", "extra": before}
+            for time in {"time_limit": 120}, {"time_min": 30}:
+                self.assertEqual(self.accepted(record=record, **time)[0]["extra"], after)
+            self.assertEqual(self.accepted(record=record, reservation="wait", time_limit=120)[0]["extra"], f"resv=wait {after}".strip())
+            self.assertEqual(self.accepted(record=record, reservation="wait")[0]["extra"], f"resv=wait {before}")
+            self.assertNotIn("extra", self.accepted(record=record, admin_comment="x")[0])
+
+    def test_what_cannot_be_read(self):
+        for typed in "maint", "res-42,res-43", "res-", "res-0", "res-4x", "-1", "42 on-demand", "%d":
+            with self.subTest(typed):
+                self.assertIn(f"--reservation={typed}: say res-42", self.refused(partition="medium", reservation=typed, **self.GPU))
+
+    def test_the_class_comes_from_the_model(self):
+        self.assertEqual(self.accepted(tres_per_node="gres/gpu:A5000:1", reservation="res-7", time_limit=60)[0]["extra"], "resv=7")
+        self.assertIn("nobody here knows the class of model 1080", self.refused(tres_per_node="gres/gpu:1080:1", reservation="res-7"))
+        self.assertEqual(self.accepted(tres_per_node="gres/gpu:1080:1")[1], [])
+
+    def test_a_class_that_needs_none(self):
+        """A booking that would not be used is refused: its owner most likely forgot -p. The other forms do no harm."""
+        self.assertIn("this job is of class small, which has no bookings. Name the class of your booking with -p: medium large", self.refused(reservation="res-7", **self.GPU))
+        for typed in "wait", "on-demand":
+            job, said = self.accepted(reservation=typed, **self.GPU)
+            self.assertEqual((job["extra"], job["reservation"], said), ("", "", [f"note: ignoring --reservation={typed}: this job needs no booking"]))
+        self.galends = ["small"]
+        self.assertEqual(self.accepted(reservation="res-7", **self.GPU)[0]["extra"], "resv=7")         # the webhook's default class
+
+    def test_a_job_without_gpus(self):
+        job, said = self.accepted(reservation="res-7")
+        self.assertEqual((job["extra"], job["reservation"], said), ("", "", ["note: ignoring --reservation=res-7: this job asks for no GPU"]))
+        self.assertEqual(self.accepted()[1], [])
+
+    def test_where_no_class_has_bookings(self):
+        """The option is Slurm's own then, and Slurm refuses it."""
+        self.galends = []
+        job, said = self.accepted(partition="medium", reservation="res-42", **self.GPU)
+        self.assertEqual((job["extra"], job["reservation"], said), ("class=medium", "res-42", []))
+
+    def test_a_later_change(self):
+        before = {"partition": "batch", "extra": "class=medium resv=on-demand gang=slurm-5-t1 serial=1 bad=0 restart=0 rq=0 user=a b"}
+        rest = "class=medium gang=slurm-5-t1 serial=1 bad=0 restart=0 rq=0 user=a b"
+        for typed, mark in ("res-42", "42"), ("", "on-demand"), ("wait", "wait"):
+            with self.subTest(typed):
+                job, _ = self.accepted(record=before, reservation=typed)
+                self.assertEqual((job["extra"], job["reservation"]), (f"resv={mark} {rest}", ""))
+                self.assertEqual(broker.marks_of(job)["user"], "a b")
+        self.assertEqual(self.accepted(record={"partition": "batch", "extra": "resv=1"}, reservation="2")[0]["extra"], "resv=2")
+        self.assertEqual(self.accepted(record={"partition": "batch"}, reservation="2")[0]["extra"], "resv=2")
+        self.assertIn("say res-42", self.refused(record=before, reservation="maint"))
+        self.assertIn("has its pods already", self.refused(record={**before, "partition": "pods"}, reservation="res-42"))
+        self.assertNotIn("extra", self.accepted(record=before, time_limit=5)[0])                    # what the broker does all the time
 
 
 class Export(Rules):

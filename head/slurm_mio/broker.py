@@ -20,6 +20,7 @@ import os
 import re
 import time
 
+from . import galends
 from . import pods as podlib
 from . import shape as shapes
 from . import slurm
@@ -29,15 +30,17 @@ from .shape import number
 WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
 LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
-OURS = ("image", "class", "prio", "share")      # stored by job_submit.lua when the job was submitted; they stay
+OURS = ("image", "class", "prio", "share", "resv", "untimed")      # stored by job_submit.lua when the job was submitted; they stay
 
 TRIES = 3               # gangs that may fail before the job is held
+ADMISSIONS = 5          # times that the reservation system may let a gang in without all its pods getting a place
 # Seconds
 START_WAIT = 20         # for a job to start on pods that have registered
 MUTE = 60               # for running pods to register
 REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
 GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
+NOTICES_EVERY = 15      # between two looks at what the reservation system says
 
 
 def seconds_of(text):
@@ -114,6 +117,7 @@ class Broker:
         self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
         self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
+        self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
         self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
 
     # ------------------------------------------------------------ small things
@@ -156,6 +160,27 @@ class Broker:
     def eligible(self, job):
         return not job["hold"] and not job["dependency"] and number(job["eligible_time"]) <= self.now() and job["state_reason"] in WAITS_FOR_NODES
 
+    def terms(self, job, shape, marks):
+        return galends.terms(job, shape, marks, self.settings)
+
+    def news(self, manifest):
+        """What the reservation system last said of this gang, or nothing."""
+        return self.notices(NOTICES_EVERY).get(manifest["metadata"].get("uid"), ("", ""))[1][:400]
+
+    def stopped(self, manifest):
+        """Why it has stopped a gang that ran. Its last word may still be that it let it in."""
+        reason, text = self.notices(2).get(manifest["metadata"].get("uid"), ("", ""))
+        return "Stopped by the GPU reservation system" + (f". {text[:400]}" if reason == "JobSuspended" else "")
+
+    def notices(self, age):
+        if self.now() - self.heard_at >= age:
+            self.heard_at = self.now()
+            try:
+                self.heard = self.kube.notices()
+            except Trouble as e:                                # the jobs do not depend on it
+                self.log("cannot read what the reservation system says:", e)
+        return self.heard
+
     # ------------------------------------------------------------ one round
     def round(self):
         """Look at everything once and do what is next. Raises Away or Trouble
@@ -164,7 +189,10 @@ class Broker:
         gangs = {k["metadata"]["name"]: k for k in self.kube.list_jobs(self.labels + ",slurm-mio/role=job")}         # Kubernetes first, then Slurm
         pods = {}
         for p in self.kube.list_pods(self.labels + ",slurm-mio/role=job"):
-            pods.setdefault(p["metadata"]["labels"].get("slurm-mio/gang"), {})[index_of(p)] = p
+            of_gang = pods.setdefault(p["metadata"]["labels"].get("slurm-mio/gang"), {})
+            # The reservation system can stop a gang and start it again. Then the old pods may still be ending beside the new ones
+            if index_of(p) not in of_gang or not p["metadata"].get("deletionTimestamp"):
+                of_gang[index_of(p)] = p
         everything = [j for j in self.slurm.show("job") if j["partition"] in ("batch", "pods")]
         jobs = [j for j in everything if set(j["job_state"]) & LIVE]
         self.nodes = {n["name"]: n for n in self.slurm.show("node") if "DYNAMIC_NORM" in n["state"]}
@@ -195,9 +223,13 @@ class Broker:
         return bool(waiting or gangs)
 
     def share(self):
-        """What the user has now, with the pods that Kubernetes still has to make."""
+        """What the user has now, with the pods that Kubernetes still has to make. A gang that waits
+        for a booking, perhaps until tomorrow, takes nothing yet. The number of those has a limit of its own."""
         used = {"pods": 0, "cpus": 0, "memory_mb": 0, "gpus": 0}
+        self.booked = sum(map(galends.waits_for_booking, self.going.values()))
         for gang in self.going.values():
+            if galends.waits_for_booking(gang):
+                continue
             for k, v in podlib.shape_of(gang).items():
                 used[k] += v
         return used
@@ -207,7 +239,7 @@ class Broker:
         """Tell Slurm what happened to the pods now, not after SlurmdTimeout.
         All of it is decided from one list of pods: when one dies Kubernetes
         deletes the others, and only this view shows which came first."""
-        sid, mine, down = name_of(job), self.pods.get(gang, {}), []
+        sid, mine, down, manifest = name_of(job), self.pods.get(gang, {}), [], self.going.get(gang)
         for node, n in self.nodes.items():
             base, _, index = node.rpartition("-")
             if base != gang or set(n["state"]) & BAD_NODE:
@@ -220,23 +252,48 @@ class Broker:
         leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
             text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
+            if manifest and galends.asleep(manifest) and not text.startswith("Out of memory"):
+                text = self.stopped(manifest)
             hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
             self.log(f"job {sid}: {text}")
             self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
             for node, t in down:
                 self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
         elif leaving and "RUNNING" in job["job_state"]:
-            self.notice(job, sid, gang, leaving)
+            self.notice(job, sid, gang, leaving, manifest)
+        elif manifest and galends.mode(manifest) and "RUNNING" in job["job_state"]:
+            self.at_risk(job, sid, gang, mine.values())
 
-    def notice(self, job, sid, gang, leaving):
+    def at_risk(self, job, sid, gang, pods):
+        """A job that has run longer than it was promised may be stopped to make room for a booking.
+        The reservation system says so before, to every job that it could be. When it is likely, the job
+        gets its own --signal now, once, while there is time to save something: at the end there is little."""
+        risk, text = galends.warning(pods)
+        if not text:
+            if job["admin_comment"].startswith("Warning: "):
+                self.say(sid, job, "")
+            return
+        self.say(sid, job, "Warning: " + text)
+        if risk < self.settings["warning_signal_risk"] or "warned" in marks_of(job) or "warned " + gang in self.true_since:
+            return
+        self.lasting("warned " + gang, True)
+        if own := self.own_signal(job):
+            self.log(f"job {sid}: may be stopped soon (risk {risk}); its own signal: {own}")
+            self.slurm.command(*own, sid, tool="scancel")
+            self.update(f"jobid={sid}", f"extra={job['extra']} warned=1")       # for the next head
+
+    def notice(self, job, sid, gang, leaving, manifest):
         """Kubernetes ends a pod: preemption, a drained machine, a deletion.
         First the job's own --signal, if it has one. "notice_seconds" before the
         pod's grace period is over, TERM to the tasks on all its pods, which
         then have Slurm's KillWait."""
         why = next((c for p in leaving for c in p["status"].get("conditions") or [] if c["type"] == "DisruptionTarget"), None)
         text = f"Kubernetes ends pod {index_of(leaving[0])}: " + (f"{why.get('reason')}: {why.get('message')}" if why else "it was deleted")
+        ours = bool(manifest and galends.mode(manifest))        # the reservation system stops a gang in the way of a plain deletion, without a condition
+        if ours and galends.asleep(manifest):
+            text = self.stopped(manifest)
         left = min(seconds_of(p["metadata"]["deletionTimestamp"]) for p in leaving) - self.now()
-        own = self.own_signal(job) if why else None
+        own = self.own_signal(job) if why or ours else None
         if "leaving " + gang not in self.true_since:
             self.lasting("leaving " + gang, True)
             self.log(f"job {sid}: {text}; {left:.0f} s left; its own signal: {own}")
@@ -283,17 +340,26 @@ class Broker:
         must never wait for anything but each other."""
         sid, marks, shape, mine = name_of(job), marks_of(job), self.shape(job), self.pods.get(gang, {})
         manifest, moved = self.going.get(gang), job["partition"] == "pods"
-        have = [f"{gang}-{i}" for i in range(shape.pods) if f"{gang}-{i}" in self.nodes]
+        terms = self.terms(job, shape, marks)
+        ours, asleep = bool(manifest and galends.mode(manifest)), bool(manifest and galends.asleep(manifest))
+        if ours:                                                # pods of an earlier start may still be ending
+            mine = {} if asleep else {i: p for i, p in mine.items() if not p["metadata"].get("deletionTimestamp")}
+        have = [f"{gang}-{i}" for i in range(shape.pods) if f"{gang}-{i}" in self.nodes and (not ours or i in mine and phase(mine[i]) == "Running")]
         dead = [p for p in mine.values() if phase(p) in ("Failed", "Succeeded")]
         oom = next((t for t in map(last_words, dead) if t.startswith("Out of memory")), "")
         broken = [n for n in have if set(self.nodes[n]["state"]) & BAD_NODE]
         all_run = len(mine) == shape.pods and all(phase(p) == "Running" for p in mine.values())
-        features = " ".join(re.findall(r"[\w.-]+", marks.get("user", "")))
-        changed = manifest and manifest["metadata"]["annotations"]["slurm-mio/request"] != f"{shape} {features}".strip()
+        changed = manifest and manifest["metadata"]["annotations"]["slurm-mio/request"] != podlib.request(shape, re.findall(r"[\w.-]+", marks.get("user", "")), terms)
+        awake = self.lasting("awake " + gang, manifest and not asleep)
 
         why, fault, final, text = "", False, False, ""          # why the pods are given back; whether that counts as a failure; whether it is hopeless
-        if manifest and not moved:
-            text, final = self.explain(manifest, mine, shape.pods, len(have))
+        if asleep:
+            text = self.news(manifest) or f"Waiting for {terms.waits_for(galends.class_of(shape, marks, self.settings)) if terms else 'the GPU reservation system'}"
+            for node in [f"{gang}-{i}" for i in range(shape.pods) if not moved and f"{gang}-{i}" in self.nodes]:
+                self.slurm.command("delete", "nodename=" + node)        # of pods that it has stopped. New ones will have the same names
+        elif manifest and not moved:
+            text, final = self.explain(manifest, mine, shape.pods, len(have), awake if ours else None)
+        no_image = self.lasting("no image " + gang, ours and text.startswith("Waiting for the image"))
         if int(marks.get("restart", job["restart_cnt"])) != job["restart_cnt"]:
             why, final, text = f"requeued. {job['admin_comment']}".strip(), bool(oom), oom
         elif moved and job["state_reason"] == "BadConstraints":
@@ -306,6 +372,12 @@ class Broker:
             why, fault = "the Kubernetes Job is gone", True
         elif not manifest:
             return
+        elif ours and galends.given_up(manifest):
+            why, final, text = "given up", True, "The GPU reservation system has given up on this job, because something else has started or stopped its Kubernetes Job"
+        elif asleep and moved:
+            why = "stopped by the GPU reservation system before it could start"
+        elif asleep and galends.attempts(manifest) >= ADMISSIONS:
+            why, final, text = "given up", True, f"Given up after {ADMISSIONS} tries to start its pods. {text}"
         elif dead or manifest.get("status", {}).get("failed"):
             why, fault = last_words(dead[0]) if dead else "the Kubernetes Job failed", True
         elif broken:
@@ -318,6 +390,10 @@ class Broker:
             why, fault = "the pods run but did not register with Slurm", True
         elif self.lasting("partial " + gang, 0 < len(have) < shape.pods and not moved) > self.settings["partial_wait_seconds"]:
             why, fault = f"only {len(have)} of {shape.pods} pods came within {self.settings['partial_wait_seconds']} s of the first. {text}", True
+        elif no_image > self.settings["image_wait_seconds"]:     # pods with a reservation are paid for while they wait
+            why, fault = text, True
+        elif ours and not asleep and not moved and awake > self.settings["admitted_wait_seconds"]:
+            why, fault = f"its pods were not ready {self.settings['admitted_wait_seconds'] // 60} minutes after they got their reservation. {text}", True
         elif self.lasting("moved " + gang, moved) > START_WAIT:
             why, fault = f"not started {START_WAIT} s after its pods were ready ({job['state_reason']})", True
         elif not moved and len(have) == shape.pods and all(self.ready(n) for n in have):
@@ -352,9 +428,10 @@ class Broker:
         state = self.nodes[node]["state"]
         return state[0] == "IDLE" and "NOT_RESPONDING" not in state
 
-    def explain(self, manifest, pods, wanted, registered):
+    def explain(self, manifest, pods, wanted, registered, age=None):
         """What the gang waits for, in Kubernetes' own words, and whether it will never get it."""
-        age = self.now() - seconds_of(manifest["metadata"]["creationTimestamp"])
+        if age is None:
+            age = self.now() - seconds_of(manifest["metadata"]["creationTimestamp"])
         if len(pods) < wanted and age > 2:
             if refusals := self.kube.refusals(manifest["metadata"]["name"]):
                 text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", refusals[0])
@@ -385,7 +462,9 @@ class Broker:
         names = [f"{array}_{e}" for e in elements(rest)] if rest else [name_of(job)]
         whole = f"{array}_[{rest}]" if len(names) > 1 else names[0]
         shape, marks = self.shape(job), marks_of(job)
-        if text := self.too_big(job, shape, marks):
+        terms = self.terms(job, shape, marks)
+        booked = bool(terms and terms.mode != galends.ON_DEMAND)
+        if text := self.too_big(job, shape, terms):
             self.hold(whole, "Refused: " + text)
             return
         serial = int(marks.get("serial", 0)) + 1
@@ -393,9 +472,13 @@ class Broker:
         for i, sid in enumerate(names):
             if array and self.in_array.get(array, 0) >= (number(job["array_max_tasks"]) or 10**9):
                 return
-            # In strict order: a small job does not overtake
-            if text := f"job {self.ahead}, which comes first" if self.ahead else self.no_room(shape):
+            # In strict order: a small job does not overtake. But one that waits for a booking takes nothing from the others, nor they from it
+            most = self.settings["user_limit"]["pods"]
+            if booked:
+                text = f"your {most} other jobs that wait for a GPU booking" if self.booked >= most else ""
+            elif text := f"job {self.ahead}, which comes first" if self.ahead else self.no_room(shape):
                 self.ahead = self.ahead or sid
+            if text:
                 left = [n.split("_")[1] for n in names[i:]] if len(names) > 1 else []
                 self.say(f"{array}_[{','.join(left)}]" if left else sid, job, "Waiting for " + text)
                 return
@@ -403,7 +486,7 @@ class Broker:
             # First the mark, then the gang. After a crash between them the job has a gang that does not exist, which repairs itself
             if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
                 continue
-            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own))
+            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own), terms, job["time_limit"])
             try:
                 refusal = self.kube.create_job(manifest)
             except Trouble:                                     # not a verdict, and not the job's fault: the next round tries the same name again
@@ -416,18 +499,20 @@ class Broker:
                 continue
             self.live.add(gang)
             self.in_array[array] = self.in_array.get(array, 0) + 1
+            if booked:
+                self.booked += 1
+                continue
             for k, v in podlib.shape_of(manifest).items():
                 self.used[k] += v
 
-    def too_big(self, job, shape, marks):
+    def too_big(self, job, shape, terms):
         most, limit = self.settings["largest_pod"], self.settings["job_limit"]
         kinds = self.settings["gpu_types"]
         if shape.gpu_type and shape.gpu_type not in kinds:
             return f"there is no GPU type {shape.gpu_type}; there are {', '.join(kinds)}"
-        prio = marks.get("prio", "normal")
-        longest, asked = self.settings["longest_minutes"][prio], job["time_limit"]
-        if asked.get("infinite") or number(asked) > longest:
-            return f"a job of {prio} priority can run for {longest // 60} hours at most" + (". With --qos=low it can run longer, but may be stopped to make room" if prio == "normal" else "")
+        # How long a job may run is no concern of ours. But a lease, or the search for a booking that fits, needs a number
+        if terms and terms.mode != galends.BOOKING and job["time_limit"].get("infinite") and number(job.get("time_minimum")) <= 1:
+            return "a GPU reservation cannot be without an end. Say how long the job may run (--time), or how long nobody may stop it (--time-min)"
         for have, allowed, what in (
                 (shape.cpus, most["cpus"], "CPUs in one pod"), (shape.memory_mb, most["memory_mb"], "MB of memory in one pod"), (shape.gpus, most["gpus"], "GPUs in one pod"),
                 (shape.pods, limit["pods"], "pods (nodes) for one job"), (shape.pods * shape.cpus, limit["cpus"], "CPUs for one job"),

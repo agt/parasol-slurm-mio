@@ -30,11 +30,10 @@ class SameAsLaunchSh(unittest.TestCase):
         models = self.find(r"-v <model>: Specify GPU model \(([^)]*)\)", "bin/launch.sh").split("|")
         self.assertEqual(sorted(models), sorted(self.ours["gpu_types"]))
 
-    def test_times(self):
+    def test_default_time(self):
+        """Only the default. The longest times of launch.sh are not ours: the reservation system decides that."""
         text = "lib/pod_scheduling.sh"
-        self.assertEqual(int(self.find(r"3600 \* 48 (\))", text) and 48 * 60), self.ours["longest_minutes"]["low"])
         self.assertEqual(int(self.find(r"\$\(\( 3600 \* (6) \)\)", text)) * 60, self.ours["default_minutes"])
-        self.assertEqual(int(self.find(r"may not exceed (\d+) hours", text)) * 60, self.ours["longest_minutes"]["normal"])
 
     def test_time_zone(self):
         zone = self.find(r'"TZ"\s+"([^"]+)"', "lib/init_podspec.sh")

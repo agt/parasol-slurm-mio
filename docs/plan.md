@@ -144,6 +144,62 @@ What it costs:
   without a word. In an `#SBATCH` line `--priority=low` still works. `--course` is
   gone: a job runs in the workspace of the head.
 
+### GPU reservations
+
+Adam decided this on the same day. Galends, the GPU reservation system, keeps the machines of
+some GPU classes for those who have a reservation. Before, this Slurm knew nothing of it: a job for
+such a class would have waited for ever. Which classes these are is the list `galends_classes` in
+`settings.json`. It is empty as delivered, and then all is as before.
+
+| Question | Decision |
+|---|---|
+| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease that is charged, `wait` for whichever booking of the user has room and time enough. Without the option: `on-demand` |
+| What the reservation covers | The whole job. Its Kubernetes Job is made asleep, and the controller of Galends wakes it when one reservation covers all pods |
+| How long nobody may stop the job | `--time-min`, else `--time`. On demand without either: a lease of 1 hour, and the job may run for 6 |
+| Who is asked for the hours | The workspace. `--account` stays without effect |
+| Longest job | No limit of ours. Galends says how long a reservation can be |
+| A job may be stopped soon | `squeue` shows every warning of Galends. At a risk of a half or more the job gets its own `--signal`, once |
+| A job cannot start as things are | It keeps waiting, and `squeue` shows why, in the words of Galends |
+
+What follows from it, or was added:
+
+- **A job is charged unless its user says otherwise.** The first choice was `wait`, for which a user without a booking
+  waits until they do something. A note at submission says that the job is charged, and how to use a booking.
+  `scontrol update jobid=N reservation=wait` changes a job that has no pods yet.
+- **A job without a time has a short lease**, because a lease that ends early costs more than the time used. After its first
+  two hours Galends also charges a part of what is left of it within the next 24 hours. So a lease of 6 hours, our default
+  time limit, would be dear for a job of 10 minutes. After the lease the job goes on without charge, but may
+  be stopped. It comes back only with `--requeue`. `job_submit.lua` leaves the mark `untimed`, because later nobody
+  can see whether the time limit was typed. A time that is given later takes the mark away.
+- The controller of Galends adds 10 minutes to each lease for the start (`ONDEMAND_LEASE_BUFFER_MINUTES`), so
+  the lease of 1 hour is one of 70 minutes there.
+- **An on-demand job does not wait for a booking that opens soon.** It uses one that is open and fits. If one opens
+  later, the job moves to it only after its lease.
+- **The longest times of `launch.sh`, 12 hours or 48, are gone for all jobs**, also for those that need no reservation:
+  jobs without GPUs, and those of classes that are not in `galends_classes`. Nothing here ends such a job but its own `--time`,
+  and the user's limits on pods, CPUs and GPUs.
+- Galends allows a reservation of 168 hours, unless the group has another number (`max_reservation_hours`), and the
+  10 minutes for the start count. So `--time=7-0` on demand is just too long, and `squeue` shows the refusal. With
+  `--time-min` the lease is shorter than the job.
+- `--time=UNLIMITED` works for a job that names its booking or needs none. Otherwise it needs `--time-min`.
+- A pod's deadline can only be lowered. So pods are made with 14 days and the job's time, and the deadline is lowered when the job runs.
+- **A job that waits for a booking keeps the head open**, with its share of the quota, also if the
+  booking never comes. It is the price of not holding such jobs.
+- **Jobs without any guarantee, for free, were put off.** The controller of Galends can do that for a single pod, but not
+  for a whole Job, and a job on demand does not push them out.
+- With `wait`, 15 minutes less are asked for than the job may run (`booking_slack_minutes`). Galends
+  compares the time with what is left of the booking, so a job of 4 hours would be too long for a booking of
+  4 hours a second after it has opened. Seen with the code of its controller. In the last minutes such a job
+  is past the end of its booking and may be stopped.
+- Jobs that wait for a booking take nothing from the user's limits and are in nobody's way. 40 of them can wait
+  at once in Kubernetes; the others wait in Slurm.
+- GPUs with a reservation are paid for while the pods start. So a job gives them back after 5 minutes
+  without its image (`image_wait_seconds`) or 30 without being ready (`admitted_wait_seconds`), and is held after
+  5 starts in which not all pods got a place.
+
+It has been tried with the unit tests, with the rules in a real `slurmctld`, and by giving what the broker makes to
+the code of the controller that reads it. **The two have never run together.**
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -479,6 +535,9 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
+- before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
+  delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
+  cancelled under a job, a warning, and a job of two pods of which one gets no place;
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;
@@ -540,7 +599,7 @@ there and not under `private/`.
 ## Risks
 
 - **Two sets of rules.** `launch.sh` and the broker can drift apart. The
-  comparing test is the guard. It compares the GPU models, the time limits, the time zone
+  comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
 - **Private patches to `slurmctld`.** Three, about ten lines, carried to each

@@ -7,7 +7,9 @@
 -- printed by the command, also when the job is accepted.
 --
 -- conf.py puts a table before this text:
---   PARASOL = {classes = {...}, models = {...}, pod_only = {...}, home = "..."}
+--   PARASOL = {classes = {...}, models = {...}, pod_only = {...}, home = "...",
+--              galends = {classes that need a reservation}, model_class = {model = class}, default_class = "...",
+--              default_minutes = N, lease_minutes = N}
 
 local OPTIONS = {tres_per_node = "--gres", tres_per_job = "--gpus", tres_per_task = "--gpus-per-task", tres_per_socket = "--gpus-per-socket"}
 
@@ -40,20 +42,33 @@ local function gpu_class(typed)
 end
 
 -- "gres/gpu:A5000:2" and the like. Slurm knows the models in small letters
--- only, and does not say which ones there are. Returns the text for Slurm, and
--- the model if it is not one of ours
+-- only, and does not say which ones there are. Returns the text for Slurm, the
+-- model if it is not one of ours, and the model if it is
 local function gpu_models(tres)
-    local unknown
+    local unknown, known
     local text = tres:gsub("(gres[/:]gpu:)([^,]+)", function(first, rest)
         rest = rest:gsub("^gpu:", "")               -- --gpus=gpu:a5000:2 is common, and Slurm does not read it
         local model = rest:match("^([^:=]+)")
         -- A number alone is a count; 1080 is a model if a count follows
         if model:match("^%d+$") and not rest:match("[:=]%d+$") then return first .. rest end
-        if not has(PARASOL.models, model:lower()) then unknown = model end
+        if not has(PARASOL.models, model:lower()) then unknown = model else known = known or model:lower() end
         return first .. rest:lower()
     end)
-    return text, unknown
+    return text, unknown, known
 end
+
+-- PARASOL's meaning of --reservation: a booking in its GPU reservation system,
+-- not a reservation of Slurm. slurmctld looks for one of its own only after this,
+-- so the option is taken out here. Returns the mark for the broker, or nothing
+-- if the text cannot be read
+local function reservation(text)
+    local word = text:lower()
+    if word == "wait" or word == "on-demand" then return word end
+    local id = word:match("^res%-(%d+)$") or word:match("^(%d+)$")
+    return id and id:match("^0*([1-9]%d*)$")
+end
+
+local RESERVATION = "--reservation=%s: say res-42 for the GPU booking of that number, on-demand to run without one for a charge, or wait for whichever of your bookings fits"
 
 local function inside(path, directory)
     return path == directory or path:sub(1, #directory + 1) == directory .. "/"
@@ -75,7 +90,7 @@ local function is_here(path)
 end
 
 function slurm_job_submit(job, partitions, uid)
-    local marks, gpus = {}, false
+    local marks, gpus, model = {}, false, nil
 
     if job.partition then marks.class = gpu_class(job.partition) end
     job.partition = "batch"
@@ -100,13 +115,44 @@ function slurm_job_submit(job, partitions, uid)
     for field, option in pairs(OPTIONS) do
         local tres = job[field]
         if tres and tres:match("gpu") then
-            local text, unknown = gpu_models(tres)
+            local text, unknown, known = gpu_models(tres)
             if unknown then return refuse("%s: there is no GPU model %s here. There are: %s", option, unknown, table.concat(PARASOL.models, ", ")) end
-            job[field], gpus = text, true
+            job[field], gpus, model = text, true, model or known
         end
     end
     if marks.class and not gpus then
         slurm.log_user("note: this job asks for no GPU, and will get none on a machine of class %s. For one GPU: --gpus=1", marks.class)
+    end
+
+    -- Where no class needs a reservation, the option stays Slurm's own
+    if #PARASOL.galends > 0 then
+        local typed, asked = job.reservation, nil
+        if typed and typed ~= "" then
+            asked = reservation(typed)
+            if not asked then return refuse(RESERVATION, typed) end
+            job.reservation = ""
+        end
+        local class = marks.class
+        if not class then if model then class = PARASOL.model_class[model] else class = PARASOL.default_class end end
+        if gpus and class and has(PARASOL.galends, class) then
+            marks.resv = asked
+            -- Slurm fills in the time limit after this, and then nobody can see that it is only the default
+            if job.time_limit == slurm.NO_VAL and job.time_min == slurm.NO_VAL then marks.untimed = 1 end
+            if not asked or asked == "on-demand" then
+                if marks.untimed then
+                    slurm.log_user("note: this job runs on demand. It is charged for about its first %d minutes, and after them it may be stopped to make room. It ends after %g hours. For other times: --time, --time-min",
+                                   PARASOL.lease_minutes, PARASOL.default_minutes / 60)
+                else
+                    slurm.log_user("note: this job runs on demand and is charged from the moment it is given GPUs. If it ends long before its --time-min or --time, a part of the rest is charged too, so ask for no more than it needs")
+                end
+                if not asked then slurm.log_user("note: to use a GPU booking of yours instead: --reservation=res-42 with its number, or --reservation=wait for whichever fits") end
+            end
+        elseif asked and asked:match("^%d") and gpus then
+            return refuse("--reservation=%s: %s. Name the class of your booking with -p: %s", typed,
+                          class and "this job is of class " .. class .. ", which has no bookings" or "nobody here knows the class of model " .. model, table.concat(PARASOL.galends, " "))
+        elseif asked then
+            slurm.log_user("note: ignoring --reservation=%s: this job %s", typed, gpus and "needs no booking" or "asks for no GPU")
+        end
     end
 
     -- Slurm starts a job in /tmp if it does not have the directory, and the output is lost with the pod
@@ -129,7 +175,7 @@ function slurm_job_submit(job, partitions, uid)
 
     if job.extra then slurm.log_user("note: ignoring --extra: PARASOL uses it itself") end
     local extra = {}
-    for _, name in ipairs{"image", "class", "prio", "share"} do
+    for _, name in ipairs{"image", "class", "prio", "share", "resv", "untimed"} do
         if marks[name] then extra[#extra + 1] = name .. "=" .. marks[name] end
     end
     job.extra = table.concat(extra, " ")
@@ -137,7 +183,21 @@ function slurm_job_submit(job, partitions, uid)
     return slurm.SUCCESS
 end
 
--- The broker changes jobs all the time, and a user may
+-- The broker changes jobs all the time, and a user may. "scontrol update
+-- jobid=N reservation=res-42" is for the broker, too: it sees that the mark has
+-- changed, and asks anew. So does a new time limit
 function slurm_job_modify(job, record, partitions, uid)
+    if #PARASOL.galends > 0 and job.reservation then
+        local asked = job.reservation == "" and "on-demand" or reservation(job.reservation)
+        if not asked then return refuse(RESERVATION, job.reservation) end
+        if record.partition ~= "batch" then return refuse("this job has its pods already, and they stay under the reservation that they have") end
+        local extra = (" " .. (record.extra or "")):gsub(" resv=%S+", ""):sub(2)
+        -- Before the rest: the last mark is the user's --constraint, which may have spaces
+        job.extra = "resv=" .. asked .. (extra ~= "" and " " .. extra or "")
+        job.reservation = ""
+    end
+    local timed = job.time_limit and job.time_limit ~= slurm.NO_VAL or job.time_min and job.time_min ~= slurm.NO_VAL
+    local extra, found = (" " .. (job.extra or record.extra or "")):gsub(" untimed=1%f[%s\0]", "", 1)
+    if timed and found > 0 then job.extra = extra:sub(2) end
     return slurm.SUCCESS
 end

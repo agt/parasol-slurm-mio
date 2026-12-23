@@ -16,6 +16,7 @@ def n(value):
 
 
 UNSET = {"set": False, "infinite": False, "number": 0}
+FOREVER = {"set": True, "infinite": True, "number": 0}           # --time=UNLIMITED
 
 
 def stamp(t):
@@ -92,7 +93,7 @@ class FakeSlurm:
 class FakeKube:
     def __init__(self, world):
         self.world, self.jobs, self.pods, self.deleted, self.refusal, self.away, self.events = world, {}, [], [], "", False, []
-        self.trouble = False
+        self.trouble, self.said, self.deaf, self.asked = False, {}, False, 0
 
     def list_jobs(self, labels):
         if self.away:
@@ -105,6 +106,12 @@ class FakeKube:
     def refusals(self, job):
         return self.events
 
+    def notices(self):
+        self.asked += 1
+        if self.deaf:
+            raise Trouble("403")
+        return self.said
+
     def create_job(self, manifest):
         if self.trouble:
             raise Trouble("503")
@@ -112,14 +119,39 @@ class FakeKube:
             return self.refusal
         name = manifest["metadata"]["name"]
         self.jobs[name] = {**copy.deepcopy(manifest), "status": {}}
-        self.jobs[name]["metadata"]["creationTimestamp"] = stamp(self.world.time)
+        self.jobs[name]["metadata"].update(creationTimestamp=stamp(self.world.time), uid="uid-" + name)
+        if not manifest["spec"].get("suspend"):
+            self.make_pods(name)
+        return ""
+
+    def make_pods(self, name):
+        manifest = self.jobs[name]
         for i in range(manifest["spec"]["completions"]):
             p = copy.deepcopy(manifest["spec"]["template"])
             p["metadata"]["name"] = f"{name}-{i}-abc"
             p["metadata"]["labels"]["batch.kubernetes.io/job-completion-index"] = str(i)
             p["status"] = {"phase": "Pending", "startTime": stamp(self.world.time)}
             self.pods.append(p)
-        return ""
+
+    def admit(self, name):
+        """What the controller of the reservations does when one covers the Job."""
+        self.jobs[name]["spec"]["suspend"] = False
+        self.jobs[name]["metadata"]["annotations"]["galends/booking-reference"] = "res-42"
+        self.make_pods(name)
+
+    def stop(self, name, why="", grace=None):
+        """And when it takes it back. The pods go at once, or have some seconds left."""
+        job = self.jobs[name]
+        job["spec"]["suspend"] = True
+        notes = job["metadata"]["annotations"]
+        notes["galends/admission-attempt"] = str(int(notes.get("galends/admission-attempt", 0)) + 1)
+        notes.pop("galends/booking-reference", None)
+        self.said["uid-" + name] = ("JobSuspended", why)
+        if grace is None:
+            self.pods = [p for p in self.pods if p["metadata"]["labels"]["slurm-mio/gang"] != name]
+        for p in self.pods:
+            if p["metadata"]["labels"]["slurm-mio/gang"] == name:
+                p["metadata"]["deletionTimestamp"] = stamp(self.world.time + grace)
 
     def delete_job(self, name):
         self.deleted.append(name)
@@ -238,9 +270,9 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1")
+        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42 untimed=1")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "slurm-1000-t1"])
+        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "1", "slurm-1000-t1"])
         self.assertEqual(self.kube.jobs[gang]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"], {"cpu": "500m", "memory": "1074Mi"})
 
     def test_a_pod_is_lost(self):
@@ -340,21 +372,22 @@ class Life(World):
         self.assertIn("job 1002, which comes first", self.slurm.jobs["1003"]["admin_comment"])
 
     def test_limits(self):
-        for job, text in (({"time_limit": n(800)}, "12 hours"), ({"time_limit": {"set": True, "infinite": True, "number": 0}}, "12 hours"), ({"cpus_per_task": n(200)}, "CPUs"),
+        for job, text in (({"cpus_per_task": n(200)}, "CPUs"),
                           ({"tres_per_node": "gres/gpu:k80:1"}, "no GPU type k80"), ({"node_count": n(9), "flags": []}, "pods (nodes)")):
             self.setUp()
             self.slurm.job(1000, **job)
             self.rounds(2)
             self.assertEqual(self.kube.jobs, {}, job)
             self.assertIn(text, self.slurm.jobs["1000"]["admin_comment"])
-        self.setUp()
-        self.slurm.job(1000, time_limit=n(2000), extra="prio=low")
-        self.rounds()
-        self.assertTrue(self.kube.jobs)
 
-    def test_the_deadline_follows_the_time_limit(self):
-        self.start(time_limit=n(10))
-        self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - 720), 5)
+    def test_a_job_may_run_as_long_as_it_likes(self):
+        """How long is for the reservation system to say. The pods must not end before the job: 14 days were once the most."""
+        for limit, seconds in (n(10), 720), (n(60 * 24 * 60), 60 * 86400 + 120), (FOREVER, 2**31 - 1):
+            for prio in "", "prio=low":
+                with self.subTest(limit=limit, prio=prio):
+                    self.setUp()
+                    self.start(time_limit=limit, extra=prio)
+                    self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - seconds), 5)
 
     def test_one_strange_job_does_not_hide_an_error(self):
         self.slurm.job(1000, extra=None)
@@ -394,6 +427,275 @@ class Gpus(World):
         self.rounds(3)
         self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Waiting for free GPUs: no machine of class medium has 2 free now")
         self.assertFalse(self.slurm.jobs["1000"]["hold"])
+
+
+class Reservations(World):
+    """Jobs for a GPU class that only the reservation system lets anybody onto. Its controller wakes the Kubernetes Job."""
+    GANG = "slurm-1000-t1"
+
+    def setUp(self):
+        super().setUp()
+        self.settings = {**self.settings, "galends_classes": ["medium"]}
+        self.restart_head()
+
+    def gpu(self, number=1000, extra="class=medium", **more):
+        return self.slurm.job(number, **{"extra": extra, "tres_per_node": "gres/gpu:2", **more})
+
+    def comment(self, name="1000"):
+        return self.slurm.jobs[name]["admin_comment"]
+
+    def run_it(self, **more):
+        self.gpu(**more)
+        self.rounds()
+        self.kube.admit(self.GANG)
+        self.arrive(self.GANG)
+        self.rounds()
+        job = self.slurm.jobs["1000"]
+        self.assertEqual(job["partition"], "pods", self.messages)
+        job.update(job_state=["RUNNING"], start_time=n(int(self.time)))
+        self.slurm.nodes[self.GANG + "-0"]["state"] = ["ALLOCATED", "DYNAMIC_NORM"]
+        self.rounds()
+
+    def warn(self, risk, text="A booking needs GPUs"):
+        self.kube.pods[0]["metadata"]["annotations"] = {"galends/termination-warning-risk": risk, "galends/termination-warning-message": text} if text else {}
+        self.rounds(20)
+
+    def signals(self):
+        return [line for line in self.slurm.log if line.startswith("scancel")]
+
+    def test_what_the_controller_is_told(self):
+        for resv, more, mode, notes in (
+                ("", {}, "on-demand", {"minimum-runtime-seconds": "3600"}),
+                (" untimed=1", {"time_limit": n(360)}, "on-demand", {"minimum-runtime-seconds": "3600"}),          # not six hours, which is only the default
+                (" untimed=1", {"time_limit": n(360), "time_minimum": n(1)}, "on-demand", {"minimum-runtime-seconds": "3600"}),
+                (" untimed=1", {"time_limit": n(30)}, "on-demand", {"minimum-runtime-seconds": "1800"}),
+                ("", {"time_limit": n(360)}, "on-demand", {"minimum-runtime-seconds": "21600"}),
+                (" resv=wait untimed=1", {"time_limit": n(360)}, "reservation", {"minimum-runtime-seconds": "20700"}),
+                (" resv=wait", {}, "reservation", {"minimum-runtime-seconds": "2700"}),                         # an hour, less the slack
+                (" resv=wait", {"time_minimum": n(30)}, "reservation", {"minimum-runtime-seconds": "900"}),
+                (" resv=wait", {"time_limit": n(5)}, "reservation", {"minimum-runtime-seconds": "60"}),
+                (" resv=on-demand", {}, "on-demand", {"minimum-runtime-seconds": "3600"}),
+                (" resv=on-demand", {"time_minimum": n(20)}, "on-demand", {"minimum-runtime-seconds": "1200"}),
+                (" resv=on-demand", {"time_minimum": n(1)}, "on-demand", {"minimum-runtime-seconds": "3600"}),    # Slurm's, for --deadline
+                (" resv=42", {}, "reservation-id", {"reservation-id": "res-42"})):
+            with self.subTest(resv, **more):
+                self.setUp()
+                self.gpu(extra="class=medium" + resv, **more)
+                self.rounds()
+                job = self.kube.jobs[self.GANG]
+                self.assertEqual((job["spec"]["suspend"], job["metadata"]["labels"]["galends/admission-mode"]), (True, mode))
+                self.assertEqual({k: v for k, v in job["metadata"]["annotations"].items() if k.startswith("galends/")},
+                                 {"galends/" + k: v for k, v in {**notes, "usage-group": "ORG_A"}.items()})
+                template = job["spec"]["template"]
+                self.assertEqual(template["metadata"]["labels"]["gpu-class"], "medium")
+                self.assertNotIn("galends", str(template))                                                       # the pods are the controller's
+                self.assertNotIn("tolerations", template["spec"])
+
+    def test_who_needs_no_reservation(self):
+        for more in {"tres_per_node": ""}, {"extra": "class=small"}, {"extra": ""}, {"extra": "", "tres_per_node": "gres/gpu:1080ti:1"}:
+            with self.subTest(**more):
+                self.setUp()
+                self.gpu(**more)
+                self.rounds()
+                self.assertNotIn("galends", str(self.kube.jobs[self.GANG]))
+                self.assertNotIn("suspend", self.kube.jobs[self.GANG]["spec"])
+
+    def test_the_default_class_is_said(self):
+        self.settings["galends_classes"] = ["small"]
+        self.gpu(extra="")
+        self.rounds()
+        self.assertEqual(self.kube.jobs[self.GANG]["spec"]["template"]["metadata"]["labels"]["gpu-class"], "small")
+
+    def test_a_job_waits_and_starts(self):
+        self.gpu(extra="class=medium resv=42")
+        self.rounds(5)
+        self.assertEqual(self.comment(), "Waiting for your GPU booking res-42")
+        self.kube.said["uid-" + self.GANG] = ("WaitingForReservation", "Reservation res-42 opens at 14:00.")
+        self.rounds(24 * 6, 600)
+        self.assertEqual(self.comment(), "Reservation res-42 opens at 14:00.")
+        self.assertEqual((list(self.kube.jobs), self.slurm.jobs["1000"]["hold"], self.kube.deleted), ([self.GANG], False, []))
+        self.kube.admit(self.GANG)
+        self.rounds(3)
+        self.assertEqual(self.comment(), "Pods starting: 0 of 1 ready")
+        self.arrive(self.GANG)
+        self.rounds()
+        self.assertEqual(self.slurm.jobs["1000"]["partition"], "pods")
+
+    def test_what_it_says_is_read_now_and_then(self):
+        for i in range(10):
+            self.gpu(1000 + i, extra="class=medium resv=wait")
+        self.rounds(60)
+        self.assertLessEqual(self.kube.asked, 5)
+        self.kube.deaf = True
+        self.kube.said = {}
+        self.rounds(60)
+        self.assertEqual(len(self.kube.jobs), 10)
+
+    def test_a_gang_that_was_let_in_and_stopped_again(self):
+        """Not all of its pods got a place. The controller tries again by itself, with pods of the same names."""
+        self.gpu(node_count=n(2), flags=[])
+        self.rounds()
+        for i in range(broker.ADMISSIONS - 1):
+            self.kube.admit(self.GANG)
+            self.arrive(self.GANG)
+            self.kube.pods[1]["status"]["phase"] = "Pending"
+            self.slurm.nodes.pop(self.GANG + "-1")
+            self.rounds(3)
+            self.kube.stop(self.GANG, "Not all pods were placed in time.")
+            self.rounds(20)
+            self.assertEqual((self.comment(), self.slurm.nodes, self.slurm.jobs["1000"]["partition"]), ("Not all pods were placed in time.", {}, "batch"))
+        self.assertEqual(self.kube.deleted, [])
+        self.kube.admit(self.GANG)
+        self.rounds()
+        self.kube.stop(self.GANG, "Not all pods were placed in time.")
+        self.rounds(3)
+        self.assertTrue(self.slurm.jobs["1000"]["hold"])
+        self.assertIn("Given up after 5 tries to start its pods", self.comment())
+        self.assertEqual(self.kube.deleted, [self.GANG])
+
+    def test_old_pods_beside_the_new_ones(self):
+        self.gpu()
+        self.rounds()
+        self.kube.admit(self.GANG)
+        self.arrive(self.GANG)                                          # and before the broker has looked
+        self.kube.stop(self.GANG, grace=30)
+        self.kube.admit(self.GANG)
+        for p in self.kube.pods, self.kube.pods[::-1]:
+            self.kube.pods = p
+            self.rounds(3)
+            self.assertEqual(self.slurm.jobs["1000"]["partition"], "batch")     # the node is that of the old pod
+        self.kube.pods = [p for p in self.kube.pods if "deletionTimestamp" not in p["metadata"]]
+        self.arrive(self.GANG)
+        self.rounds()
+        self.assertEqual(self.slurm.jobs["1000"]["partition"], "pods")
+        self.assertEqual(self.kube.deleted, [])
+
+    def test_the_reservation_system_gives_up(self):
+        self.gpu()
+        self.rounds()
+        self.kube.jobs[self.GANG]["metadata"]["annotations"]["galends/admission-hold"] = "conflict"
+        self.rounds(3)
+        self.assertTrue(self.slurm.jobs["1000"]["hold"])
+        self.assertIn("has given up on this job", self.comment())
+
+    def test_an_image_that_does_not_come(self):
+        """The GPUs are paid for meanwhile."""
+        self.gpu()
+        self.rounds()
+        self.kube.admit(self.GANG)
+        self.kube.pods[0]["status"]["containerStatuses"] = [{"state": {"waiting": {"reason": "ImagePullBackOff", "message": "x"}}}]
+        self.rounds(self.settings["image_wait_seconds"] - 5)
+        self.assertEqual(self.kube.deleted, [])
+        self.rounds(10)
+        self.assertEqual(self.kube.deleted, [self.GANG])
+
+    def test_pods_that_do_not_get_ready(self):
+        self.gpu()
+        self.rounds(100, 60)                                            # waiting for a booking does not count
+        self.kube.admit(self.GANG)
+        self.rounds(29, 60)
+        self.assertEqual(self.kube.deleted, [])
+        self.rounds(4, 60)
+        self.assertEqual(self.kube.deleted, [self.GANG])
+
+    def test_another_booking(self):
+        self.gpu(extra="class=medium resv=on-demand")
+        self.rounds()
+        job = self.slurm.jobs["1000"]
+        job["extra"] = job["extra"].replace("resv=on-demand", "resv=42")
+        self.rounds(4)
+        self.assertEqual(self.kube.deleted, [self.GANG])
+        self.assertEqual(self.kube.jobs["slurm-1000-t2"]["metadata"]["annotations"]["galends/reservation-id"], "res-42")
+
+    def test_who_waits_for_a_booking_is_in_nobodys_way(self):
+        self.settings["user_limit"] = {"pods": 3, "cpus": 100, "memory_mb": 10**6, "gpus": 2}
+        for i in range(5):
+            self.gpu(1000 + i, extra="class=medium resv=wait")
+        self.gpu(1005, extra="class=medium resv=on-demand")
+        self.gpu(1006, extra="class=medium resv=on-demand")
+        self.rounds(3)
+        self.assertEqual(sorted(self.kube.jobs), ["slurm-1000-t1", "slurm-1001-t1", "slurm-1002-t1", "slurm-1005-t1"])
+        self.assertEqual(self.comment("1003"), "Waiting for your 3 other jobs that wait for a GPU booking")
+        self.assertIn("your limit of 2 GPUs", self.comment("1006"))
+        self.kube.admit("slurm-1000-t1")
+        self.rounds()
+        self.assertIn("slurm-1003-t1", self.kube.jobs)
+
+    def test_time_limits(self):
+        """Galends decides how long is too long. We only need a number to ask it for."""
+        month, endless = {"time_limit": n(43200)}, {"time_limit": FOREVER}
+        for resv, more, seconds in (("", month, "2592000"), (" resv=wait", month, "2591100"), (" resv=42", month, None), (" resv=42", endless, None),
+                                    ("", {**endless, "time_minimum": n(120)}, "7200"), ("", endless, ""), (" resv=wait", endless, ""), ("", {**endless, "time_minimum": n(1)}, "")):
+            with self.subTest(resv, **more):
+                self.setUp()
+                self.gpu(extra="class=medium" + resv, **more)
+                self.rounds()
+                self.assertEqual(self.slurm.jobs["1000"]["hold"], seconds == "")
+                if seconds == "":
+                    self.assertIn("Refused: a GPU reservation cannot be without an end. Say how long", self.comment())
+                    self.assertEqual(self.kube.jobs, {})
+                else:
+                    self.assertEqual(self.kube.jobs[self.GANG]["metadata"]["annotations"].get("galends/minimum-runtime-seconds"), seconds)
+
+    def test_a_running_job_is_stopped(self):
+        for requeue in False, True:
+            with self.subTest(requeue=requeue):
+                self.setUp()
+                self.run_it(requeue=requeue, submit_line="sbatch --signal=B:USR1@60 x.sh")
+                self.kube.stop(self.GANG, "Its GPUs were needed for a booking.", grace=60)
+                self.rounds(3)
+                self.assertEqual(self.signals(), ["scancel --signal=USR1 --batch 1000"])
+                self.assertEqual(self.comment(), "Stopped by the GPU reservation system. Its GPUs were needed for a booking.")
+                self.assertEqual(self.slurm.nodes[self.GANG + "-0"]["state"][0], "ALLOCATED")                    # time to save
+                self.rounds(35)
+                self.assertEqual("scontrol requeue 1000" in self.slurm.log, requeue)
+                self.assertEqual(self.slurm.nodes[self.GANG + "-0"]["state"][0], "ALLOCATED" if requeue else "DOWN")
+
+    def test_a_running_job_whose_pods_are_gone_at_once(self):
+        self.run_it()
+        self.kube.said["uid-" + self.GANG] = ("JobAdmitted", "Admitted.")
+        self.kube.stop(self.GANG, "Its booking was cancelled.")
+        self.rounds(5)
+        self.assertEqual(self.slurm.nodes[self.GANG + "-0"]["state"][0], "DOWN")
+        self.assertEqual(self.comment(), "Stopped by the GPU reservation system. Its booking was cancelled.")
+
+    def test_an_old_word_is_not_the_reason(self):
+        self.run_it()
+        self.kube.stop(self.GANG)
+        self.kube.said["uid-" + self.GANG] = ("JobAdmitted", "Admitted.")
+        self.rounds(5)
+        self.assertEqual(self.comment(), "Stopped by the GPU reservation system")
+
+    def test_a_requeued_job_asks_anew(self):
+        self.run_it(requeue=True)
+        self.kube.stop(self.GANG)
+        self.slurm.jobs["1000"].update(job_state=["PENDING"], restart_cnt=1)
+        self.rounds(4)
+        self.assertEqual((self.kube.deleted, list(self.kube.jobs)), ([self.GANG], ["slurm-1000-t2"]))
+        self.assertTrue(self.kube.jobs["slurm-1000-t2"]["spec"]["suspend"])
+
+    def test_a_likely_stop_is_signalled_once(self):
+        self.run_it(submit_line="sbatch --signal=USR1@60 x.sh")
+        self.warn("0.49")
+        self.assertEqual((self.comment(), self.signals()), ("Warning: A booking needs GPUs", []))
+        self.warn("0.5")
+        self.assertEqual(self.signals(), ["scancel --signal=USR1 1000"])
+        self.restart_head()
+        self.warn("0.9")
+        self.assertEqual(len(self.signals()), 1)
+        self.warn("", "")
+        self.assertEqual(self.comment(), " ")
+        self.assertEqual(self.slurm.jobs["1000"]["job_state"], ["RUNNING"])
+
+    def test_a_risk_that_cannot_be_read_is_a_high_one(self):
+        self.run_it(submit_line="sbatch --signal=USR1@60 x.sh")
+        self.warn("?")
+        self.assertEqual(len(self.signals()), 1)
+
+    def test_a_job_without_a_signal_is_only_warned(self):
+        self.run_it()
+        self.warn("1.00")
+        self.assertEqual((self.comment(), self.signals()), ("Warning: A booking needs GPUs", []))
 
 
 class Manifest(unittest.TestCase):
