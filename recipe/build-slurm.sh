@@ -9,12 +9,12 @@
 # --work   private directory on a local disk, about 3 GB, not NFS. It can be removed afterwards.
 # --cache  where the source archives are kept (default WORK/cache). Archives that are there already are not downloaded again.
 # --stock  the source as published, without patches/*.patch and SAVE_MAX_WAIT, to look at a new version
-# Result:  OUT/slurm-<version>, for the head and for all other pods. It is made for the prefix /opt/k8s-support/slurm, and also runs from any
+# Result:  OUT/slurm-<version>, for the head and for all other pods. It is made for the prefix /opt/slurm-mio/slurm, and also runs from any
 #          other place, see README.md.
 set -euo pipefail
 
 SLURM=26.11.1
-PREFIX=/opt/k8s-support/slurm
+PREFIX=/opt/slurm-mio/slurm
 UB=http://archive.ubuntu.com/ubuntu/pool
 # name  sha256  URL.  Slurm's sum is the one in https://download.schedmd.com/slurm/SHA256.  Those from Ubuntu are the upstream archives
 # ("orig") of Ubuntu 26.04 with the sums of its signed source index.  PMIx publishes no sum that can be fetched from github.com itself: the

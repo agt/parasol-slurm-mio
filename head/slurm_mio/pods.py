@@ -2,7 +2,7 @@
 
 PARASOL's admission webhook does most of the work. The label dsmlp/course gives a
 pod the workspace as its home, the personal home under private/, the data sets,
-the user's groups and /opt/k8s-support. The label gpu-class chooses the GPU
+the user's groups and /opt/k8s-support, by an init container of its own. The label gpu-class chooses the GPU
 class; a nodeSelector for it would be replaced by "small". So a job that names a
 model must also name the class that has it, or its pods wait for ever.
 """
@@ -10,7 +10,21 @@ from . import galends
 from .shape import number
 
 DNS = "cluster.local"
+SLURM = "/opt/slurm-mio/slurm"   # where the controller's image has Slurm. The pods of jobs get it at the same place
 LONGEST = 2**31 - 1             # seconds: the most that Kubernetes takes as a deadline
+# How the script of a pod starts. The head may have made its directory just now, on another machine. A machine that has looked for it
+# before says for half a minute or longer that there is none (NFS), unless the directory above it is read again
+START = """data=$SLURM_MIO_DATA
+until [[ -r $0 ]]; do
+    if (( SECONDS >= 90 )); then
+        why="this machine does not see $0, which the head of your Slurm has written"
+        echo "$why" >&2; echo "$why" > /dev/termination-log; exit 1
+    fi
+    ls "${data%/*}" "$data" "$data/job" "${0%/*}" > /dev/null 2>&1
+    [[ -r $0 ]] || sleep 1
+done
+exec /bin/bash -p "$0"
+"""
 
 
 def request(shape, features, terms=None):
@@ -26,12 +40,27 @@ def deadline(time_limit, settings):
     return min(settings["waiting_deadline_seconds"] + 60 * number(time_limit), LONGEST)
 
 
+def bring_slurm(image, resources):
+    """The init container that copies Slurm from the controller's image into a volume. client/head.json has the same one for the shell.
+    It copies what is in the directory and not the directory itself: the volume belongs to root, and cp would fail at its time.
+    With the resources of the job's container, but for the GPUs, it adds nothing to those of the pod, and a Guaranteed pod stays so."""
+    return {
+        "name": "slurm",
+        "image": image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": ["/bin/bash", "-c", f"[[ ! -d {SLURM} ]] || cp -dRf --preserve=mode,timestamps {SLURM}/* /slurm/"],
+        "resources": {kind: {k: v for k, v in amounts.items() if k in ("cpu", "memory")} for kind, amounts in resources.items()},
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "volumeMounts": [{"name": "slurm", "mountPath": "/slurm"}],
+    }
+
+
 def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=None, time_limit=None):
     """"sid" is the Slurm job, "marks" what job_submit.lua stored with it, "terms" what to ask the reservation system for, if it is needed."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
-    # Without the label the webhook takes its default. The reservation system has to see it on the pods
-    if gpu_class := galends.class_of(shape, marks, settings) if terms else marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
+    # Without the label the webhook takes its own default, which knows nothing of default_gpu_class. The reservation system has to see it on the pods
+    if gpu_class := galends.class_of(shape, marks, settings) if shape.gpus else marks.get("class"):
         labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
     node = f"CPUs={shape.cpus} RealMemory={shape.memory_mb} {gres}Feature={','.join(['pod', name, *features])}"
@@ -55,7 +84,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
         "name": "job",
         "image": image,
         "imagePullPolicy": "IfNotPresent",
-        "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", f"{scripts}/node-entry.sh"],
+        "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", "-c", START, f"{scripts}/node-entry.sh"],
         "env": [{"name": k, "value": str(v)} for k, v in env.items()],
         "resources": {"limits": limits, "requests": requests},
         "volumeMounts": [{"name": "run-slurm", "mountPath": "/run/slurm"}, {"name": "scratch", "mountPath": "/scratch"}],
@@ -72,6 +101,10 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
         "containers": [container],
         "volumes": [{"name": "run-slurm", "emptyDir": {}}, {"name": "scratch", "emptyDir": {}}],
     }
+    if cluster["slurm_image"]:
+        spec["initContainers"] = [bring_slurm(cluster["slurm_image"], container["resources"])]
+        spec["volumes"].append({"name": "slurm", "emptyDir": {}})
+        container["volumeMounts"].append({"name": "slurm", "mountPath": SLURM, "readOnly": True})
     if shape.gpu_type:
         spec["nodeSelector"] = {"gputype": shape.gpu_type}
     manifest = {

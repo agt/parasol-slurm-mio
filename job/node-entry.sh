@@ -4,10 +4,9 @@
 here=$(cd "$(dirname "$0")" && pwd)
 ls "$SLURM_MIO_DATA" > /dev/null          # or NFS goes on saying for a while that a new file does not exist
 source "$here/common.sh"
-me=$(hostname)
 gang=${me%-*}
 
-find_slurm || { log "this image has no Slurm: no slurmd in /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
+find_slurm || { log "this image has no Slurm: no slurmd in ${SLURM_MIO_PREFIX:-/none}, /opt/k8s-support/slurm, /opt/slurm or the PATH"; echo "The image has no Slurm" > /dev/termination-log; exit 1; }
 
 # A slurmd that is newer than the head never registers, and Slurm only says "Insane message length"
 theirs=$("$SLURM_PREFIX/sbin/slurmd" -V | grep -o '[0-9.]*$') ours=$(grep -o '[0-9.]*$' "$DATA/version")
@@ -41,17 +40,17 @@ if (( SLURM_MIO_GPUS > 0 )); then
 fi
 
 # The addresses of the gang's nodes; task-prolog.sh adds the others'. DNS may lag, and one name that does not resolve blocks the whole job.
-echo "$(hostname -i | awk '{print $1}') $me" > /tmp/slurm/hosts
+echo "$(getent ahostsv4 "$me" | awk '{print $1; exit}') $me" > /tmp/slurm/hosts
 export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
 env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
 
-run() {                                     # with default signals, or Ctrl-C would be dead in every job
-    env --default-signal=INT,QUIT "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$SLURM_MIO_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
+# A shell lets its background processes ignore INT and QUIT, and all that they start: Ctrl-C would be dead in every job. Not so with job control
+run() {
+    set -m
+    "$SLURM_PREFIX/sbin/slurmd" -d "$SLURM_PREFIX/sbin/slurmstepd" -Z -D -b -N "$me" --conf "$SLURM_MIO_NODE" >> "$DATA/log/slurmd.$me.log" 2>&1 &
     slurmd=$!
+    set +m
 }
-steps() { pgrep -f '^slurmstepd: ' > /dev/null; }
-# PrologFlags=Contain adds a step "extern", which stays when slurmctld has forgotten the job
-job_steps() { pgrep -f '^slurmstepd: \[[0-9]+\.([0-9]|batch|interactive)' > /dev/null; }
 
 # TERM from Kubernetes: stay until the last step is gone, then leave at once, so as not to hold a GPU for the rest of the grace period.
 # The broker sees that the pod is ending and tells Slurm, so that the tasks on all pods get TERM, and KillWait seconds.
@@ -65,15 +64,15 @@ while kill -0 $slurmd 2>/dev/null; do
         since_term=$(( since_term + 1 ))
         steps || { log "no step left, leaving"; trap '' TERM; kill -TERM $slurmd; wait $slurmd; exit 143; }
         # Without a head nobody else can warn the tasks: TERM now, KILL after ten seconds
-        (( since_term == 4 )) && ! head_answers && { alone=1; log "no head: TERM to the tasks here"; for s in $(pgrep -f '^slurmstepd: '); do pkill -TERM -P "$s"; done; }
-        [[ -n $alone ]] && (( since_term == 24 )) && for s in $(pgrep -f '^slurmstepd: '); do pkill -KILL -P "$s"; done
-        [[ -n $alone ]] && (( since_term == 30 )) && { log "leaving without a word to Slurm"; trap '' TERM; pkill -KILL -f '^slurmstepd: '; kill -TERM $slurmd; exit 143; }
+        (( since_term == 4 )) && ! head_answers && { alone=1; log "no head: TERM to the tasks here"; signal_tasks TERM; }
+        [[ -n $alone ]] && (( since_term == 24 )) && signal_tasks KILL
+        [[ -n $alone ]] && (( since_term == 30 )) && { log "leaving without a word to Slurm"; trap '' TERM; steps && kill -KILL "${stepds[@]}"; kill -TERM $slurmd; exit 143; }
         continue
     fi
     ticks=$(( ticks + 1 ))
     (( ticks % 10 == 0 )) || continue       # the rest every 5 seconds
     if ! head_answers; then
-        away=$(( away + 1 ))                # its Deployment brings a new one
+        away=$(( away + 1 ))                # the next slurm-mio of the user starts a new one
         if (( away * 5 >= 600 )) && ! job_steps; then
             log "no head for $(( away * 5 )) s, and nothing runs here: leaving"
             kill -TERM $slurmd; wait $slurmd; exit 1

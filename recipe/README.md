@@ -3,22 +3,31 @@
 | File | What it is |
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
-| `Dockerfile` | the tree as `/support/slurm`, to be copied into the k8s-support image. The heads, the shells and the jobs all use it. Not run yet |
-| `Dockerfile.head` | the controller's container: python3 and the broker, no Slurm. Not run yet |
+| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
+| `client.sh` | packs `client/` for the login node, with the name of the image in it |
+| `build-client.sh` | makes a Debian package and a zip file of that |
 | `patches/` | three small changes to slurmctld |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
 
-    docker build -t slurm-tree:26.11.1 recipe                         # Slurm
-    docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # the controller's image; both from the top of this repository
+    docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # from the top of this repository
 
-Or without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
+GitHub builds it and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
+owner of the repository.
+
+Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`, `.deb` and `.zip`, and with the sources of Slurm ("Licences", below). `HEAD_IMAGE` in its `client.conf` names that
+image; in the repository it is only a place to fill in. By hand, for any image:
+
+    recipe/client.sh ghcr.io/OWNER/slurm-head:TAG client.tar.gz       # unpacks into slurm-mio/
+
+Or Slurm alone, without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
 
     bash build-slurm.sh --work /scratch/w --out /scratch/out          # makes slurm-26.11.1
 
-Build on Ubuntu 20.04 and on nothing newer: a program runs on the glibc it was built with and on later ones. Images with Ubuntu 18.04 or older
-(glibc 2.27) cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
+Build on Ubuntu 20.04 and on nothing newer: a program runs on the glibc it was built with and on later ones. On an older one
+(tried: glibc 2.27 of Ubuntu 18.04 and 2.28 of Rocky 8) the commands and `slurmd` still run, but not `slurmctld` with Lua, which needs 2.29 and runs only in our own
+image. So jobs run in both. Alpine has no glibc and cannot run the tree. Standard support of Ubuntu 20.04 has ended; its packages are used only to compile, and no file of Ubuntu's ends up in the tree.
 
 The script stops if a checksum is wrong, if a library is not found inside the tree or in glibc, or if a patch does not fit exactly.
 
@@ -31,23 +40,34 @@ sview, curl.
 
 ## Use
 
-The tree is made for `/opt/k8s-support/slurm`. A copy or a symbolic link there needs no variable except `PATH` and `SLURM_CONF`:
+The tree is made for `/opt/slurm-mio/slurm`, where the image has it. An init container in this image copies it into a volume, and the shell and the pods
+of jobs, which run in other images, have that volume at the same place. So nothing has to be in the k8s-support image, and a head and its jobs always
+have the same Slurm. `kubectl` is in its `bin`, one minor version before the newest at the time of the build. The build looks that up. A copy or a symbolic link there needs no variable except `PATH` and `SLURM_CONF`:
 
-    ln -sfn /somewhere/slurm-26.11.1 /opt/k8s-support/slurm
+    ln -sfn /somewhere/slurm-26.11.1 /opt/slurm-mio/slurm
 
 Run from any other place, two things must be said, because plugins and slurmstepd are looked up by the built-in path:
 
     slurm.conf:   PluginDir=/somewhere/slurm-26.11.1/lib/slurm
     command:      slurmd -d /somewhere/slurm-26.11.1/sbin/slurmstepd ...
 
-In the Dockerfile of the k8s-support image:
-
-    COPY --from=slurm-tree:26.11.1 /support/slurm /support/slurm
-
-On `dsmlp-login`, `client/` is all that is needed: `slurm-mio`, with `client.conf` and `head.json` beside it, and `kubectl`.
+On `dsmlp-login`, the client of a release is all that is needed: `slurm-mio`, with `client.conf` and `head.json` beside it, and `kubectl`.
 
 `LD_LIBRARY_PATH` is never needed, and one that the image sets does no harm (the libraries are found by DT_RPATH, which comes first).
 The pods of jobs need a writable `/run/slurm`, and the head `/run/slurmctld`, for example emptyDir volumes. The user's uid needs a name (nss_wrapper).
+
+## The packages of the client
+
+    recipe/build-client.sh --image ghcr.io/OWNER/slurm-head:26.11.1 --out dist
+
+makes `slurm-mio-client-26.11.1.deb` and `slurm-mio-client-26.11.1.zip` in a second, with `dpkg-deb` and `zip`. Both have the same files, from `client.sh`.
+
+- The tag of the image is the version. For dpkg, `-rc3` becomes `~rc3`: with a hyphen it would be newer than the release.
+- The Debian package puts `client/slurm-mio`, `client.conf`, `head.json` and the manual page below `/opt/slurm-mio`. A link in `/usr/share/man/man1`
+  makes `man slurm-mio` and `apropos` find the page. No `PATH` is changed. A volunteer adds `/opt/slurm-mio/client`.
+- The zip file can be unpacked anywhere. With its `client` on the `PATH`, `man slurm-mio` finds the page there, too.
+- What a site changes, such as `SETTINGS`, belongs in `site.conf` beside `client.conf`. An upgrade replaces `client.conf` without a question.
+  Else dpkg would keep an old one, and with it the image of an old build. `site.conf` stays, also when the package is removed.
 
 ## Changes to slurmctld
 
@@ -63,11 +83,18 @@ backfill scheduler, which is not used here. It does not save a start at once, so
 
 ## Licences
 
-Slurm is GPL version 2 or later, with an exception for OpenSSL. Who gives the binaries to others (a public image does) must also offer the complete
-source: the archives in the cache, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. Simplest: publish this directory, and put the archives next to
-the image, because the pools of distributions drop old versions:
+What this repository has of its own is under the BSD 3-Clause licence (`LICENSE`). Each package of the client brings that text, and the image has it in `/opt/slurm-mio`. The files that change other
+software are under the licence of that software: `patches/` under Slurm's, and `libjwt-base64.h` under libjwt's.
 
-    bash build-slurm.sh --work /tmp/w --out /tmp/o --cache ./sources --fetch-only
+Slurm is GPL version 2 or later, with an exception for OpenSSL. Who gives the binaries to others (a public image does) must also offer the complete
+source: the archives, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. So each release has them in `slurm-sources-TAG.tar`. They come from the build of the
+image itself, so they are the archives that this Slurm was built from, also when the pools of the distributions have dropped them. An image that you publish
+by hand needs them, too:
+
+    docker build -f recipe/Dockerfile.head --target sources --output DIR .        # from the top of this repository
+
+To build Slurm from them again, in `slurm-sources`: `bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out --cache archives`. They cover Slurm and the
+libraries in its tree, and not the packages of Ubuntu in the image, whose source Ubuntu has, nor `kubectl` (Apache 2.0).
 
 json-c, jansson and Lua: MIT. libjwt: MPL 2.0. OpenSSL: Apache 2.0. http-parser: MIT. libevent, hwloc, PMIx: BSD. Their texts are in `share/doc`.
 libjwt's own `base64.c` is under the Apple Public Source License, which the GPL does not accept; Debian and Ubuntu take it out, and so does this build.
@@ -80,8 +107,8 @@ This is a reading by an engineer, not legal advice.
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
    `_slurm_rpc_kill_jobs` in `proc_req.c`)?
 3. The change log: anything about dynamic nodes, stepmgr, requeue, state.
-4. A head that already runs keeps its Slurm, and new pods of jobs get the new one at once. slurmctld may be newer than slurmd (three releases back), never
-   older: with a new major version a head has to close before its next job. Until then `job/node-entry.sh` stops the job with a message.
+4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
+   with the old one: slurmctld may be newer than slurmd (three releases back), never older.
 5. The libraries: raise them when there is a security fix. OpenSSL is used here only for HMAC signatures of Slurm's own tokens.
 
 Where the sums come from. Slurm: SchedMD's list. The Ubuntu archives: `Sources.xz` of the release (index: `InRelease`, signed). PMIx and oac: GitHub

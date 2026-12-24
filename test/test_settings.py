@@ -4,8 +4,9 @@ import json
 import os
 import re
 import unittest
+from unittest import mock
 
-from slurm_mio import conf, head, settings
+from slurm_mio import conf, head, pods, settings
 
 LAUNCH = os.environ.get("LAUNCH_SH", os.path.join(os.path.dirname(__file__), "../../launch-sh"))
 TOP = os.path.join(os.path.dirname(__file__), "..")
@@ -57,6 +58,44 @@ class Config(unittest.TestCase):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
 
+class Overrides(unittest.TestCase):
+    """SETTINGS in client.conf, as it arrives in the controller's container."""
+
+    def load(self, given):
+        self.told = []
+        with mock.patch.dict(os.environ, SLURM_MIO_OVERRIDES=given if isinstance(given, str) else json.dumps(given)):
+            return settings.load.__wrapped__(lambda *w: self.told.append(" ".join(w)))
+
+    def test_only_what_is_named_changes(self):
+        ours = self.load("")
+        self.assertEqual((ours, self.told), (settings.load(), []))
+        new = self.load({"idle_seconds": 900, "warning_signal_risk": 1, "job_limit": {"pods": 2}, "galends_classes": ["large"], "gpu_type_class": {"h200": "xlarge"}, "labels": {"a": "b"}})
+        self.assertEqual(new, {**ours, "idle_seconds": 900, "warning_signal_risk": 1, "job_limit": {**ours["job_limit"], "pods": 2}, "galends_classes": ["large"],
+                               "gpu_type_class": {**ours["gpu_type_class"], "h200": "xlarge"}, "labels": {"a": "b"}})
+        self.assertEqual(len(self.told), 1)                         # the log says what is in use
+
+    def test_a_name_that_this_image_does_not_know(self):
+        self.assertEqual(self.load({"of_tomorrow": 1, "job_limit": {"disks": 1}}), self.load(""))
+        self.load({"of_tomorrow": 1, "job_limit": {"disks": 1}})
+        self.assertIn("of_tomorrow is not known here", self.told[1])
+        self.assertIn("job_limit.disks is not known here", self.told[2])
+
+    def test_what_cannot_be_used(self):
+        for given, says in (("{'idle_seconds': 900}", "not proper JSON"), ("[]", "JSON object"), ({"idle_seconds": "900"}, 'idle_seconds has to be a whole number from 0, and not "900"'),
+                            ({"idle_seconds": True}, "whole number"), ({"idle_seconds": 1.5}, "whole number"), ({"idle_seconds": -1}, "whole number"), ({"warning_signal_risk": None}, "a number"),
+                            ({"galends_classes": "large"}, "a list of names"), ({"job_limit": 2}, "a JSON object"), ({"job_limit": {"pods": "2"}}, "job_limit.pods has to be"),
+                            ({"job_env": {"A": 1}}, "job_env.A has to be a text")):
+            with self.subTest(given), self.assertRaises(settings.Wrong) as e:
+                self.load(given)
+            self.assertIn(says, str(e.exception))
+
+    def test_the_user_hears_what_is_wrong(self):
+        told = []
+        with mock.patch.object(head, "Head", side_effect=settings.Wrong("SETTINGS is wrong")), mock.patch.object(head, "tell_user", told.append), mock.patch.object(head, "log"):
+            self.assertEqual(head.main(), head.AGAIN)
+        self.assertEqual(told, ["SETTINGS is wrong"])
+
+
 class Manifest(unittest.TestCase):
     """client/head.json, with the names filled in as client/slurm-mio does it."""
 
@@ -82,9 +121,11 @@ class Manifest(unittest.TestCase):
                 prefix = name.upper().replace("-", "_")
                 self.assertFalse(prefix.startswith("SLURM"), f"the Service {name} would give {prefix}_SERVICE_HOST")
 
+    def pod(self, cluster="slurm-mio"):
+        return next(i for i in self.items(cluster) if i["kind"] == "Pod")["spec"]
+
     def containers(self, cluster="slurm-mio"):
-        deployment = next(i for i in self.items(cluster) if i["kind"] == "Deployment")
-        return {c["name"]: c for c in deployment["spec"]["template"]["spec"]["containers"]}
+        return {c["name"]: c for c in self.pod(cluster)["containers"]}
 
     def env(self, container, cluster="slurm-mio"):
         return {e["name"]: e.get("value") for e in self.containers(cluster)[container]["env"]}
@@ -98,6 +139,36 @@ class Manifest(unittest.TestCase):
         for name in ("shell", "slurmctld"):
             self.assertIn("/run/slurmctld", [m["mountPath"] for m in self.containers()[name]["volumeMounts"]])
         self.assertEqual(self.env("shell")["SLURM_CONF"], head.SHARED + "/conf/slurm.conf")
+
+    def test_the_shell_gets_the_slurm_of_the_controllers_image(self):
+        """The head copies it for the shell as for the pods of jobs. slurmctld has it in its image, and needs no volume."""
+        (init,), shell, slurmctld = self.pod()["initContainers"], self.containers()["shell"], self.containers()["slurmctld"]
+        jobs = pods.bring_slurm("@HEAD_IMAGE@", init["resources"])
+        self.assertEqual(init, jobs)
+        self.assertEqual((init["image"], self.env("slurmctld")["SLURM_MIO_HEAD_IMAGE"]), (slurmctld["image"],) * 2)
+        self.assertIn({"name": "slurm", "mountPath": pods.SLURM, "readOnly": True}, shell["volumeMounts"])
+        self.assertNotIn("slurm", [m["name"] for m in slurmctld["volumeMounts"]])
+        self.assertIn({"name": "slurm", "emptyDir": {}}, self.pod()["volumes"])
+
+    def test_the_controller_mounts_what_the_webhook_gives_only_to_the_first_container(self):
+        """By the names that the webhook's volumes have. They are not in the manifest, so only a bare pod may name them."""
+        self.assertEqual(self.pod()["containers"][0]["name"], "shell")
+        mounts, own = {m["mountPath"]: m for m in self.containers()["slurmctld"]["volumeMounts"]}, [v["name"] for v in self.pod()["volumes"]]
+        for path, name in (("/home/@USER@", "course-workspace"), ("/home/@USER@/private", "home"), ("/opt/k8s-support", "support")):
+            self.assertEqual(mounts[path]["name"], name)
+            self.assertNotIn(name, own)
+        self.assertEqual(mounts["/home/@USER@"]["subPath"], "home/@USER@")
+        self.assertEqual(self.env("slurmctld")["HOME"], "/home/@USER@")
+
+    def test_the_pod_of_the_head_does_not_end_by_itself(self):
+        """The webhook would give it 6 hours. And a container that ends has to come back."""
+        self.assertEqual((self.pod()["activeDeadlineSeconds"], self.pod()["restartPolicy"]), (pods.LONGEST, "Always"))
+
+    def test_one_place_for_slurm(self):
+        """Where it is built to be, where the image has it, and where the client says that it is."""
+        for path, pattern in (("client/client.conf", r"(?m)^SLURM=(\S+)$"), ("recipe/build-slurm.sh", r"(?m)^PREFIX=(\S+)$"), ("recipe/Dockerfile.head", r"(?m)^COPY --from=slurm /out/slurm (\S+)/$")):
+            with self.subTest(path), open(f"{TOP}/{path}") as f:
+                self.assertEqual(re.search(pattern, f.read()).group(1), pods.SLURM)
 
     def test_the_shell_has_no_variables_of_ours_that_jobs_would_get(self):
         """A job gets the environment of the shell, and SLURM_MIO_* there would take the place of the job pod's own."""

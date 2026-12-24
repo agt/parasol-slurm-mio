@@ -1,14 +1,18 @@
 """The broker, with a Slurm and a Kubernetes that live in this file."""
 import copy
+import os
 import re
+import subprocess
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 from slurm_mio import broker, conf, pods, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
-CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image", "slurm": "/opt/k8s-support/slurm"}
+CLUSTER = {"name": "slurm-mio", "service": "svc-slurm-mio", "workspace": "ORG_A", "namespace": "u", "user": "u", "data": "/home/u/private/.slurm-mio", "job_prefix": "slurm", "version": "1", "image": "shell-image", "slurm": pods.SLURM, "slurm_image": "head-image"}
 
 
 def n(value):
@@ -55,6 +59,8 @@ class FakeSlurm:
         self.log.append(" ".join((tool,) + words))
         if words[0] == "show":
             return "" if words[2] in self.jobs else "slurm_load_jobs error: Invalid job id specified"
+        if tool == "scancel" and len(words) == 1:
+            self.jobs[words[0]]["job_state"] = ["CANCELLED"]
         if words[0] == "delete":
             self.nodes.pop(words[1].partition("=")[2], None)
         if words[0] == "hold":
@@ -283,6 +289,16 @@ class Life(World):
         self.rounds(4)
         self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
 
+    def test_slurm_cannot_be_copied_into_the_pod(self):
+        """The job's container then never starts. The webhook's init container, which comes with ours, was well."""
+        self.slurm.job(1000)
+        self.rounds()
+        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"name": "job", "state": {"waiting": {"reason": "PodInitializing"}}}], "initContainerStatuses": [
+            {"name": "init", "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
+            {"name": "slurm", "state": {"terminated": {"reason": "Error", "exitCode": 1, "message": "cp: No space left on device"}}}]}
+        self.rounds(3)
+        self.assertIn("Pod 0 could not be made ready: slurm ended with Error, exit code 1: cp: No space left on device", "\n".join(self.messages))
+
     def test_out_of_memory(self):
         self.start(requeue=True)
         self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}
@@ -347,6 +363,36 @@ class Life(World):
             self.rounds(broker.MUTE + 5)
         self.assertTrue(self.slurm.jobs["1000"]["hold"])
         self.assertIn("Given up after 3 tries", self.slurm.jobs["1000"]["admin_comment"])
+
+    def ends_and_says(self, text):
+        """A typed srun or salloc would wait for ever, without a word."""
+        job, log = self.slurm.jobs["1000"], [w for w in self.slurm.log if w.split()[1] in ("notify", "hold") or w.startswith("scancel")]
+        self.assertEqual((job["hold"], job["job_state"]), (False, ["CANCELLED"]))
+        self.assertIn(text, job["admin_comment"])
+        self.assertNotIn("release it", job["admin_comment"])
+        self.assertEqual(log, ["scontrol notify 1000 " + job["admin_comment"], "scancel 1000"])     # once, and in this order
+
+    def test_a_typed_job_that_is_too_large(self):
+        self.slurm.job(1000, batch_flag=False, flags=[], node_count=n(5), tasks=n(5))
+        self.rounds(3)
+        self.ends_and_says("Refused: it asks for 5 pods")
+        self.assertEqual(self.kube.jobs, {})
+
+    def test_a_typed_job_that_kubernetes_refuses(self):
+        self.kube.refusal = 'admission webhook "x" denied the request: no'
+        self.slurm.job(1000, batch_flag=False)
+        self.rounds(3)
+        self.ends_and_says("denied the request: no")
+
+    def test_a_typed_job_whose_pods_never_register(self):
+        self.slurm.job(1000, batch_flag=False)
+        for t in range(1, 4):
+            self.rounds(2)
+            for p in self.kube.pods:
+                p["status"]["phase"] = "Running"
+            self.rounds(broker.MUTE + 5)
+        self.ends_and_says("Given up after 3 tries")
+        self.assertEqual(self.kube.deleted, ["slurm-1000-t1", "slurm-1000-t2", "slurm-1000-t3"])
 
     def test_an_array(self):
         self.slurm.job(2000, array_job_id=n(2000), array_task_string="1-5%2", array_max_tasks=n(2))
@@ -718,9 +764,61 @@ class Manifest(unittest.TestCase):
         r = self.resources({"share": "1"})
         self.assertEqual((r["limits"], r["requests"]), ({"cpu": "3", "memory": "8292Mi"}, {"cpu": "1500m", "memory": "4146Mi"}))
 
+    def start_pod(self, home, ls="", **env):
+        """Run the container's command without tini and initenv, with an "ls" that also does what is given. Its last words go to home/last-words."""
+        data = home + "/private/.slurm-mio"
+        with mock.patch.dict(CLUSTER, data=data):
+            command = self.make()["spec"]["template"]["spec"]["containers"][0]["command"][3:]
+        self.assertEqual(command[0], "/bin/bash")
+        os.makedirs(home + "/bin")
+        with open(home + "/bin/ls", "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" >> {home}/asked\n{ls}\n')
+            os.fchmod(f.fileno(), 0o755)
+        command = [word.replace("/dev/termination-log", home + "/last-words") for word in command]
+        return subprocess.run(command, env={"PATH": home + "/bin:/usr/bin:/bin", "SLURM_MIO_DATA": data, **env}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    def test_a_machine_that_does_not_see_the_script_yet(self):
+        """NFS says for a while that a directory does not exist, if it was looked for before. Reading the one above it helps."""
+        with tempfile.TemporaryDirectory() as home:
+            job = home + "/private/.slurm-mio/job/1"
+            seen = f"mkdir -p {job}; echo 'echo \"it runs: $0\"; exit 3' > {job}/node-entry.sh"
+            r = self.start_pod(home, f"[[ $* != '{home}/private '* ]] || {{ {seen}; }}")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (3, f"it runs: {job}/node-entry.sh\n", ""))
+            with open(home + "/asked") as f:
+                self.assertEqual(len(f.readlines()), 1)             # and at once
+
+    def test_a_script_that_never_comes(self):
+        with tempfile.TemporaryDirectory() as home:
+            r = self.start_pod(home, SECONDS="88")                  # bash counts on from there
+            self.assertEqual(r.returncode, 1)
+            with open(home + "/last-words") as f:
+                self.assertRegex(f.read(), "^this machine does not see /.*/job/1/node-entry.sh, which the head")
+            with open(home + "/asked") as f:
+                self.assertIn(len(f.readlines()), (1, 2, 3))
+
     def test_the_pods_look_for_slurm_where_the_head_has_it(self):
         env = {e["name"]: e["value"] for e in self.make()["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env["SLURM_MIO_PREFIX"], CLUSTER["slurm"])
+
+    def test_the_pods_bring_slurm_from_the_image_of_the_head(self):
+        """A new version of the image then never meets a head that runs with the old one."""
+        for marks, more in ({}, {}), ({}, {"gpus": 2}), ({"share": "1"}, {}):
+            with self.subTest(marks=marks, more=more):
+                spec = self.make(marks, **more)["spec"]["template"]["spec"]
+                (init,), (job,) = spec["initContainers"], spec["containers"]
+                self.assertEqual(init["image"], "head-image")
+                self.assertIn({"name": "slurm", "emptyDir": {}}, spec["volumes"])
+                self.assertIn({"name": "slurm", "mountPath": CLUSTER["slurm"], "readOnly": True}, job["volumeMounts"])
+                self.assertEqual([m["name"] for m in init["volumeMounts"]], ["slurm"])
+                # No GPU for it, and else the same: the pod asks for nothing more, and stays Guaranteed
+                for kind in ("requests", "limits"):
+                    self.assertEqual(init["resources"][kind], {k: job["resources"][kind][k] for k in ("cpu", "memory")})
+
+    def test_a_slurm_in_the_workspace_is_not_copied(self):
+        with mock.patch.dict(CLUSTER, slurm="/home/u/slurm", slurm_image=""):
+            spec = self.make()["spec"]["template"]["spec"]
+        self.assertNotIn("initContainers", spec)
+        self.assertNotIn("slurm", [v["name"] for v in spec["volumes"]])
 
     def test_workspace_class_type_priority(self):
         m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
@@ -739,7 +837,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(gpu_class(gpu_type="l40s"), "large")
         self.assertEqual(gpu_class({"class": "xlarge"}, gpu_type="l40s"), "xlarge")      # what the user said counts more
         self.assertIsNone(gpu_class(gpu_type="1080ti"))                                  # the webhook's default, small
-        self.assertIsNone(gpu_class())
+
+    def test_a_job_with_just_a_number_of_gpus_gets_the_default_class(self):
+        for default in "small", "medium":
+            with self.subTest(default), mock.patch.object(settings, "load", return_value={**settings.load(), "default_gpu_class": default}):
+                self.assertEqual(self.make(gpus=1)["spec"]["template"]["metadata"]["labels"]["gpu-class"], default)
+                self.assertNotIn("gpu-class", self.make()["spec"]["template"]["metadata"]["labels"])
 
     def test_a_pod_without_gpus_sees_none(self):
         def env(**more):

@@ -16,7 +16,7 @@ class Base(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.home, self.data = home.name, home.name + "/private/.slurm-mio"
         env = {"HOME": home.name, "USER": "u", "SLURM_MIO_CLUSTER": "c", "SLURM_MIO_WORKSPACE": "ORG_A", "SLURM_MIO_NAMESPACE": "u", "SLURM_MIO_SERVICE": "svc-c",
-               "SLURM_MIO_IMAGE": "img", "POD_NAME": "c-head-1"}
+               "SLURM_MIO_IMAGE": "img", "POD_NAME": "c-head", "POD_UID": "uid-1"}
         for patch in (mock.patch.dict(os.environ, env), mock.patch.object(head, "SHARED", home.name + "/run"), mock.patch.object(head, "LOCAL", home.name + "/local"),
                       contextlib.redirect_stdout(io.StringIO())):
             patch.__enter__()
@@ -59,6 +59,21 @@ class Files(Base):
         self.assertEqual(os.stat(head.SHARED + "/conf").st_mode & 0o777, 0o700)         # it has the key
 
 
+    def test_one_name_for_the_user(self):
+        """Some machines have a line of their own for the uid, before the user's and with the group 0. slurmctld would take that."""
+        root, theirs, ours = "root:x:0:0:root:/root:/bin/bash\n", "108:x:108:0:108 user:/:/sbin/nologin\n", "u:x:108:1000:u:/home/u:/bin/bash\n"
+        path = self.home + "/passwd.wrap"
+        with mock.patch.dict(os.environ, NSS_WRAPPER_PASSWD=path), mock.patch.object(head.os, "getuid", lambda: 108):
+            for before, after in ((root + theirs + ours, root + ours), (root + ours, root + ours), (root + theirs, root + theirs)):     # a name with the group 0 is better than none
+                with open(path, "w") as f:
+                    f.write(before)
+                self.head.one_name()
+                with open(path) as f:
+                    self.assertEqual(f.read(), after)
+            os.remove(path)
+            self.head.one_name()
+
+
 class Start(Base):
     """What stops a head at once, with a reason for the user."""
 
@@ -76,10 +91,10 @@ class Start(Base):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_a_webhook_that_serves_only_one_container(self):
+    def test_a_container_without_the_directories(self):
         self.slurm()
         self.assertEqual(self.run_head(), head.AGAIN)
-        self.assertIn("The webhook has to give both containers", self.told[0])
+        self.assertIn("The manifest has to mount the user's directories", self.told[0])
 
     def test_slurmctld_is_killed_while_it_starts(self):
         """Then it is started again at once. Kubernetes would wait, longer each time."""
@@ -134,16 +149,51 @@ class End(Base):
         self.head.seen = time.time() - 60                           # the broker has had no complete look for a minute: nobody knows
         self.assertLess(self.head.idle(), 5)
 
+    def close(self, jobs=(), deleted="", busy=0):
+        """Returns whether new jobs are taken after it, and what was asked for, in turn."""
+        asked = []
+        self.head.seen, self.head.busy = time.time(), busy
+        self.head.kube, self.head.stopping = mock.Mock(), mock.Mock()
+        self.head.kube.delete_pod.side_effect = lambda *a: asked.append(a) or self.answer(deleted)
+        with mock.patch.object(head.slurm, "open_partition", lambda name, is_open=True: asked.append((name, is_open))), \
+                mock.patch.object(head.slurm, "show", lambda what: asked.append(what) or [{"job_state": [s]} for s in self.answer(jobs)]):
+            self.head.close()
+        return [a for a in asked if a[0] == "batch"][-1][1], asked
+
+    def answer(self, what):
+        if isinstance(what, Exception):
+            raise what
+        return what
+
     def test_close(self):
-        self.head.kube = mock.Mock()
-        for answer in {"return_value": ""}, {"return_value": "deployments is forbidden"}, {"side_effect": head.kube.Trouble("no answer")}:
-            with self.subTest(answer):
-                self.head.busy = 0
-                self.head.kube.scale = mock.Mock(**answer)
-                self.head.close()
-                self.head.kube.scale.assert_called_once_with("c-head", 0)
-                self.assertFalse(self.head.stopping.is_set())       # Kubernetes sends TERM. Until then, or if it refuses, all goes on
-                self.assertGreater(self.head.busy, 0)
+        """No job is taken from before the look for one, because after the pod nobody would bring another one."""
+        self.assertEqual(self.close(["COMPLETED", "COMPLETING"]), (False, [("batch", False), "job", ("c-head", "uid-1")]))
+        self.assertTrue(self.head.closing)                          # until TERM comes
+
+    def test_a_job_has_just_come(self):
+        self.assertEqual(self.close(["PENDING"]), (True, [("batch", False), "job", ("batch", True)]))
+        self.assertFalse(self.head.closing)
+        self.assertGreater(self.head.busy, 0)
+
+    def test_somebody_has_just_opened_the_shell(self):
+        with open(head.SHARED + "/in-use", "w"):
+            pass
+        self.assertEqual(self.close(), (True, [("batch", False), ("batch", True)]))
+
+    def test_kubernetes_refuses(self):
+        """Then all goes on, and it does not ask again at once."""
+        self.assertTrue(self.close(deleted="pods is forbidden")[0])
+        self.assertFalse(self.head.closing)
+        self.assertGreater(self.head.busy, 0)
+
+    def test_no_answer(self):
+        """The pod may be deleted all the same. So no job is taken, and it asks again, until it is clear that this pod stays."""
+        for trouble in {"deleted": head.kube.Trouble("no answer")}, {"jobs": head.slurm.Away("no answer")}:
+            with self.subTest(trouble):
+                self.assertFalse(self.close(**trouble)[0])
+                self.assertTrue(self.head.closing)
+        self.assertTrue(self.close(["RUNNING"])[0])
+        self.assertFalse(self.head.closing)
 
     def leave(self, jobs):
         with mock.patch.object(head.slurm, "show", mock.Mock(**({"side_effect": jobs} if isinstance(jobs, Exception) else {"return_value": [{"job_state": [s]} for s in jobs]}))):
@@ -154,31 +204,6 @@ class End(Base):
         self.assertEqual(self.leave(["RUNNING", "COMPLETED"]), "ORG_A\n")
         self.assertEqual(self.leave(head.slurm.Away("no answer")), "ORG_A\n")
         self.assertEqual(self.leave(["COMPLETED"]), "")
-
-    def test_a_job_that_comes_while_it_closes_gets_a_new_head(self):
-        """Somebody has typed sbatch in the shell in just that moment."""
-        lost = head.kube.Trouble("no answer")
-        for answer, by_itself, jobs, asked in (("", True, ["PENDING"], [1]), ("", True, ["COMPLETED"], []), ("", True, head.slurm.Away("no answer"), [1]),
-                                               (lost, True, ["PENDING"], [1]),                      # it may have been done all the same
-                                               ("forbidden", True, ["PENDING"], []),                # then somebody else has ended it
-                                               ("", False, ["PENDING"], [])):                       # slurm-mio --stop, or kubectl, or a machine that is emptied
-            with self.subTest(answer=answer, by_itself=by_itself, jobs=jobs):
-                self.head.closing = False
-                self.head.kube = mock.Mock()
-                self.head.kube.scale.side_effect = [answer]
-                if by_itself:
-                    self.head.close()
-                self.head.kube.scale = mock.Mock(return_value="")
-                with mock.patch.object(self.head, "stop_slurmctld") as stop:
-                    self.head.kube.scale.side_effect = lambda *_: stop.assert_called_once() or ""   # or a job could still come after the look
-                    self.leave(jobs)
-                self.assertEqual([c.args for c in self.head.kube.scale.call_args_list], [("c-head", n) for n in asked])
-
-    def test_it_ends_also_when_there_can_be_no_new_head(self):
-        self.head.closing = True
-        for answer in {"return_value": "forbidden"}, {"side_effect": head.kube.Trouble("no answer")}:
-            self.head.kube = mock.Mock(scale=mock.Mock(**answer))
-            self.assertEqual(self.leave(["PENDING"]), "ORG_A\n")
 
     def test_a_job_that_is_being_cleared_away_is_over(self):
         self.assertEqual(self.leave(["COMPLETING"]), "")

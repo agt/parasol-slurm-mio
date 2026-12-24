@@ -60,6 +60,11 @@ def last_words(pod):
     if pod is None:
         return "Pod lost: it was deleted, or its machine is gone"
     ended = ((pod["status"].get("containerStatuses") or [{}])[0].get("state") or {}).get("terminated") or {}
+    for c in pod["status"].get("initContainerStatuses") or []:      # one that fails keeps the job's container from starting
+        failed = (c.get("state") or {}).get("terminated") or {}
+        if failed.get("exitCode"):
+            message = " ".join((failed.get("message") or "").split())[-300:]
+            return f"Pod {index_of(pod)} could not be made ready: {c['name']} ended with {failed.get('reason')}, exit code {failed['exitCode']}{message and ': ' + message}"
     why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
     if why == "OOMKilled":
         return f"Out of memory: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}. Ask for more with --mem"
@@ -144,7 +149,19 @@ class Broker:
         self.update(f"jobid={sid}", f"admincomment={text}")
         self.log(f"job {sid}: {text}")
 
-    def hold(self, sid, text):
+    def tell(self, job, sid, text):
+        """On the terminal of a typed srun or salloc."""
+        if not job["batch_flag"]:
+            self.slurm.command("notify", sid, text)
+
+    def hold(self, job, sid, text):
+        """This job does not start as it is. A typed srun or salloc has somebody waiting before it who would see nothing: it ends, and says why."""
+        if not job["batch_flag"]:
+            self.log(f"job {sid} cancelled: {text}")
+            self.update(f"jobid={sid}", f"admincomment={text}")
+            self.tell(job, sid, text)
+            self.slurm.command(sid, tool="scancel")
+            return
         self.log(f"job {sid} held: {text}")
         self.slurm.command("hold", sid)
         self.update(f"jobid={sid}", f"admincomment={text}. Held: change it (scontrol update) and release it, or cancel it")
@@ -420,7 +437,7 @@ class Broker:
         if manifest:
             self.drop(gang, f"job {sid} gave it back")
         if final or give_up:
-            self.hold(sid, text if final else f"Given up after {bad} tries: {why}")
+            self.hold(job, sid, text if final else f"Given up after {bad} tries: {why}")
         elif fault and job["hold"]:
             self.slurm.command("release", sid)                  # Slurm itself holds a job whose constraints no node meets
 
@@ -465,7 +482,7 @@ class Broker:
         terms = self.terms(job, shape, marks)
         booked = bool(terms and terms.mode != galends.ON_DEMAND)
         if text := self.too_big(job, shape, terms):
-            self.hold(whole, "Refused: " + text)
+            self.hold(job, whole, "Refused: " + text)
             return
         serial = int(marks.get("serial", 0)) + 1
         own = marks.get("user", job["features"] or "")
@@ -495,7 +512,7 @@ class Broker:
             self.log(f"job {sid} [{(job['submit_line'] or '')[:110]}] -> {gang}: {shape} {refusal}")
             if refusal:
                 self.update(f"jobid={sid}", marks_text(job, "-", serial, 0, own))
-                self.hold(sid, "Kubernetes refuses the job: " + refusal)
+                self.hold(job, sid, "Kubernetes refuses the job: " + refusal)
                 continue
             self.live.add(gang)
             self.in_array[array] = self.in_array.get(array, 0) + 1

@@ -12,21 +12,26 @@
 #                                 but only if it has no jobs and nobody is in its shell
 #
 # The head is one pod with two containers: "slurmctld" has the controller and
-# the broker, "shell" is for the user (head.json). A Deployment keeps it alive.
+# the broker, "shell" is for the user (head.json). Kubernetes starts a container
+# again that ends, but not a pod that is lost: the next call of this script does.
 #
 # client.conf beside it sets
 #   CLUSTER      name of the user's Slurm; the names of the objects in MANIFEST are made from it
 #   MANIFEST     the Kubernetes objects, with @NAMES@ to fill in
 #   IMAGE        of the shell, if the user names none
-#   HEAD_IMAGE   of the controller
+#   HEAD_IMAGE   of the controller. Its Slurm is copied into the pods. In the repository it is @HEAD_IMAGE@, and in the client of a release the image of that release
 #   SLURM        where the pods have Slurm
 # and may set
+#   SETTINGS        what is to differ from head/slurm_mio/settings.json, as JSON: SETTINGS='{"idle_seconds": 900}'
+#                   It counts for each Slurm that this script starts from then on. It is no lock: users can change their own Slurm
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
 #   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
 #   user, NAMESPACE, WORKSPACES and PROC (for tests)
+# At its end it reads site.conf beside it, if there is one: the place for what a site changes, because an upgrade replaces client.conf
+# The manual page is slurm-mio.1
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE=""
+user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS=""
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -47,6 +52,7 @@ while [[ ${1:-} == -* ]]; do
     esac
     shift
 done
+[[ $HEAD_IMAGE != @* ]] || die "this copy of $name has no image yet. Take the client from a release (slurm-mio-client-TAG.tar.gz), or make one with recipe/client.sh"
 
 # The directory to start in: this one, if the pods have it. They show the workspace as the home directory
 directory=""
@@ -63,12 +69,15 @@ done
 # ---------------------------------------------------------------------------
 # The head
 # ---------------------------------------------------------------------------
-# What runs, or ran last: the number of heads that there should be, its workspace and its image
+# Whether there is a head, perhaps one that still starts: sets runs, its_workspace and its_image. One that is on its way out does not
+# count, and nor does one that Kubernetes has given up, because its machine was short of memory or was switched off
 look() {
-    local state
-    state=$(k get deployment "$head" --ignore-not-found \
-        -o jsonpath='{.spec.replicas}|{.spec.template.metadata.labels.dsmlp/course}|{.spec.template.spec.containers[?(@.name=="shell")].image}') || die "cannot reach Kubernetes"
-    IFS='|' read -r wanted its_workspace its_image <<< "$state"
+    local state gone phase
+    runs=""
+    state=$(k get pod "$head" --ignore-not-found \
+        -o jsonpath='{.metadata.deletionTimestamp}|{.status.phase}|{.metadata.labels.dsmlp/course}|{.spec.containers[?(@.name=="shell")].image}') || die "cannot reach Kubernetes"
+    IFS='|' read -r gone phase its_workspace its_image <<< "$state"
+    [[ -z $state || -n $gone || $phase == @(Failed|Succeeded) ]] || runs=1
 }
 
 # Set pod to the head that is ready, if there is one
@@ -81,33 +90,60 @@ ready_pod() {
     [[ -n $pod ]]
 }
 
+# The old pod has to be gone, because the new one has the same name. On a machine that does not answer it would stay for ever. Then it is
+# taken off the list. Should it still run there, the new head waits for the lock on the state directory (head.py)
+make_room() {
+    local until=$(( SECONDS + ${END_LIMIT:-75} ))
+    k delete pods -l "$labels" --field-selector=status.phase=Failed --wait=false > /dev/null 2>&1
+    while look; [[ -z $runs && -n $its_workspace ]]; do
+        if (( SECONDS >= until )); then
+            say "the machine of your last Slurm does not answer. Starting without it"
+            k delete pod "$head" --ignore-not-found --force --grace-period=0 > /dev/null 2>&1
+            return
+        fi
+        sleep 1
+    done
+}
+
+# Sets made, if the pod is ours and not one that somebody else has made at the same time
 create() {
-    local text error
+    local text error settings back='\' quote='"'
     text=$(<"$MANIFEST") || die "cannot read $MANIFEST"
     text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user} text=${text//@WORKSPACE@/$workspace}
     text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM} text=${text//@HEAD_COMMAND@/$HEAD_COMMAND}
-    # A second try, for when somebody else has just made the same
-    error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || error=$(k apply -f - <<< "$text" 2>&1 > /dev/null) || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
+    # JSON as a text in JSON. It comes last, so that nothing in it is taken for one of the names above. The quotes keep bash from giving "&" a meaning
+    settings=${SETTINGS//[$'\n\r\t']/ } settings=${settings//"$back"/"$back$back"} settings=${settings//"$quote"/"$back$quote"}
+    text=${text//@SETTINGS@/"$settings"}
+    # Not "apply", which would change a pod that somebody else has just made. The Services are there since the first time
+    for _ in 1 2; do
+        error=$(k create -f - <<< "$text" 2>&1 > /dev/null)
+        [[ $error == *"pods \"$head\" already exists"* ]] || made=1
+        error=$(grep -v '(AlreadyExists)' <<< "$error")
+        [[ -n $error ]] || break
+    done
+    [[ -z $error ]] || die "Kubernetes refuses to start your Slurm: $(head -n 3 <<< "$error")"
 }
 
 # Why there is no head yet. Sets why, hopeless if waiting does not help, and making while the machine still gets the pod ready,
 # which takes many minutes if it has to fetch the image. A pod of a try before may still be there, on its way out
 explain() {
-    local kind text gone="" waits=""
-    making=""
-    why=$(k get deployment "$head" -o jsonpath='{.status.conditions[?(@.type=="ReplicaFailure")].message}' 2>/dev/null) hopeless=$why
-    [[ -z $why ]] || return
+    local kind text gone="" waits="" words=""
+    making="" why="" hopeless=""
     while IFS='|' read -r kind text; do
         case $kind in
             pod)                gone=$text ;;
-            waits)              waits=$text
+            over)               [[ -z $gone && $text == Failed:* ]] && why="Kubernetes has given its pod up${text#Failed}" hopeless=1 ;;
+            waits)              waits=$text words=""
                                 [[ -z $gone && $text == *": "@(ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError)": "* ]] && why=$text hopeless=1
                                 [[ -z $gone && $text == *": "@(ContainerCreating|PodInitializing)": "* ]] && making=1 ;;
             # So often it has ended, and why. One that has run before comes back by itself
-            [2-9]|[1-9][0-9]*)  [[ -z $gone && -z $hopeless && -n $text && $waits == *": CrashLoopBackOff: "* ]] && why=$text hopeless=$made ;;
+            [2-9]|[1-9][0-9]*)  [[ -z $gone && -z $hopeless && -n $text && $waits == *": CrashLoopBackOff: "* ]] && why=$text hopeless=$made words=1 ;;
             place)              [[ -n $gone || -n $why ]] || why=$text ;;
+            ""|[01])            ;;
+            # Its last words can have several lines, and the reason is in the last one
+            *)                  [[ -z $words ]] || why=$kind${text:+|$text} ;;
         esac
-    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
+    done < <(k get pods -l "$labels" -o jsonpath='{range .items[*]}{"\npod|"}{.metadata.deletionTimestamp}{"\nover|"}{.status.phase}{": "}{.status.reason}{" "}{.status.message}{"\nplace|"}{.status.conditions[?(@.type=="PodScheduled")].message}{range .status.initContainerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{range .status.containerStatuses[*]}{"\nwaits|"}{.name}{": "}{.state.waiting.reason}{": "}{.state.waiting.message}{"\n"}{.restartCount}{"|"}{.lastState.terminated.message}{end}{end}{"\n"}' 2>/dev/null)
     [[ -z $making || -n $why ]] || why="a machine gets the pod ready. If it has not had the image ${image:-$its_image} before, it fetches that first, which can take many minutes"
 }
 
@@ -130,7 +166,7 @@ ask() {
 }
 
 close() {
-    k scale deployment "$head" --replicas=0 > /dev/null || exit
+    k delete pod "$head" --ignore-not-found --wait=false > /dev/null || exit
     k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
 }
 
@@ -142,13 +178,21 @@ give_way() {
     [[ -z $others ]] || die "$but You have a shell open there, or a program still runs in one. End that first, or close all of it with: $name --stop"
     say "closing your Slurm $1, because it has nothing to do"
     close
-    wanted=0
+    runs=""
+}
+
+begin_one() {
+    [[ -n $workspace ]] || die "you have no default workspace, and Slurm needs one. See \"workspace --list\", then name one: $name --workspace NAME"
+    image=${image:-$IMAGE}
+    [[ -t 2 ]] && say "starting your Slurm in the workspace $workspace"
+    [[ -z $its_workspace ]] || make_room
+    create
 }
 
 start() {
     local begin since told="" made=""
     look
-    if (( ${wanted:-0} )); then
+    if [[ -n $runs ]]; then
         if [[ -n $chosen && $workspace != "$its_workspace" ]]; then
             give_way "in the workspace $its_workspace" "in $workspace"
         else
@@ -158,19 +202,16 @@ start() {
             [[ -z $image || $image == "$its_image" ]] || give_way "with the image $its_image" "with $image"
         fi
     fi
+    [[ -n $runs ]] || begin_one
     begin=$SECONDS since=$SECONDS
-    if (( ! ${wanted:-0} )); then
-        [[ -n $workspace ]] || die "you have no default workspace, and Slurm needs one. See \"workspace --list\", then name one: $name --workspace NAME"
-        image=${image:-$IMAGE} made=1
-        [[ -t 2 ]] && say "starting your Slurm in the workspace $workspace"
-        create
-    fi
     until ready_pod; do
+        # One that was there may have closed in just this moment
+        [[ -n $made ]] || { look; [[ -n $runs ]] || { begin_one; begin=$SECONDS since=$SECONDS; }; }
         explain
         # The time in which an image is fetched does not count, up to a limit of its own
         [[ -z $making ]] || (( SECONDS - begin >= ${PULL_LIMIT:-1800} )) || since=$SECONDS
         if [[ -n $hopeless ]] || (( SECONDS - since >= ${START_LIMIT:-300} )); then
-            [[ -z $made ]] || k scale deployment "$head" --replicas=0 > /dev/null 2>&1
+            [[ -z $made ]] || k delete pod "$head" --ignore-not-found --wait=false > /dev/null 2>&1
             die "your Slurm does not start${why:+: $why}"
         fi
         [[ -z $why || $why == "$told" || -n $making && $(( SECONDS - begin )) -lt ${START_QUIET:-20} ]] || { say "waiting: $why"; told=$why; }
@@ -190,11 +231,15 @@ run() {
 # The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,
 # or an srun with its job and its GPUs. A second stream beside it says every 20 seconds that this side is still here. When
 # that ends without a word, or is silent for 90 seconds, all of the session gets a HUP. tmux and nohup survive that, as usual.
-# "end" says that the first stream has ended. If the command has not, only the stream was broken, and it gets a HUP, too
+# "end" says that the first stream has ended. If the command has not, only the stream was broken, and it gets a HUP, too.
+# The image may have no pkill, so bash looks in /proc for the session of each process
 run_while_here() {
     local rc beat beater left="" pid
     exec {beat}> >(k exec -i -c shell "$pod" -- /bin/bash -c \
-        'while read -r -t 90 word && [[ $word != end ]]; do :; done; read -r sid < "/tmp/session.$1"; [[ $word != end ]] || kill -0 "$sid" || exit; pkill -HUP -s "$sid"' slurm-mio "$session" > /dev/null 2>&1)
+        'while read -r -t 90 word && [[ $word != end ]]; do :; done; read -r sid < "/tmp/session.$1" || exit; [[ $word != end ]] || kill -0 "$sid" || exit
+        all=()
+        for p in /proc/[0-9]*; do s=""; read -r -d "" s < "$p/stat"; set -- ${s##*) }; [[ ${4:-} != "$sid" ]] || all+=("${p##*/}"); done
+        kill -HUP "${all[@]}"' slurm-mio "$session" > /dev/null 2>&1)
     ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
     beater=$!
     # In the background, so that a signal to this script counts at once. It means that this side goes
@@ -211,8 +256,8 @@ session=$$.$RANDOM$RANDOM
 
 if [[ -n $stop ]]; then
     look
-    (( ${wanted:-0} )) || { say "your Slurm does not run"; exit 0; }
-    ask || die "your Slurm does not answer, so nobody knows whether it has jobs. To close it all the same: kubectl scale deployment $head --replicas=0"
+    [[ -n $runs ]] || { say "your Slurm does not run"; exit 0; }
+    ask || die "your Slurm does not answer, so nobody knows whether it has jobs. To close it all the same: kubectl delete pod $head"
     [[ -z $jobs ]] || die "your Slurm has jobs: $jobs. Cancel them first, or wait for their end"
     close
     exit

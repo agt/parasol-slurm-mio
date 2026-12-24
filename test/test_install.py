@@ -75,12 +75,13 @@ class Install(unittest.TestCase):
         look = ("import json; from slurm_mio import head, pods, shape, conf; h = head.Head(); s = shape.Shape(1, 1, 1024, 0, \"\"); "
                 "print(json.dumps([h.cluster, head.__file__, h.right_place(), pods.job_manifest(\"g\", \"5\", s, {}, h.cluster, h.settings, [])]))")
         env = {"HOME": self.root, "USER": "u", "SLURM_PREFIX": self.here(conf["SLURM"]), "SLURM_MIO_CLUSTER": conf["CLUSTER"], "SLURM_MIO_WORKSPACE": "ORG_A",
-               "SLURM_MIO_NAMESPACE": "u", "SLURM_MIO_SERVICE": "s", "SLURM_MIO_IMAGE": "img"}
+               "SLURM_MIO_NAMESPACE": "u", "SLURM_MIO_SERVICE": "s", "SLURM_MIO_IMAGE": "img", "SLURM_MIO_HEAD_IMAGE": "img"}
         r = subprocess.run(["bash", "-c", text.replace("-m slurm_mio.head", f"-c '{look}'")], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         cluster, file, trouble, manifest = json.loads(r.stdout)
         self.assertEqual((file, trouble), (self.run_dir + "/head/slurm_mio/head.py", ""))
         self.assertEqual((cluster["data"], cluster["job_prefix"]), (self.run_dir + "/data", conf["CLUSTER"]))
+        self.assertNotIn("initContainers", manifest["spec"]["template"]["spec"])    # the pods see it in the workspace
         job = manifest["spec"]["template"]["spec"]["containers"][0]
         variables = {e["name"]: e["value"] for e in job["env"]}
         self.assertEqual((variables["SLURM_MIO_PREFIX"], variables["SLURM_MIO_DATA"]), (self.here(conf["SLURM"]), self.run_dir + "/data"))
@@ -100,11 +101,11 @@ class Install(unittest.TestCase):
         for cwd, said in ((self.root + "/src", "/login/src"), (self.dir + "/login", "/login")):
             r = self.client("pwd", cwd=cwd)
             self.assertEqual((r.returncode, r.stdout), (0, self.dir + said + "\n"), r.stderr)
-        with open(self.dir + "/fake/deployment") as f:
-            deployment = json.load(f)
-        self.assertNotRegex(json.dumps(deployment), "@[A-Z_]+@")
-        self.assertEqual(deployment["spec"]["template"]["metadata"]["labels"]["dsmlp/course"], "ORG_A")
-        head = next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "slurmctld")
+        with open(self.dir + "/fake/head") as f:
+            pod = json.load(f)
+        self.assertNotRegex(json.dumps(pod), "@[A-Z_]+@")
+        self.assertEqual(pod["metadata"]["labels"]["dsmlp/course"], "ORG_A")
+        head = next(c for c in pod["spec"]["containers"] if c["name"] == "slurmctld")
         self.assertEqual(head["command"][-1], "/home/u/slurm-mio-runtime/bin/slurm-mio-head")
         self.assertEqual(next(e["value"] for e in head["env"] if e["name"] == "SLURM_PREFIX"), conf["SLURM"])
         for args, cwd in (([], self.dir + "/fs/ORG_B/home/u"), (["-w", "ORG_B"], self.dir)):

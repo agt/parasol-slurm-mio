@@ -18,9 +18,10 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (153), 45 seconds
-test/run.sh test_rules test_prolog test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
+test/run.sh                                                             # all unit tests (195), 50 seconds
+test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
+test/run.sh test_package                                                # the packages of the client, and its manual page
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
 test/run.sh -k workspace                                                # by part of the name (case-sensitive)
@@ -29,10 +30,10 @@ test/run.sh -k workspace                                                # by par
 `test/run.sh` sets `PYTHONPATH=head` and runs `python3 -m unittest` in `test/`. Only the standard library is used.
 `test_rules.py` needs a `lua5.4` or `lua5.3` and is skipped without one. `test_client.py` takes nearly all the time: it
 runs real processes on real clocks. The four tests of `test_settings.SameAsLaunchSh` are skipped unless a working copy of
-`launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. There is no CI and no linter or formatter configuration. Lines run to
+`launch-sh` is at `../launch-sh` or `$LAUNCH_SH`. No CI runs the tests, and there is no linter or formatter configuration. Lines run to
 about 200 characters; do not reformat.
 
-To use it on the real cluster as a user would, from `dsmlp-login`, but without the two images, with the repository checked out in a workspace:
+To use it on the real cluster as a user would, from `dsmlp-login`, but without the image, with the repository checked out in a workspace:
 
 ```sh
 test/live/install.sh [--slurm TREE | --build] [DIR]    # DIR: slurm-mio-runtime in the home directory of the workspace
@@ -65,26 +66,28 @@ Slurm itself (`recipe/README.md`, which also has the steps for a new Slurm versi
 
 ```sh
 bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out   # only on Ubuntu 20.04 (glibc 2.31); 3 GB local disk
-docker build -t slurm-tree:26.11.1 recipe                          # the tree for /opt/k8s-support/slurm, in all pods
-docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, from the top of the repository
+docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, with that Slurm, from the top of the repository
+recipe/build-client.sh --image ghcr.io/agt/slurm-head:26.11.1      # the client for the login node, as dist/*.deb and dist/*.zip, in a second
 ```
 
-Neither Dockerfile has been run yet.
+The image has run in a head pod on PARASOL (26.11.1-rc2, 24 December).
+`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed, and then a release with the client, whose `client.conf` names that image (`recipe/client.sh`,
+and `recipe/build-client.sh` for the Debian package and the zip file). The release also has the sources of the image's Slurm, from the stage `sources` of `Dockerfile.head`.
 
 ## Where the code runs
 
 | Where | What | May use |
 |---|---|---|
 | Login node | `client/slurm-mio`, with `client.conf` and the manifest `head.json` | bash and kubectl |
-| Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, with `/opt/k8s-support/slurm` |
-| Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/k8s-support/slurm`, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
-| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools. Slurm comes from where the head has it (`SLURM_MIO_PREFIX`, else `/opt/k8s-support/slurm`) or the image |
+| Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, which may lack `ps`, `pgrep` and `pkill`, with `/opt/slurm-mio/slurm` from the init container: Slurm, and `kubectl` in its `bin` |
+| Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/slurm-mio/slurm`, both in the image, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
+| Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh` | any image that the user names: bash and the usual small tools, but not `ps`, `pgrep`, `pkill`, `hostname` and `env --default-signal`, which some images lack. Slurm comes from the init container `slurm`, at the same place as in the head (`SLURM_MIO_PREFIX`) |
 
 The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported functions do not reach them.
 
 ## How a job goes
 
-1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. A head with
+1. `client/slurm-mio` finds the workspace, and makes the head's pod if there is none, or in the place of one that Kubernetes has given up. A head with
    another workspace or image is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
    stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
@@ -116,7 +119,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 8. `head.py` holds the lock `$DATA/lock` (Kubernetes alone cannot ensure one head), puts back missing state files from
    their `.new` or `.old` copies (without `job_state`, slurmctld would delete every batch script), writes `slurm.conf` and
    the rules, copies the job scripts to `$DATA/job/VERSION/`, runs `slurmctld` and restarts it. When nothing has been going
-   on for `idle_seconds`, it sets the Deployment to no pods.
+   on for `idle_seconds`, it deletes its own pod.
 
 ## What must stay true
 
@@ -128,6 +131,8 @@ found is fixed together with the test that shows it.
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
+- **A job that cannot start is held only if nobody waits for it.** A typed `srun` or `salloc` (`batch_flag` is false) prints nothing about a hold and would wait
+  for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
   only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
@@ -139,9 +144,13 @@ found is fixed together with the test that shows it.
 - **The two containers fail apart.** A program in the shell that takes too much memory must not end `slurmctld`, and the
   shell goes on when `slurmctld` ends. So nothing of ours that jobs need may run in the shell's container, and the pod has
   no `shareProcessNamespace`: `pkill -u $USER` in the shell would reach `slurmctld`.
-- **A job that comes while the head closes gets a new head.** The head closes when there is no job and nobody in the shell,
-  but somebody can type `slurm-mio sbatch` in just that moment. So `leave` looks again, and asks for a pod if there is a job.
-  It does so only if the head wanted to close by itself (`closing`): after `--stop` nobody wants another one.
+- **Nothing brings the head's pod back but the next `slurm-mio`.** It is a bare pod, because a change of the webhook takes time: as
+  long as that serves only the first container, `slurmctld` has to mount the webhook's volumes by their names, and Kubernetes
+  allows that only in a bare pod. The manifest gives it a `HOME` and a deadline, too. `create`, not `apply`, makes it, so of
+  several clients at once one wins. The name is always the same, so `make_room` first sees to it that the old pod is gone.
+- **No job is accepted by a head that closes.** Nobody would make another head for it. So `close` sets partition `batch` to `DRAIN`
+  before it looks for the last time, and Slurm refuses the job with a message. After an answer that did not come it stays so,
+  because the pod may be deleted all the same.
 - **The rules see only the controller's container.** It has the user's directories, but not the image of the shell or the
   job. So `job_submit.lua` can say that a directory is missing only for the home directory.
 - **The shell has no variable `SLURM_MIO_*`.** Jobs get its environment, and there these names are the job pod's own.
@@ -154,8 +163,15 @@ found is fixed together with the test that shows it.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
   twice. `SAVE_MAX_WAIT=0` and two of the three patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods.
-- A head that runs keeps its Slurm, and must be at least as new as the Slurm of every new job pod: a newer `slurmd` never
-  registers, and `node-entry.sh` stops with a message. The patches change nothing in the protocol.
+- **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
+  the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
+  `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in
+  `client.conf` names another place, such as a workspace, the pods see it there, and nothing is copied (`slurm_image` in `head.py`).
+- A head must be at least as new as the Slurm of every job pod: a newer `slurmd` never registers, and `node-entry.sh` stops with a
+  message. That can happen only with a Slurm that does not come from the image of the head. The patches change nothing in the protocol.
+- **A machine may not see what the head has just written.** NFS goes on saying for up to a minute that a file does not exist, if the
+  machine has looked for it before; `ls` of the directory above it helps at once. So the command of a job's pod (`pods.START`)
+  waits for `node-entry.sh`, and what is written in one pod and read in another needs the same care.
 - What runs in the pods of jobs is kept in `$DATA/job/VERSION/`, where VERSION is a hash of `job/*`. Any edit makes a new
   directory, and `slurm.conf` points to it; running jobs keep theirs.
 - `head.py` finds `job/` at `../../` from the package, and `Dockerfile.head` copies the same layout to `/opt/slurm-mio/`.
@@ -180,23 +196,31 @@ found is fixed together with the test that shows it.
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
   `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
+- An upgrade of the Debian package replaces `client.conf`, so that `HEAD_IMAGE` is always that of the same build. So it is no conffile, and what a site
+  changes belongs in `site.conf` beside it, which `client.conf` reads at its end.
+- `SETTINGS` in `client.conf` or `site.conf` changes some of these without a new image, for heads that start from then on. It is JSON with only what differs, and
+  the client puts it into `SLURM_MIO_OVERRIDES` of the controller's container. `settings.py` merges it. A name that the image does not know does nothing,
+  because the client may be newer; a value of the wrong kind stops the head with a message. The `SETTINGS` of `test/live/cluster.sh` is another one: a jq filter.
 
 ## The tests
 
-- `test_client.py` runs the real client with a kubectl that knows only the head's Deployment and its pod
+- `test_client.py` runs the real client with a kubectl that knows only the head's Services and its pod
   (`test/fake/kubectl`). What is typed "in the shell" runs here, and `proc` in the test's
   directory stands for its `/proc`. What goes wrong is ordered with files in `$FAKE`: `pods`
-  (what it says of them, one line for each question), `refusal`, `replica-failure`, `trouble`, `away`, `jobs`.
+  (what it says of them, one line for each question), `refusal`, `other`, `closes`, `stays`, `trouble`, `away`, `jobs`.
 - `test_rules.py` runs `job_submit.lua` in a plain Lua, with the job as a table. The fields were taken from what Slurm
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).
 - `test_install.py` runs `test/live/install.sh` on a copy of the repository in a made-up workspace, with a stand-in for `build-slurm.sh`. The fake
   kubectl runs the command of the build's pod here.
+- `test_package.py` runs `recipe/build-client.sh`, looks into both packages, and runs the client from there. It also compares the manual page
+  `client/slurm-mio.1` with the options and settings that `client/slurm-mio` names, so a new one needs a line there.
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
+- `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words
@@ -207,7 +231,7 @@ found is fixed together with the test that shows it.
 - No Service with an address may have a name that begins with `slurm`: Kubernetes puts variables named after it into the
   user's other pods, and Slurm takes every variable that begins with `SLURM` into each job, whatever `--export` says.
   So the Service is `svc-CLUSTER` (`SVC_SLURM_MIO_SERVICE_HOST`, ...), and the manifest tells the head that name in
-  `SLURM_MIO_SERVICE`. Headless Services, Deployments, Jobs and pods give
+  `SLURM_MIO_SERVICE`. Headless Services, Jobs and pods give
   no variables, so `CLUSTER-nodes`, `CLUSTER-head` and the gangs keep their names. `test_settings.Manifest` checks this.
   The head's and the jobs' own pods set `enableServiceLinks: false`.
 - Comments, docstrings, documents, commit messages and messages to users are written in short, plain sentences with

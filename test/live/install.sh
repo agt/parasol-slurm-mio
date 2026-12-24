@@ -1,7 +1,7 @@
 #!/bin/bash
 # Put everything that slurm-mio needs into the user's workspace, to try it on the
-# real cluster before there is an image of the controller, and before Slurm is in
-# /opt/k8s-support. The repository has to be checked out in that workspace.
+# real cluster before there is an image of the controller, which also brings
+# Slurm. The repository has to be checked out in that workspace.
 #
 #   test/live/install.sh [DIR]     DIR is in the workspace: by default slurm-mio-runtime in its home directory
 #       --slurm TREE               copy this Slurm, which recipe/build-slurm.sh has made
@@ -196,4 +196,4 @@ put "$client" client
 
 say "done. On dsmlp-login, in the home directory of the workspace $workspace: $inside/client/slurm-mio"
 say "a head that runs now keeps the old code. To close it: $inside/client/slurm-mio --stop"
-say "to remove it, first: kubectl -n $user delete deployments,jobs,services -l slurm-mio/cluster=$cluster    and then the directory $run"
+say "to remove it, first: kubectl -n $user delete jobs,pods,services -l slurm-mio/cluster=$cluster    and then the directory $run"

@@ -63,6 +63,9 @@ t_sinfo() { out=$(L sinfo -h 2>&1); [[ $? == 0 && $out != *template* ]] && ok ||
 t_watch() { out=$(T=8 L script -qec "squeue -i 2" /dev/null 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
 t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 0 )) && grep -q 'no-such-option' bo && ok || no "rc=$rc $(cat bo)"; }
 t_too_large() { out=$(L sbatch --mem=5000G -t 5 --wrap true 2>&1); rc=$?; (( rc != 0 )) && ok || no "$out"; }
+# Somebody waits before a typed command: it ends and says why, where an sbatch job is held
+t_typed_refused() { r=; for c in "srun -N 3 $small hostname" "salloc -N 3 $small" "salloc -N 3 $small hostname"; do out=$(T=60 L $c 2>&1); r+="$? $(grep -c 'Refused: it asks for 3 pods' <<< "$out") "; done; j=$(L sbatch $small -N 3 --wrap true | job); sleep 4; r+=$(L squeue -h -j "$j"); L scancel "$j"; [[ $r == "1 1 1 1 1 1 "*"JobHeld"*"Refused: it asks for 3 pods"* ]] && ok || no "$r"; }
+t_typed_gives_up() { L srun $small -J "$case$$" hostname > gu.out 2>&1 & p=$!; for i in {1..60}; do kill -0 $p 2> /dev/null || break; n=$(sed -n 's/^srun: job \([0-9]*\) queued.*/\1/p' gu.out); [[ $n ]] && kubectl delete jobs -l "slurm-mio/job=$n,slurm-probe=$track" --wait=false > /dev/null 2>&1; sleep 1; done; wait $p; rc=$?; [[ $rc == 1 && $(cat gu.out) == *"Given up after 3 tries"* ]] && ok || no "rc=$rc $(cat gu.out)"; }
 t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /dev/null; same "$(cat ab.out)" /tmp; }
 t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
