@@ -83,6 +83,9 @@ backfill scheduler, which is not used here. It does not save a start at once, so
 
 ## Licences
 
+What this repository has of its own is under the BSD 3-Clause licence (`LICENSE`), and each package of the client brings that text. The files that change other
+software are under the licence of that software: `patches/` under Slurm's, and `libjwt-base64.h` under libjwt's.
+
 Slurm is GPL version 2 or later, with an exception for OpenSSL. Who gives the binaries to others (a public image does) must also offer the complete
 source: the archives in the cache, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. Simplest: publish this directory, and put the archives next to
 the image, because the pools of distributions drop old versions:

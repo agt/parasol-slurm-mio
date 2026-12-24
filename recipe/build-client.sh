@@ -8,8 +8,8 @@
 #       --version    of the packages. By default the tag of that image
 #       --out        where they go (default: dist)
 #
-# The Debian package puts everything below /opt/slurm-mio, and one link into /usr/share/man, so that "man slurm-mio" finds the
-# page. It does not change anybody's PATH. In the zip file the same files are below slurm-mio-client-VERSION, and it works from any place
+# The Debian package puts everything below /opt/slurm-mio, one link into /usr/share/man, so that "man slurm-mio" finds the
+# page, and the licence into /usr/share/doc. It does not change anybody's PATH. In the zip file the same files are below slurm-mio-client-VERSION, and it works from any place
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 die() { echo "build-client.sh: error: $*" >&2; exit 1; }
@@ -38,17 +38,20 @@ work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 umask 022
 name=slurm-mio-client tree=$work/deb/opt/slurm-mio
-mkdir -p "$tree/client" "$tree/share/man/man1" "$work/deb/usr/share/man/man1" "$work/deb/DEBIAN" "$work/zip" "$out"
+mkdir -p "$tree/client" "$tree/share/man/man1" "$work/deb/usr/share/man/man1" "$work/deb/usr/share/doc/$name" "$work/deb/DEBIAN" "$work/zip" "$out"
 out=$(cd "$out" && pwd)
 
 "$here/recipe/client.sh" "$image" "$work/client.tar.gz"
 tar -xzf "$work/client.tar.gz" -C "$work"
 install -m 755 "$work/slurm-mio/slurm-mio" "$tree/client/"
 install -m 644 "$work/slurm-mio/head.json" "$work/slurm-mio/client.conf" "$tree/client/"
+install -m 644 "$work/slurm-mio/LICENSE" "$tree/"
 gzip -9n < "$work/slurm-mio/slurm-mio.1" > "$tree/share/man/man1/slurm-mio.1.gz"
 
 # man-db looks at each new file below /usr/share/man by itself, but at none below /opt
 ln -s /opt/slurm-mio/share/man/man1/slurm-mio.1.gz "$work/deb/usr/share/man/man1/slurm-mio.1.gz"
+# Where Debian wants the licence of each package
+{ printf 'Source: https://github.com/agt/parasol-slurm-mio\n\n'; cat "$tree/LICENSE"; } > "$work/deb/usr/share/doc/$name/copyright"
 # client.conf is no conffile on purpose: dpkg would keep an old one that somebody has changed, with the image of an old build
 cat > "$work/deb/DEBIAN/control" <<C
 Package: $name
@@ -56,7 +59,7 @@ Version: $debian
 Architecture: all
 Section: utils
 Priority: optional
-Maintainer: agt <agt@users.noreply.github.com>
+Maintainer: PARASOL <parasol@ucsd.edu>
 Installed-Size: $(du -sk --apparent-size "$work/deb/opt" | cut -f1)
 Suggests: kubectl
 Homepage: https://github.com/agt/parasol-slurm-mio

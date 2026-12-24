@@ -397,7 +397,7 @@ class Release(World):
         subprocess.run([HERE + "/../recipe/client.sh", "ghcr.io/o/slurm-head:1.2-rc3", self.dir + "/c.tar.gz"], check=True)
         subprocess.run(["tar", "-xzf", self.dir + "/c.tar.gz", "-C", self.dir], check=True)
         client = self.dir + "/slurm-mio"
-        self.assertEqual(sorted(os.listdir(client)), ["client.conf", "head.json", "slurm-mio", "slurm-mio.1"])
+        self.assertEqual(sorted(os.listdir(client)), ["LICENSE", "client.conf", "head.json", "slurm-mio", "slurm-mio.1"])
         self.assertTrue(os.access(client + "/slurm-mio", os.X_OK))
         with open(client + "/client.conf") as new, open(HERE + "/../client/client.conf") as old:
             self.assertEqual(new.read(), old.read().replace("@HEAD_IMAGE@", "ghcr.io/o/slurm-head:1.2-rc3"))

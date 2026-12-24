@@ -15,3 +15,8 @@ Each tag gets a release with the client for the login node, as a Debian package,
 tag ([recipe/README.md](recipe/README.md)). The manual page is `client/slurm-mio.1`.
 
 Nothing here is released. The plan is in [docs/plan.md](docs/plan.md).
+
+## Licence
+
+BSD 3-Clause, see [LICENSE](LICENSE). Copyright © 2026 The Regents of the University of California. Slurm, and the few files in `recipe/` that
+change it or its libraries, have their own licences ([recipe/README.md](recipe/README.md)).
