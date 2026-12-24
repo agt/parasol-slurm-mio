@@ -146,7 +146,7 @@ while True: x.append(bytearray(50000000))' > /dev/null 2>&1; rc=$?
 # The first command of the day, ten times at once; and closing when nobody needs it
 f_open() {
     local i n j k p r
-    kubectl delete deployment -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
+    kubectl delete pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" --ignore-not-found > /dev/null
     for i in {1..60}; do (( $(kubectl get pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=head" -o name | wc -l) )) || break; sleep 1; done
     for i in {1..10}; do { L squeue > "open$i.out" 2> "open$i.err"; echo $? > "open$i.rc"; } & done; wait
     n=$(heads | wc -l)

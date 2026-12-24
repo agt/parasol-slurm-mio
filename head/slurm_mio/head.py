@@ -3,7 +3,8 @@ directory behind a lock, the broker beside it, and an end when there is nothing
 to do. The user types in the other container of the pod, the shell.
 
 When this program ends, Kubernetes starts the container again, and the shell
-goes on. To close, it asks Kubernetes to have no head pod any more.
+goes on. To close, it deletes its own pod. Nothing brings a pod back that is
+deleted or lost: client/slurm-mio makes the next one.
 """
 import contextlib
 import fcntl
@@ -60,12 +61,12 @@ class Head:
         self.quick_ends = 0
         self.seen = 0                   # when the broker last had a complete look, and found nothing
         self.busy = time.time()
-        self.closing = False            # whether this head has asked for its own end
+        self.closing = False            # whether this head wants to end, and takes no new jobs
 
     # ------------------------------------------------------------ the state directory
     def lock(self):
-        """Kubernetes alone cannot guarantee one head: the pod of a deleted Job
-        may still be running. So the lock is where the state is."""
+        """Kubernetes alone cannot guarantee one head: on a machine that does not answer, a pod
+        that is deleted may still be running. So the lock is where the state is."""
         self.lock_file = open(self.data + "/lock", "a")
         told = False
         while not self.stopping.is_set():
@@ -89,7 +90,7 @@ class Head:
     def right_place(self):
         """Is this a pod in which a head can work? Returns what is wrong, for the user."""
         if not os.path.isdir(os.path.dirname(self.data)):
-            return f"the controller's container has no directory {os.path.dirname(self.data)}. The webhook has to give both containers of the pod the user's directories"
+            return f"the controller's container has no directory {os.path.dirname(self.data)}. The manifest has to mount the user's directories, because the webhook gives them only to the first container"
         if not os.access(slurm.PREFIX + "/sbin/slurmctld", os.X_OK):
             return f"the controller's container has no Slurm in {slurm.PREFIX}"
         return ""
@@ -122,6 +123,19 @@ class Head:
                     shutil.copy2(other, path)
                     log("state:", name, "was missing, took", other)
                     break
+
+    def one_name(self):
+        """Some machines put a line for the pod's uid into /etc/passwd, with the group 0, and initenv-createhomedir.sh keeps it before
+        the user's own. slurmctld would take that group, and stop: "Failed to set GID to 0". Not needed when initenv takes it out."""
+        path, uid = os.environ.get("NSS_WRAPPER_PASSWD"), str(os.getuid())
+        if not path or uid == "0":
+            return
+        with contextlib.suppress(OSError), open(path) as f:
+            lines = f.readlines()
+            ours = [line for line in lines if line.split(":")[2:3] == [uid]]
+            wrong = [line for line in ours if line.split(":")[3:4] == ["0"]]
+            if wrong and len(wrong) < len(ours):
+                conf.write(path, "".join(line for line in lines if line not in wrong), 0o644)
 
     # ------------------------------------------------------------ slurmctld
     def local_conf(self):
@@ -180,37 +194,40 @@ class Head:
         return time.time() - self.busy
 
     def close(self):
-        """Ask for the end of this pod. A job can still come until slurmctld ends: see leave()."""
-        log("idle: closing")
+        """Delete this pod, if still nothing is going on. Nobody would make another one for a job that comes after the look.
+        So from before the look no job is taken, and sbatch says so. Called again until TERM comes, or until it is given up."""
+        if not self.closing:
+            log("idle: closing")
         self.closing = True
         try:
-            trouble = self.kube.scale(self.cluster["name"] + "-head", 0)
-            self.closing = not trouble
-        except kube.Trouble as e:                       # perhaps it was done all the same
-            trouble = str(e)
-        if trouble:
-            log("cannot close:", trouble)
+            slurm.open_partition("batch", False)
+            if self.idle() > self.settings["idle_seconds"] and not self.live_jobs():
+                trouble = self.kube.delete_pod(os.environ["POD_NAME"], os.environ["POD_UID"])
+                if not trouble:
+                    self.stopping.wait(60)
+                    return
+                log("cannot close:", trouble)
+            else:
+                log("not closing: somebody is here again")
+            slurm.open_partition("batch")
+            self.closing = False
+        except (slurm.Away, kube.Trouble) as e:         # the pod may be deleted all the same, so no job is taken yet
+            log("closing, no answer:", e)
+            return
         self.busy = time.time()                         # do not ask again at once
 
+    def live_jobs(self):
+        return any(set(j["job_state"]) & LIVE - {"COMPLETING"} for j in slurm.show("job"))
+
     def leave(self):
-        """Kubernetes ends this pod. If nothing is left to do, the next head may take another workspace.
-        If a job has come after this head asked for its end, there has to be a next one, or the job
-        would wait until the user comes back. When somebody else wanted the end, it stays at that."""
+        """Kubernetes ends this pod. If nothing is left to do, the next head may take another workspace."""
         time.sleep(max(0, self.started + SURE - time.monotonic()))      # a slurmctld that has just started may wrongly say that there are no jobs
         done = False
         with contextlib.suppress(slurm.Away):
-            done = not any(set(j["job_state"]) & LIVE - {"COMPLETING"} for j in slurm.show("job"))
+            done = not self.live_jobs()
         if done:
             conf.write(self.data + "/workspace", "")
         self.stop_slurmctld()
-        if self.closing and not done:
-            log("a job has come while this head was closing: asking for another head")
-            try:
-                trouble = self.kube.scale(self.cluster["name"] + "-head", 1)
-            except kube.Trouble as e:
-                trouble = str(e)
-            if trouble:
-                log("cannot ask for another head:", trouble)
 
     # ------------------------------------------------------------ the broker, in a thread of its own
     def broke(self):
@@ -243,6 +260,7 @@ class Head:
             return give_up(trouble)
         os.makedirs(self.data, mode=0o700, exist_ok=True)
         self.lock()
+        self.one_name()
         if trouble := self.other_workspace():
             return give_up(trouble)
         conf.write(self.data + "/owner", f"{os.environ['POD_NAME']} {time.strftime('%FT%TZ', time.gmtime())}\n")
@@ -260,7 +278,7 @@ class Head:
                 self.quick_ends = self.quick_ends + 1 if time.monotonic() - self.started < 5 else 0
                 if self.quick_ends > 20 or not self.start():
                     return AGAIN
-            if self.idle() > self.settings["idle_seconds"]:
+            if self.closing or self.idle() > self.settings["idle_seconds"]:
                 self.close()                            # and then TERM comes
         log("TERM from Kubernetes")
         self.leave()

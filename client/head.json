@@ -49,8 +49,8 @@
       }
     },
     {
-      "apiVersion": "apps/v1",
-      "kind": "Deployment",
+      "apiVersion": "v1",
+      "kind": "Pod",
       "metadata": {
         "name": "@CLUSTER@-head",
         "namespace": "@NAMESPACE@",
@@ -59,243 +59,248 @@
           "dsmlp/course": "@WORKSPACE@",
           "slurm-mio/cluster": "@CLUSTER@",
           "slurm-mio/role": "head"
+        },
+        "annotations": {
+          "kubectl.kubernetes.io/default-container": "shell"
         }
       },
       "spec": {
-        "replicas": 1,
-        "strategy": {
-          "type": "Recreate"
-        },
-        "revisionHistoryLimit": 0,
-        "selector": {
-          "matchLabels": {
-            "slurm-mio/cluster": "@CLUSTER@",
-            "slurm-mio/role": "head"
-          }
-        },
-        "template": {
-          "metadata": {
-            "labels": {
-              "dsmlp/user": "@USER@",
-              "dsmlp/course": "@WORKSPACE@",
-              "slurm-mio/cluster": "@CLUSTER@",
-              "slurm-mio/role": "head"
+        "priorityClassName": "normal",
+        "restartPolicy": "Always",
+        "activeDeadlineSeconds": 2147483647,
+        "terminationGracePeriodSeconds": 40,
+        "enableServiceLinks": false,
+        "hostname": "@CLUSTER@-head",
+        "initContainers": [
+          {
+            "name": "slurm",
+            "image": "@HEAD_IMAGE@",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "/bin/bash",
+              "-c",
+              "[[ ! -d /opt/slurm-mio/slurm ]] || cp -dRf --preserve=mode,timestamps /opt/slurm-mio/slurm/* /slurm/"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "2Gi"
+              }
             },
-            "annotations": {
-              "kubectl.kubernetes.io/default-container": "shell"
-            }
-          },
-          "spec": {
-            "priorityClassName": "normal",
-            "terminationGracePeriodSeconds": 40,
-            "enableServiceLinks": false,
-            "hostname": "@CLUSTER@-head",
-            "initContainers": [
+            "terminationMessagePolicy": "FallbackToLogsOnError",
+            "volumeMounts": [
               {
                 "name": "slurm",
-                "image": "@HEAD_IMAGE@",
-                "imagePullPolicy": "IfNotPresent",
-                "command": [
-                  "/bin/bash",
-                  "-c",
-                  "[[ ! -d /opt/slurm-mio/slurm ]] || cp -dRf --preserve=mode,timestamps /opt/slurm-mio/slurm/* /slurm/"
-                ],
-                "resources": {
-                  "requests": {
-                    "cpu": "500m",
-                    "memory": "512Mi"
-                  },
-                  "limits": {
-                    "cpu": "2",
-                    "memory": "2Gi"
-                  }
-                },
-                "terminationMessagePolicy": "FallbackToLogsOnError",
-                "volumeMounts": [
-                  {
-                    "name": "slurm",
-                    "mountPath": "/slurm"
-                  }
-                ]
+                "mountPath": "/slurm"
               }
+            ]
+          }
+        ],
+        "containers": [
+          {
+            "name": "shell",
+            "image": "@IMAGE@",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "/opt/k8s-support/bin/tini",
+              "--",
+              "/opt/k8s-support/bin/initenv-createhomedir.sh",
+              "/bin/bash",
+              "-c",
+              "p=(/proc/[0-9]*); n=${#p[@]}; while sleep 10; do p=(/proc/[0-9]*); (( ${#p[@]} <= n )) || : > /run/slurmctld/in-use; done"
             ],
-            "containers": [
+            "env": [
               {
-                "name": "shell",
-                "image": "@IMAGE@",
-                "imagePullPolicy": "IfNotPresent",
-                "command": [
-                  "/opt/k8s-support/bin/tini",
-                  "--",
-                  "/opt/k8s-support/bin/initenv-createhomedir.sh",
-                  "/bin/bash",
-                  "-c",
-                  "p=(/proc/[0-9]*); n=${#p[@]}; while sleep 10; do p=(/proc/[0-9]*); (( ${#p[@]} <= n )) || : > /run/slurmctld/in-use; done"
-                ],
-                "env": [
-                  {
-                    "name": "USER",
-                    "value": "@USER@"
-                  },
-                  {
-                    "name": "SHELL",
-                    "value": "/bin/bash"
-                  },
-                  {
-                    "name": "TZ",
-                    "value": "PST8PDT"
-                  },
-                  {
-                    "name": "PARASOL_IMAGE",
-                    "value": "@IMAGE@"
-                  },
-                  {
-                    "name": "SLURM_CONF",
-                    "value": "/run/slurmctld/conf/slurm.conf"
-                  },
-                  {
-                    "name": "SQUEUE_FORMAT2",
-                    "value": "JobArrayID:.14 ,Partition:.6 ,Name:.10 ,StateCompact:.3 ,TimeUsed:.9 ,NumNodes:.6 ,NodeList:.20 ,Reason:16 ,admin_comment:-1"
-                  }
-                ],
-                "resources": {
-                  "requests": {
-                    "cpu": "500m",
-                    "memory": "2Gi"
-                  },
-                  "limits": {
-                    "cpu": "2",
-                    "memory": "8Gi"
-                  }
-                },
-                "volumeMounts": [
-                  {
-                    "name": "run-slurmctld",
-                    "mountPath": "/run/slurmctld"
-                  },
-                  {
-                    "name": "slurm",
-                    "mountPath": "/opt/slurm-mio/slurm",
-                    "readOnly": true
-                  }
-                ]
+                "name": "USER",
+                "value": "@USER@"
               },
               {
-                "name": "slurmctld",
-                "image": "@HEAD_IMAGE@",
-                "imagePullPolicy": "IfNotPresent",
-                "command": [
-                  "/opt/k8s-support/bin/tini",
-                  "--",
-                  "/opt/k8s-support/bin/initenv-createhomedir.sh",
-                  "@HEAD_COMMAND@"
-                ],
-                "env": [
-                  {
-                    "name": "USER",
-                    "value": "@USER@"
-                  },
-                  {
-                    "name": "SHELL",
-                    "value": "/bin/bash"
-                  },
-                  {
-                    "name": "TZ",
-                    "value": "PST8PDT"
-                  },
-                  {
-                    "name": "POD_NAME",
-                    "valueFrom": {
-                      "fieldRef": {
-                        "fieldPath": "metadata.name"
-                      }
-                    }
-                  },
-                  {
-                    "name": "SLURM_PREFIX",
-                    "value": "@SLURM@"
-                  },
-                  {
-                    "name": "SLURM_MIO_CLUSTER",
-                    "value": "@CLUSTER@"
-                  },
-                  {
-                    "name": "SLURM_MIO_WORKSPACE",
-                    "value": "@WORKSPACE@"
-                  },
-                  {
-                    "name": "SLURM_MIO_NAMESPACE",
-                    "value": "@NAMESPACE@"
-                  },
-                  {
-                    "name": "SLURM_MIO_SERVICE",
-                    "value": "svc-@CLUSTER@"
-                  },
-                  {
-                    "name": "SLURM_MIO_IMAGE",
-                    "value": "@IMAGE@"
-                  },
-                  {
-                    "name": "SLURM_MIO_HEAD_IMAGE",
-                    "value": "@HEAD_IMAGE@"
-                  },
-                  {
-                    "name": "SLURM_MIO_OVERRIDES",
-                    "value": "@SETTINGS@"
-                  }
-                ],
-                "resources": {
-                  "requests": {
-                    "cpu": "500m",
-                    "memory": "1Gi"
-                  },
-                  "limits": {
-                    "cpu": "2",
-                    "memory": "2Gi"
-                  }
-                },
-                "readinessProbe": {
-                  "tcpSocket": {
-                    "port": 6817
-                  },
-                  "periodSeconds": 1,
-                  "failureThreshold": 2
-                },
-                "volumeMounts": [
-                  {
-                    "name": "run-slurmctld",
-                    "mountPath": "/run/slurmctld"
-                  }
-                ]
+                "name": "SHELL",
+                "value": "/bin/bash"
+              },
+              {
+                "name": "TZ",
+                "value": "PST8PDT"
+              },
+              {
+                "name": "PARASOL_IMAGE",
+                "value": "@IMAGE@"
+              },
+              {
+                "name": "SLURM_CONF",
+                "value": "/run/slurmctld/conf/slurm.conf"
+              },
+              {
+                "name": "SQUEUE_FORMAT2",
+                "value": "JobArrayID:.14 ,Partition:.6 ,Name:.10 ,StateCompact:.3 ,TimeUsed:.9 ,NumNodes:.6 ,NodeList:.20 ,Reason:16 ,admin_comment:-1"
               }
             ],
-            "volumes": [
+            "resources": {
+              "requests": {
+                "cpu": "500m",
+                "memory": "2Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "8Gi"
+              }
+            },
+            "volumeMounts": [
               {
                 "name": "run-slurmctld",
-                "emptyDir": {}
+                "mountPath": "/run/slurmctld"
               },
               {
                 "name": "slurm",
-                "emptyDir": {}
+                "mountPath": "/opt/slurm-mio/slurm",
+                "readOnly": true
+              }
+            ]
+          },
+          {
+            "name": "slurmctld",
+            "image": "@HEAD_IMAGE@",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "/opt/k8s-support/bin/tini",
+              "--",
+              "/opt/k8s-support/bin/initenv-createhomedir.sh",
+              "@HEAD_COMMAND@"
+            ],
+            "env": [
+              {
+                "name": "HOME",
+                "value": "/home/@USER@"
+              },
+              {
+                "name": "USER",
+                "value": "@USER@"
+              },
+              {
+                "name": "SHELL",
+                "value": "/bin/bash"
+              },
+              {
+                "name": "TZ",
+                "value": "PST8PDT"
+              },
+              {
+                "name": "POD_NAME",
+                "valueFrom": {
+                  "fieldRef": {
+                    "fieldPath": "metadata.name"
+                  }
+                }
+              },
+              {
+                "name": "POD_UID",
+                "valueFrom": {
+                  "fieldRef": {
+                    "fieldPath": "metadata.uid"
+                  }
+                }
+              },
+              {
+                "name": "SLURM_PREFIX",
+                "value": "@SLURM@"
+              },
+              {
+                "name": "SLURM_MIO_CLUSTER",
+                "value": "@CLUSTER@"
+              },
+              {
+                "name": "SLURM_MIO_WORKSPACE",
+                "value": "@WORKSPACE@"
+              },
+              {
+                "name": "SLURM_MIO_NAMESPACE",
+                "value": "@NAMESPACE@"
+              },
+              {
+                "name": "SLURM_MIO_SERVICE",
+                "value": "svc-@CLUSTER@"
+              },
+              {
+                "name": "SLURM_MIO_IMAGE",
+                "value": "@IMAGE@"
+              },
+              {
+                "name": "SLURM_MIO_HEAD_IMAGE",
+                "value": "@HEAD_IMAGE@"
+              },
+              {
+                "name": "SLURM_MIO_OVERRIDES",
+                "value": "@SETTINGS@"
               }
             ],
-            "affinity": {
-              "nodeAffinity": {
-                "preferredDuringSchedulingIgnoredDuringExecution": [
-                  {
-                    "weight": 10,
-                    "preference": {
-                      "matchExpressions": [
-                        {
-                          "key": "dsmlp/unique-node",
-                          "operator": "DoesNotExist"
-                        }
-                      ]
-                    }
-                  }
-                ]
+            "resources": {
+              "requests": {
+                "cpu": "500m",
+                "memory": "1Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "2Gi"
               }
-            }
+            },
+            "terminationMessagePolicy": "FallbackToLogsOnError",
+            "readinessProbe": {
+              "tcpSocket": {
+                "port": 6817
+              },
+              "periodSeconds": 1,
+              "failureThreshold": 2
+            },
+            "volumeMounts": [
+              {
+                "name": "run-slurmctld",
+                "mountPath": "/run/slurmctld"
+              },
+              {
+                "name": "course-workspace",
+                "mountPath": "/home/@USER@",
+                "subPath": "home/@USER@"
+              },
+              {
+                "name": "home",
+                "mountPath": "/home/@USER@/private"
+              },
+              {
+                "name": "support",
+                "mountPath": "/opt/k8s-support"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "run-slurmctld",
+            "emptyDir": {}
+          },
+          {
+            "name": "slurm",
+            "emptyDir": {}
+          }
+        ],
+        "affinity": {
+          "nodeAffinity": {
+            "preferredDuringSchedulingIgnoredDuringExecution": [
+              {
+                "weight": 10,
+                "preference": {
+                  "matchExpressions": [
+                    {
+                      "key": "dsmlp/unique-node",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              }
+            ]
           }
         }
       }

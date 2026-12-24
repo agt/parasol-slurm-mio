@@ -32,7 +32,7 @@ export SLURM_MIO_JOB_PREFIX=probe-$track-j PATH=/opt/conda/bin:/usr/local/bin:/u
 exec python3 -m slurm_mio.head
 I
 chmod 755 "$code/in-head"
-jq --arg t "$track" --arg in "$code/in-head" '.items |= map(.metadata.labels["slurm-probe"]=$t) | .items[2].spec.template |= (
+jq --arg t "$track" --arg in "$code/in-head" '.items |= map(.metadata.labels["slurm-probe"]=$t) | .items[2] |= (
     .metadata.labels["slurm-probe"]=$t | .spec.containers |= map(.resources={requests:{cpu:"250m",memory:"512Mi"},limits:{cpu:"2",memory:"2Gi"}}
     | if .name == "slurmctld" then .command[-1:]=["/bin/bash",$in] else . end))' "$here/client/head.json" > "$dir/head.json"
 cat > "$dir/client.conf" <<C

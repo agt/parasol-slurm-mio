@@ -122,7 +122,7 @@ class Manifest(unittest.TestCase):
                 self.assertFalse(prefix.startswith("SLURM"), f"the Service {name} would give {prefix}_SERVICE_HOST")
 
     def pod(self, cluster="slurm-mio"):
-        return next(i for i in self.items(cluster) if i["kind"] == "Deployment")["spec"]["template"]["spec"]
+        return next(i for i in self.items(cluster) if i["kind"] == "Pod")["spec"]
 
     def containers(self, cluster="slurm-mio"):
         return {c["name"]: c for c in self.pod(cluster)["containers"]}
@@ -149,6 +149,20 @@ class Manifest(unittest.TestCase):
         self.assertIn({"name": "slurm", "mountPath": pods.SLURM, "readOnly": True}, shell["volumeMounts"])
         self.assertNotIn("slurm", [m["name"] for m in slurmctld["volumeMounts"]])
         self.assertIn({"name": "slurm", "emptyDir": {}}, self.pod()["volumes"])
+
+    def test_the_controller_mounts_what_the_webhook_gives_only_to_the_first_container(self):
+        """By the names that the webhook's volumes have. They are not in the manifest, so only a bare pod may name them."""
+        self.assertEqual(self.pod()["containers"][0]["name"], "shell")
+        mounts, own = {m["mountPath"]: m for m in self.containers()["slurmctld"]["volumeMounts"]}, [v["name"] for v in self.pod()["volumes"]]
+        for path, name in (("/home/@USER@", "course-workspace"), ("/home/@USER@/private", "home"), ("/opt/k8s-support", "support")):
+            self.assertEqual(mounts[path]["name"], name)
+            self.assertNotIn(name, own)
+        self.assertEqual(mounts["/home/@USER@"]["subPath"], "home/@USER@")
+        self.assertEqual(self.env("slurmctld")["HOME"], "/home/@USER@")
+
+    def test_the_pod_of_the_head_does_not_end_by_itself(self):
+        """The webhook would give it 6 hours. And a container that ends has to come back."""
+        self.assertEqual((self.pod()["activeDeadlineSeconds"], self.pod()["restartPolicy"]), (pods.LONGEST, "Always"))
 
     def test_one_place_for_slurm(self):
         """Where it is built to be, where the image has it, and where the client says that it is."""

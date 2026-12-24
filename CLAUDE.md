@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (171), 45 seconds
+test/run.sh                                                             # all unit tests (181), 45 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -68,7 +68,7 @@ bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out   # only on Ubun
 docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, with that Slurm, from the top of the repository
 ```
 
-The image has been built, but it has not run in a head pod.
+The image has run in a head pod on PARASOL (26.11.1-rc1, 23 December).
 `.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed.
 
 ## Where the code runs
@@ -84,7 +84,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 
 ## How a job goes
 
-1. `client/slurm-mio` finds the workspace, and makes the Deployment, or gives it a pod again, if there is none. A head with
+1. `client/slurm-mio` finds the workspace, and makes the head's pod if there is none, or in the place of one that Kubernetes has given up. A head with
    another workspace or image is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
    stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
@@ -116,7 +116,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 8. `head.py` holds the lock `$DATA/lock` (Kubernetes alone cannot ensure one head), puts back missing state files from
    their `.new` or `.old` copies (without `job_state`, slurmctld would delete every batch script), writes `slurm.conf` and
    the rules, copies the job scripts to `$DATA/job/VERSION/`, runs `slurmctld` and restarts it. When nothing has been going
-   on for `idle_seconds`, it sets the Deployment to no pods.
+   on for `idle_seconds`, it deletes its own pod.
 
 ## What must stay true
 
@@ -139,9 +139,13 @@ found is fixed together with the test that shows it.
 - **The two containers fail apart.** A program in the shell that takes too much memory must not end `slurmctld`, and the
   shell goes on when `slurmctld` ends. So nothing of ours that jobs need may run in the shell's container, and the pod has
   no `shareProcessNamespace`: `pkill -u $USER` in the shell would reach `slurmctld`.
-- **A job that comes while the head closes gets a new head.** The head closes when there is no job and nobody in the shell,
-  but somebody can type `slurm-mio sbatch` in just that moment. So `leave` looks again, and asks for a pod if there is a job.
-  It does so only if the head wanted to close by itself (`closing`): after `--stop` nobody wants another one.
+- **Nothing brings the head's pod back but the next `slurm-mio`.** It is a bare pod, because a change of the webhook takes time: as
+  long as that serves only the first container, `slurmctld` has to mount the webhook's volumes by their names, and Kubernetes
+  allows that only in a bare pod. The manifest gives it a `HOME` and a deadline, too. `create`, not `apply`, makes it, so of
+  several clients at once one wins. The name is always the same, so `make_room` first sees to it that the old pod is gone.
+- **No job is accepted by a head that closes.** Nobody would make another head for it. So `close` sets partition `batch` to `DRAIN`
+  before it looks for the last time, and Slurm refuses the job with a message. After an answer that did not come it stays so,
+  because the pod may be deleted all the same.
 - **The rules see only the controller's container.** It has the user's directories, but not the image of the shell or the
   job. So `job_submit.lua` can say that a directory is missing only for the home directory.
 - **The shell has no variable `SLURM_MIO_*`.** Jobs get its environment, and there these names are the job pod's own.
@@ -190,10 +194,10 @@ found is fixed together with the test that shows it.
 
 ## The tests
 
-- `test_client.py` runs the real client with a kubectl that knows only the head's Deployment and its pod
+- `test_client.py` runs the real client with a kubectl that knows only the head's Services and its pod
   (`test/fake/kubectl`). What is typed "in the shell" runs here, and `proc` in the test's
   directory stands for its `/proc`. What goes wrong is ordered with files in `$FAKE`: `pods`
-  (what it says of them, one line for each question), `refusal`, `replica-failure`, `trouble`, `away`, `jobs`.
+  (what it says of them, one line for each question), `refusal`, `other`, `closes`, `stays`, `trouble`, `away`, `jobs`.
 - `test_rules.py` runs `job_submit.lua` in a plain Lua, with the job as a table. The fields were taken from what Slurm
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).
 - `test_install.py` runs `test/live/install.sh` on a copy of the repository in a made-up workspace, with a stand-in for `build-slurm.sh`. The fake
@@ -215,7 +219,7 @@ found is fixed together with the test that shows it.
 - No Service with an address may have a name that begins with `slurm`: Kubernetes puts variables named after it into the
   user's other pods, and Slurm takes every variable that begins with `SLURM` into each job, whatever `--export` says.
   So the Service is `svc-CLUSTER` (`SVC_SLURM_MIO_SERVICE_HOST`, ...), and the manifest tells the head that name in
-  `SLURM_MIO_SERVICE`. Headless Services, Deployments, Jobs and pods give
+  `SLURM_MIO_SERVICE`. Headless Services, Jobs and pods give
   no variables, so `CLUSTER-nodes`, `CLUSTER-head` and the gangs keep their names. `test_settings.Manifest` checks this.
   The head's and the jobs' own pods set `enableServiceLinks: false`.
 - Comments, docstrings, documents, commit messages and messages to users are written in short, plain sentences with
