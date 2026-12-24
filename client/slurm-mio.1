@@ -1,0 +1,246 @@
+.\" The manual page of client/slurm-mio. recipe/build-client.sh puts it into the packages.
+.\" To read it from here: man -l client/slurm-mio.1
+.TH SLURM-MIO 1 "2026-12-24" "PARASOL" "User Commands"
+.SH NAME
+slurm-mio \- open a shell in your own small Slurm on PARASOL
+.SH SYNOPSIS
+.B slurm-mio
+.RB [ \-w
+.IR NAME ]
+.RB [ \-i
+.IR IMAGE ]
+.RB [ \-\- ]
+.RI [ COMMAND " [" ARG ...]]
+.br
+.B slurm-mio \-\-stop
+.br
+.B slurm-mio \-\-help
+.SH DESCRIPTION
+.B slurm-mio
+gives you a small Slurm cluster of your own on PARASOL, the Kubernetes platform of UC San Diego.
+It starts the cluster if it does not run, and opens a shell in it.
+There you type the real commands of Slurm:
+.BR sbatch ,
+.BR srun ,
+.BR salloc ,
+.BR squeue ,
+.B scancel
+and the others.
+Each Slurm job runs in Kubernetes pods that are made for it, and to its size.
+.PP
+With a
+.IR COMMAND ,
+it runs that one command there instead of a shell.
+The command gets the standard input, and its output and exit status come back.
+.PP
+The first start can take some minutes, or many if a machine has to fetch the image first.
+.B slurm-mio
+says what it waits for.
+You can call it several times at once: all of them come to the same Slurm.
+.PP
+Slurm goes on when you leave the shell, and so do the jobs that you gave to
+.BR sbatch .
+What still runs in the shell itself ends, as with
+.BR ssh (1),
+also when the connection is lost.
+.BR tmux (1)
+and
+.BR nohup (1)
+keep a program there.
+.PP
+Your Slurm closes by itself, half an hour after the last job has ended and the last shell was left.
+The next
+.B slurm-mio
+starts it again.
+.SH OPTIONS
+Options come before the
+.IR COMMAND .
+.TP
+.BR \-w ", " \-\-workspace " \fINAME\fR"
+The workspace to run in.
+See
+.BR WORKSPACE .
+.TP
+.BR \-i ", " \-\-image " \fIIMAGE\fR"
+The container image of the shell, and of the jobs that name no other.
+.TP
+.B \-\-stop
+Close your Slurm.
+This is refused if it has jobs.
+Shells that are open there end.
+.TP
+.B \-\-
+End of the options.
+.TP
+.BR \-h ", " \-\-help
+Show a short help.
+.PP
+Your Slurm runs in one workspace and with one image at a time.
+If it runs with another than you name, it closes and starts again, but only if it has no jobs and nobody is in its shell.
+Otherwise
+.B slurm-mio
+says what is in the way, and changes nothing.
+.SH WORKSPACE
+The workspace is the first of these that there is:
+.IP 1. 4
+the one that
+.B \-\-workspace
+names;
+.IP 2. 4
+the one of the current directory;
+.IP 3. 4
+the variable
+.BR K8S_COURSE ;
+.IP 4. 4
+the one in
+.IR ~/.dsmlp-default-workspace .
+.PP
+The last two are only defaults: a Slurm that runs already in another workspace is used as it is, with a message.
+.PP
+In the shell and in the jobs, the workspace is your home directory,
+.IR /home/USER .
+If you are in a directory of the workspace when you call
+.BR slurm-mio ,
+the shell or the command starts in the same directory.
+Otherwise it starts in the home directory.
+Your personal home directory is
+.I ~/private
+there.
+.SH EXIT STATUS
+.B slurm-mio
+ends with the exit status of the shell or of the
+.IR COMMAND .
+If it cannot start or reach your Slurm, or if an option is wrong, it says why and ends with 1.
+After a signal it ends with 128 and the number of the signal, such as 130 after an interrupt.
+.SH ENVIRONMENT
+.TP
+.B K8S_COURSE
+The default workspace.
+.TP
+.B SLURM_MIO_CLIENT_CONF
+Another file to read in the place of
+.IR client.conf .
+.SH FILES
+.I client.conf
+and
+.I head.json
+are in the directory of the program itself.
+The Debian package puts them into
+.IR /opt/slurm-mio/client .
+.TP
+.I client.conf
+The settings, which
+.BR bash (1)
+reads.
+See
+.BR CONFIGURATION .
+.TP
+.I site.conf
+What this site wants to be different.
+It is read after
+.IR client.conf ,
+if it is there.
+.TP
+.I head.json
+The Kubernetes objects that are made for your Slurm.
+.TP
+.I ~/.dsmlp-default-workspace
+The name of your default workspace.
+.TP
+.I ~/private/.slurm-mio
+The state and the logs of your Slurm, as the shell and the jobs see it.
+In your personal home directory it is
+.IR .slurm-mio .
+Do not change it while your Slurm runs.
+.SH CONFIGURATION
+This part is for those who install
+.BR slurm-mio .
+An upgrade replaces
+.IR client.conf ,
+because it names the image of the controller that belongs to the package.
+So write what is to be different into
+.IR site.conf ,
+beside it.
+Both are lines of
+.BR bash (1),
+of the form
+.IR NAME = VALUE .
+A Slurm that runs already keeps what it was started with.
+.TP
+.B CLUSTER
+The name of the user's Slurm. The names of its Kubernetes objects are made from it.
+.TP
+.B MANIFEST
+The file with the Kubernetes objects.
+.TP
+.B IMAGE
+The image of the shell, if the user names none.
+.TP
+.B HEAD_IMAGE
+The image of the controller. Its Slurm is copied into all pods.
+.TP
+.B SLURM
+Where the pods have Slurm.
+.TP
+.B SETTINGS
+Limits and defaults that are to be different, as JSON.
+It is no lock: users can change their own Slurm.
+.TP
+.B HEAD_COMMAND
+What starts the controller, if it is not in
+.BR HEAD_IMAGE .
+.TP
+.B ONLY_WORKSPACE
+The only workspace in which this copy works.
+.SH EXAMPLES
+Open a shell in your Slurm:
+.PP
+.in +4n
+.EX
+slurm-mio
+.EE
+.in
+.PP
+Give it a job from the current directory, and look at the queue:
+.PP
+.in +4n
+.EX
+slurm-mio sbatch job.sh
+slurm-mio squeue
+.EE
+.in
+.PP
+Run in another workspace, with another image:
+.PP
+.in +4n
+.EX
+slurm-mio \-w NAME \-i ghcr.io/ucsd\-ets/scipy\-ml\-notebook:stable
+.EE
+.in
+.PP
+Several commands at once need a shell of their own:
+.PP
+.in +4n
+.EX
+slurm-mio bash \-c \(aqsqueue; sinfo\(aq
+.EE
+.in
+.PP
+Close it:
+.PP
+.in +4n
+.EX
+slurm-mio \-\-stop
+.EE
+.in
+.SH SEE ALSO
+.BR kubectl (1),
+.BR sbatch (1),
+.BR srun (1),
+.BR salloc (1),
+.BR squeue (1),
+.BR scancel (1)
+.PP
+.UR https://slurm.schedmd.com/
+The manual of Slurm
+.UE

@@ -3,7 +3,8 @@ name: Build head image and client
 # It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". It is the version of Slurm and
 # a number of ours, such as 26.11.1-rc3. A change of head/ or job/ needs a new tag:
 # machines that have an image do not fetch it again (imagePullPolicy in client/head.json).
-# When the image is there, the client for the login node goes into a release of the same name, with the image filled in as HEAD_IMAGE.
+# When the image is there, the client for the login node goes into a release of the same name, with the image filled in as HEAD_IMAGE:
+# as a tar.gz, a Debian package and a zip file. For the last two the tag has to begin with a digit, because it is their version, too.
 on:
   push:
     tags:
@@ -82,3 +83,12 @@ jobs:
               gh release create "$TAG" --verify-tag $pre --title "$TAG" --notes "The client for the login node. It starts $IMAGE"
           fi
           gh release upload "$TAG" "$file" --clobber
+
+      - name: Add the Debian package and the zip file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.build-and-push-image.outputs.image }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          recipe/build-client.sh --image "$IMAGE" --out dist
+          gh release upload "$TAG" dist/* --clobber

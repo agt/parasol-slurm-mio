@@ -5,6 +5,7 @@
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
+| `build-client.sh` | makes a Debian package and a zip file of that |
 | `patches/` | three small changes to slurmctld |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -15,7 +16,7 @@
 GitHub builds it and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
 owner of the repository.
 
-Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`. `HEAD_IMAGE` in its `client.conf` names that
+Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`, `.deb` and `.zip`. `HEAD_IMAGE` in its `client.conf` names that
 image; in the repository it is only a place to fill in. By hand, for any image:
 
     recipe/client.sh ghcr.io/OWNER/slurm-head:TAG client.tar.gz       # unpacks into slurm-mio/
@@ -54,6 +55,19 @@ On `dsmlp-login`, the client of a release is all that is needed: `slurm-mio`, wi
 
 `LD_LIBRARY_PATH` is never needed, and one that the image sets does no harm (the libraries are found by DT_RPATH, which comes first).
 The pods of jobs need a writable `/run/slurm`, and the head `/run/slurmctld`, for example emptyDir volumes. The user's uid needs a name (nss_wrapper).
+
+## The packages of the client
+
+    recipe/build-client.sh --image ghcr.io/OWNER/slurm-head:26.11.1 --out dist
+
+makes `slurm-mio-client-26.11.1.deb` and `slurm-mio-client-26.11.1.zip` in a second, with `dpkg-deb` and `zip`. Both have the same files, from `client.sh`.
+
+- The tag of the image is the version. For dpkg, `-rc3` becomes `~rc3`: with a hyphen it would be newer than the release.
+- The Debian package puts `client/slurm-mio`, `client.conf`, `head.json` and the manual page below `/opt/slurm-mio`. A link in `/usr/share/man/man1`
+  makes `man slurm-mio` and `apropos` find the page. No `PATH` is changed. A volunteer adds `/opt/slurm-mio/client`.
+- The zip file can be unpacked anywhere. With its `client` on the `PATH`, `man slurm-mio` finds the page there, too.
+- What a site changes, such as `SETTINGS`, belongs in `site.conf` beside `client.conf`. An upgrade replaces `client.conf` without a question.
+  Else dpkg would keep an old one, and with it the image of an old build. `site.conf` stays, also when the package is removed.
 
 ## Changes to slurmctld
 

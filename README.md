@@ -11,4 +11,7 @@ into `slurm-mio-runtime` in the home directory of the workspace. Then, there on 
 
     slurm-mio-runtime/client/slurm-mio
 
+Each tag gets a release with the client for the login node, as a Debian package, a zip file and a tar.gz, which start the image of that
+tag ([recipe/README.md](recipe/README.md)). The manual page is `client/slurm-mio.1`.
+
 Nothing here is released. The plan is in [docs/plan.md](docs/plan.md).
