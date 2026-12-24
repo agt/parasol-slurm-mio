@@ -59,8 +59,8 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
     """"sid" is the Slurm job, "marks" what job_submit.lua stored with it, "terms" what to ask the reservation system for, if it is needed."""
     labels = {**settings["labels"], "dsmlp/user": cluster["user"], "dsmlp/course": cluster["workspace"],
               "slurm-mio/cluster": cluster["name"], "slurm-mio/role": "job", "slurm-mio/job": sid.replace("_", "-"), "slurm-mio/gang": name}
-    # Without the label the webhook takes its default. The reservation system has to see it on the pods
-    if gpu_class := galends.class_of(shape, marks, settings) if terms else marks.get("class") or settings["gpu_type_class"].get(shape.gpu_type):
+    # Without the label the webhook takes its own default, which knows nothing of default_gpu_class. The reservation system has to see it on the pods
+    if gpu_class := galends.class_of(shape, marks, settings) if shape.gpus else marks.get("class"):
         labels["gpu-class"] = gpu_class
     gres = f"Gres=gpu:{shape.gpu_type + ':' if shape.gpu_type else ''}{shape.gpus} " if shape.gpus else ""
     node = f"CPUs={shape.cpus} RealMemory={shape.memory_mb} {gres}Feature={','.join(['pod', name, *features])}"

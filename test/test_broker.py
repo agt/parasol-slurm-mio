@@ -59,6 +59,8 @@ class FakeSlurm:
         self.log.append(" ".join((tool,) + words))
         if words[0] == "show":
             return "" if words[2] in self.jobs else "slurm_load_jobs error: Invalid job id specified"
+        if tool == "scancel" and len(words) == 1:
+            self.jobs[words[0]]["job_state"] = ["CANCELLED"]
         if words[0] == "delete":
             self.nodes.pop(words[1].partition("=")[2], None)
         if words[0] == "hold":
@@ -361,6 +363,36 @@ class Life(World):
             self.rounds(broker.MUTE + 5)
         self.assertTrue(self.slurm.jobs["1000"]["hold"])
         self.assertIn("Given up after 3 tries", self.slurm.jobs["1000"]["admin_comment"])
+
+    def ends_and_says(self, text):
+        """A typed srun or salloc would wait for ever, without a word."""
+        job, log = self.slurm.jobs["1000"], [w for w in self.slurm.log if w.split()[1] in ("notify", "hold") or w.startswith("scancel")]
+        self.assertEqual((job["hold"], job["job_state"]), (False, ["CANCELLED"]))
+        self.assertIn(text, job["admin_comment"])
+        self.assertNotIn("release it", job["admin_comment"])
+        self.assertEqual(log, ["scontrol notify 1000 " + job["admin_comment"], "scancel 1000"])     # once, and in this order
+
+    def test_a_typed_job_that_is_too_large(self):
+        self.slurm.job(1000, batch_flag=False, flags=[], node_count=n(5), tasks=n(5))
+        self.rounds(3)
+        self.ends_and_says("Refused: it asks for 5 pods")
+        self.assertEqual(self.kube.jobs, {})
+
+    def test_a_typed_job_that_kubernetes_refuses(self):
+        self.kube.refusal = 'admission webhook "x" denied the request: no'
+        self.slurm.job(1000, batch_flag=False)
+        self.rounds(3)
+        self.ends_and_says("denied the request: no")
+
+    def test_a_typed_job_whose_pods_never_register(self):
+        self.slurm.job(1000, batch_flag=False)
+        for t in range(1, 4):
+            self.rounds(2)
+            for p in self.kube.pods:
+                p["status"]["phase"] = "Running"
+            self.rounds(broker.MUTE + 5)
+        self.ends_and_says("Given up after 3 tries")
+        self.assertEqual(self.kube.deleted, ["slurm-1000-t1", "slurm-1000-t2", "slurm-1000-t3"])
 
     def test_an_array(self):
         self.slurm.job(2000, array_job_id=n(2000), array_task_string="1-5%2", array_max_tasks=n(2))
@@ -805,7 +837,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(gpu_class(gpu_type="l40s"), "large")
         self.assertEqual(gpu_class({"class": "xlarge"}, gpu_type="l40s"), "xlarge")      # what the user said counts more
         self.assertIsNone(gpu_class(gpu_type="1080ti"))                                  # the webhook's default, small
-        self.assertIsNone(gpu_class())
+
+    def test_a_job_with_just_a_number_of_gpus_gets_the_default_class(self):
+        for default in "small", "medium":
+            with self.subTest(default), mock.patch.object(settings, "load", return_value={**settings.load(), "default_gpu_class": default}):
+                self.assertEqual(self.make(gpus=1)["spec"]["template"]["metadata"]["labels"]["gpu-class"], default)
+                self.assertNotIn("gpu-class", self.make()["spec"]["template"]["metadata"]["labels"])
 
     def test_a_pod_without_gpus_sees_none(self):
         def env(**more):
