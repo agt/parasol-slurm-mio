@@ -360,11 +360,12 @@ without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either.
 The rules for `sbatch` are the same there, because they are in `slurmctld`.
 
 **GPU classes.** A pod's class is a label, `gpu-class`. The webhook makes the node
-selector from it, and replaces a selector that the pod brings.
+selector from it, and replaces a selector that the pod brings. Without the label it takes `small`, so a GPU job always
+carries one, unless it names a model whose class we do not know.
 
 **Versions.** A head and the pods of its jobs have the same Slurm, because it comes from
 the image of the head. A new version comes with the next head. A `slurmd` that is newer
-than the head would never register, and the job would be held with a message that says so.
+than the head would never register, and the job would be held with a message that says so (a typed `srun` ends with it).
 
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
@@ -490,7 +491,13 @@ pods ended so within 30 seconds, the job was held, and its `srun` waited without
 above it again, which helps at once, and waits for the script up to 90 seconds. Provoked three times each, with the head on
 another machine: the old code lost two pods each time, and the new one none.
 
-Still open: an `srun` whose job is held after three tries says nothing. Only `squeue` shows the reason.
+**A typed `srun` or `salloc` whose job was held waited without a word.** Only `squeue` showed the reason. That was so for each job that cannot
+start: one that asks for more than the limits, one that Kubernetes refuses, and one whose pods fail three times. Now the
+command prints the reason and ends with 1 after about 3 seconds, and its job is cancelled. An `sbatch` job is held as before.
+What still shows only in `squeue` is why a job *waits*: for free GPUs, for quota, or for an image that does not come.
+
+**`default_gpu_class` did not reach the pods.** A job with `--gpus=1` and no class got no label, and so the webhook's own default,
+`small`, whatever our setting said. Nobody saw it, because our default is `small` too.
 
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
