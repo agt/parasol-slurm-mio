@@ -390,5 +390,25 @@ class Session(World):
         self.assertFalse(os.path.exists(self.dir + "/hup"))
 
 
+class Release(World):
+    """The repository cannot know the image of the next tag, so its client.conf has a place for it. recipe/client.sh fills it in."""
+
+    def test_the_client_of_a_release_names_its_image(self):
+        subprocess.run([HERE + "/../recipe/client.sh", "ghcr.io/o/slurm-head:1.2-rc3", self.dir + "/c.tar.gz"], check=True)
+        subprocess.run(["tar", "-xzf", self.dir + "/c.tar.gz", "-C", self.dir], check=True)
+        client = self.dir + "/slurm-mio"
+        self.assertEqual(sorted(os.listdir(client)), ["client.conf", "head.json", "slurm-mio"])
+        self.assertTrue(os.access(client + "/slurm-mio", os.X_OK))
+        with open(client + "/client.conf") as new, open(HERE + "/../client/client.conf") as old:
+            self.assertEqual(new.read(), old.read().replace("@HEAD_IMAGE@", "ghcr.io/o/slurm-head:1.2-rc3"))
+        told = subprocess.run(["bash", "-c", '. "$0"; echo $HEAD_IMAGE', client + "/client.conf"], env={**self.env, "here": client}, capture_output=True, text=True).stdout
+        self.assertEqual(told, "ghcr.io/o/slurm-head:1.2-rc3\n")
+
+    def test_the_client_of_the_repository_says_what_is_missing(self):
+        code, _, err = self.mio("true", SLURM_MIO_CLIENT_CONF=HERE + "/../client/client.conf", here=HERE)
+        self.assertEqual((code, os.listdir(self.dir + "/fake")), (1, []))         # nothing was asked of Kubernetes
+        self.assertIn("Take the client from a release", err)
+
+
 if __name__ == "__main__":
     unittest.main()

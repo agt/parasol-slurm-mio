@@ -1,8 +1,9 @@
-name: Build head image
+name: Build head image and client
 # Builds recipe/Dockerfile.head and publishes it as slurm-head: the controller's container of the head pod, with the Slurm for all pods.
 # It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". It is the version of Slurm and
-# a number of ours, such as 26.11.1-rc3. HEAD_IMAGE in client/client.conf names it. A change of head/ or job/ needs a new tag, there too:
+# a number of ours, such as 26.11.1-rc3. A change of head/ or job/ needs a new tag:
 # machines that have an image do not fetch it again (imagePullPolicy in client/head.json).
+# When the image is there, the client for the login node goes into a release of the same name, with the image filled in as HEAD_IMAGE.
 on:
   push:
     tags:
@@ -19,6 +20,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
 
     steps:
       - name: Checkout
@@ -54,3 +57,28 @@ jobs:
           # It is kept in the registry, because one tag cannot read what GitHub keeps for another
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
+
+  release-client:
+    needs: build-and-push-image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Pack the client and put it into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.build-and-push-image.outputs.image }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          file=slurm-mio-client-${TAG//\//-}.tar.gz
+          recipe/client.sh "$IMAGE" "$file"
+          # There is one already if the tag was made with a release, or if this runs a second time
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+              [[ $TAG == *-rc* ]] && pre=--prerelease || pre=
+              gh release create "$TAG" --verify-tag $pre --title "$TAG" --notes "The client for the login node. It starts $IMAGE"
+          fi
+          gh release upload "$TAG" "$file" --clobber

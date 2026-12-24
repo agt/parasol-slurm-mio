@@ -19,7 +19,7 @@
 #   CLUSTER      name of the user's Slurm; the names of the objects in MANIFEST are made from it
 #   MANIFEST     the Kubernetes objects, with @NAMES@ to fill in
 #   IMAGE        of the shell, if the user names none
-#   HEAD_IMAGE   of the controller. Its Slurm is copied into the pods
+#   HEAD_IMAGE   of the controller. Its Slurm is copied into the pods. In the repository it is @HEAD_IMAGE@, and in the client of a release the image of that release
 #   SLURM        where the pods have Slurm
 # and may set
 #   SETTINGS        what is to differ from head/slurm_mio/settings.json, as JSON: SETTINGS='{"idle_seconds": 900}'
@@ -50,6 +50,7 @@ while [[ ${1:-} == -* ]]; do
     esac
     shift
 done
+[[ $HEAD_IMAGE != @* ]] || die "this copy of $name has no image yet. Take the client from a release (slurm-mio-client-TAG.tar.gz), or make one with recipe/client.sh"
 
 # The directory to start in: this one, if the pods have it. They show the workspace as the home directory
 directory=""

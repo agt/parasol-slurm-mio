@@ -4,6 +4,7 @@
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
 | `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
+| `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `patches/` | three small changes to slurmctld |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -12,7 +13,12 @@
     docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .    # from the top of this repository
 
 GitHub builds it and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
-owner of the repository, and `HEAD_IMAGE` in `client/client.conf` has to name the same image.
+owner of the repository.
+
+Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`. `HEAD_IMAGE` in its `client.conf` names that
+image; in the repository it is only a place to fill in. By hand, for any image:
+
+    recipe/client.sh ghcr.io/OWNER/slurm-head:TAG client.tar.gz       # unpacks into slurm-mio/
 
 Or Slurm alone, without Docker and without root, in any pod of `ubuntu:20.04` with a local disk (3 GB, about 8 minutes on 12 CPUs):
 
@@ -44,7 +50,7 @@ Run from any other place, two things must be said, because plugins and slurmstep
     slurm.conf:   PluginDir=/somewhere/slurm-26.11.1/lib/slurm
     command:      slurmd -d /somewhere/slurm-26.11.1/sbin/slurmstepd ...
 
-On `dsmlp-login`, `client/` is all that is needed: `slurm-mio`, with `client.conf` and `head.json` beside it, and `kubectl`.
+On `dsmlp-login`, the client of a release is all that is needed: `slurm-mio`, with `client.conf` and `head.json` beside it, and `kubectl`.
 
 `LD_LIBRARY_PATH` is never needed, and one that the image sets does no harm (the libraries are found by DT_RPATH, which comes first).
 The pods of jobs need a writable `/run/slurm`, and the head `/run/slurmctld`, for example emptyDir volumes. The user's uid needs a name (nss_wrapper).
