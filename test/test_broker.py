@@ -805,7 +805,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(gpu_class(gpu_type="l40s"), "large")
         self.assertEqual(gpu_class({"class": "xlarge"}, gpu_type="l40s"), "xlarge")      # what the user said counts more
         self.assertIsNone(gpu_class(gpu_type="1080ti"))                                  # the webhook's default, small
-        self.assertIsNone(gpu_class())
+
+    def test_a_job_with_just_a_number_of_gpus_gets_the_default_class(self):
+        for default in "small", "medium":
+            with self.subTest(default), mock.patch.object(settings, "load", return_value={**settings.load(), "default_gpu_class": default}):
+                self.assertEqual(self.make(gpus=1)["spec"]["template"]["metadata"]["labels"]["gpu-class"], default)
+                self.assertNotIn("gpu-class", self.make()["spec"]["template"]["metadata"]["labels"])
 
     def test_a_pod_without_gpus_sees_none(self):
         def env(**more):
