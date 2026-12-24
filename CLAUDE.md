@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (187), 45 seconds
+test/run.sh                                                             # all unit tests (189), 45 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -69,7 +69,7 @@ docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the control
 ```
 
 The image has run in a head pod on PARASOL (26.11.1-rc2, 24 December).
-`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed.
+`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed, and then a release with the client, whose `client.conf` names that image (`recipe/client.sh`).
 
 ## Where the code runs
 
