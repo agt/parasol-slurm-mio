@@ -1,6 +1,9 @@
 """The broker, with a Slurm and a Kubernetes that live in this file."""
 import copy
+import os
 import re
+import subprocess
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -728,6 +731,38 @@ class Manifest(unittest.TestCase):
     def test_oversubscribe_gets_requests_as_in_launch_sh(self):
         r = self.resources({"share": "1"})
         self.assertEqual((r["limits"], r["requests"]), ({"cpu": "3", "memory": "8292Mi"}, {"cpu": "1500m", "memory": "4146Mi"}))
+
+    def start_pod(self, home, ls="", **env):
+        """Run the container's command without tini and initenv, with an "ls" that also does what is given. Its last words go to home/last-words."""
+        data = home + "/private/.slurm-mio"
+        with mock.patch.dict(CLUSTER, data=data):
+            command = self.make()["spec"]["template"]["spec"]["containers"][0]["command"][3:]
+        self.assertEqual(command[0], "/bin/bash")
+        os.makedirs(home + "/bin")
+        with open(home + "/bin/ls", "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" >> {home}/asked\n{ls}\n')
+            os.fchmod(f.fileno(), 0o755)
+        command = [word.replace("/dev/termination-log", home + "/last-words") for word in command]
+        return subprocess.run(command, env={"PATH": home + "/bin:/usr/bin:/bin", "SLURM_MIO_DATA": data, **env}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    def test_a_machine_that_does_not_see_the_script_yet(self):
+        """NFS says for a while that a directory does not exist, if it was looked for before. Reading the one above it helps."""
+        with tempfile.TemporaryDirectory() as home:
+            job = home + "/private/.slurm-mio/job/1"
+            seen = f"mkdir -p {job}; echo 'echo \"it runs: $0\"; exit 3' > {job}/node-entry.sh"
+            r = self.start_pod(home, f"[[ $* != '{home}/private '* ]] || {{ {seen}; }}")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (3, f"it runs: {job}/node-entry.sh\n", ""))
+            with open(home + "/asked") as f:
+                self.assertEqual(len(f.readlines()), 1)             # and at once
+
+    def test_a_script_that_never_comes(self):
+        with tempfile.TemporaryDirectory() as home:
+            r = self.start_pod(home, SECONDS="88")                  # bash counts on from there
+            self.assertEqual(r.returncode, 1)
+            with open(home + "/last-words") as f:
+                self.assertRegex(f.read(), "^this machine does not see /.*/job/1/node-entry.sh, which the head")
+            with open(home + "/asked") as f:
+                self.assertIn(len(f.readlines()), (1, 2, 3))
 
     def test_the_pods_look_for_slurm_where_the_head_has_it(self):
         env = {e["name"]: e["value"] for e in self.make()["spec"]["template"]["spec"]["containers"][0]["env"]}

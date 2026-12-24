@@ -12,6 +12,19 @@ from .shape import number
 DNS = "cluster.local"
 SLURM = "/opt/slurm-mio/slurm"   # where the controller's image has Slurm. The pods of jobs get it at the same place
 LONGEST = 2**31 - 1             # seconds: the most that Kubernetes takes as a deadline
+# How the script of a pod starts. The head may have made its directory just now, on another machine. A machine that has looked for it
+# before says for half a minute or longer that there is none (NFS), unless the directory above it is read again
+START = """data=$SLURM_MIO_DATA
+until [[ -r $0 ]]; do
+    if (( SECONDS >= 90 )); then
+        why="this machine does not see $0, which the head of your Slurm has written"
+        echo "$why" >&2; echo "$why" > /dev/termination-log; exit 1
+    fi
+    ls "${data%/*}" "$data" "$data/job" "${0%/*}" > /dev/null 2>&1
+    [[ -r $0 ]] || sleep 1
+done
+exec /bin/bash -p "$0"
+"""
 
 
 def request(shape, features, terms=None):
@@ -71,7 +84,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
         "name": "job",
         "image": image,
         "imagePullPolicy": "IfNotPresent",
-        "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", f"{scripts}/node-entry.sh"],
+        "command": ["/opt/k8s-support/bin/tini", "--", "/opt/k8s-support/bin/initenv-createhomedir.sh", "/bin/bash", "-p", "-c", START, f"{scripts}/node-entry.sh"],
         "env": [{"name": k, "value": str(v)} for k, v in env.items()],
         "resources": {"limits": limits, "requests": requests},
         "volumeMounts": [{"name": "run-slurm", "mountPath": "/run/slurm"}, {"name": "scratch", "mountPath": "/scratch"}],
