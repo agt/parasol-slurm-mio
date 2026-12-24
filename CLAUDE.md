@@ -72,7 +72,7 @@ recipe/build-client.sh --image ghcr.io/agt/slurm-head:26.11.1      # the client 
 
 The image has run in a head pod on PARASOL (26.11.1-rc2, 24 December).
 `.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed, and then a release with the client, whose `client.conf` names that image (`recipe/client.sh`,
-and `recipe/build-client.sh` for the Debian package and the zip file).
+and `recipe/build-client.sh` for the Debian package and the zip file). The release also has the sources of the image's Slurm, from the stage `sources` of `Dockerfile.head`.
 
 ## Where the code runs
 

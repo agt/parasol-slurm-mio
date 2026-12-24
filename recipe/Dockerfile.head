@@ -9,7 +9,15 @@
 FROM ubuntu:20.04 AS slurm
 COPY recipe/build-slurm.sh recipe/libjwt-base64.h /recipe/
 COPY recipe/patches /recipe/patches/
-RUN bash /recipe/build-slurm.sh --work /work --out /out && mv /out/slurm-* /out/slurm && rm -rf /work
+RUN bash /recipe/build-slurm.sh --work /work --out /out --cache /archives && mv /out/slurm-* /out/slurm && rm -rf /work
+
+# The complete source of that Slurm and of its libraries, which the licences want beside a public image: just the archives that it was built from,
+# also when that was long ago and the distributions do not have them any more. It is no part of the image. To get it:
+#   docker build -f recipe/Dockerfile.head --target sources --output DIR .
+FROM scratch AS sources
+COPY --from=slurm /archives /slurm-sources/archives/
+COPY --from=slurm /recipe /slurm-sources/recipe/
+COPY recipe/README.md /slurm-sources/recipe/
 
 # kubectl, one minor version before the newest. It works with an API server one minor version older or newer than itself, so with all three
 # that Kubernetes supports at the time of the build. ADD looks at the address each time, so a new release is not missed in favour of a cached layer.
@@ -34,6 +42,8 @@ COPY --from=kubectl /kubectl /opt/slurm-mio/slurm/bin/kubectl
 RUN /opt/slurm-mio/slurm/sbin/slurmctld -V && /opt/slurm-mio/slurm/sbin/slurmd -V
 COPY head/slurm_mio /opt/slurm-mio/head/slurm_mio/
 COPY job /opt/slurm-mio/job/
+# Of head/ and job/. Slurm has its own, and those of its libraries, in slurm/share/doc
+COPY LICENSE /opt/slurm-mio/
 RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
  && chmod 755 /usr/local/bin/slurm-mio-head \
  && PYTHONPATH=/opt/slurm-mio/head python3 -m compileall -q /opt/slurm-mio/head

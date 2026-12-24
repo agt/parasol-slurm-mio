@@ -16,7 +16,7 @@
 GitHub builds it and publishes it as `ghcr.io/OWNER/slurm-head:TAG` when a tag is pushed (`.github/workflows/docker.yml`). OWNER is the
 owner of the repository.
 
-Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`, `.deb` and `.zip`. `HEAD_IMAGE` in its `client.conf` names that
+Then it makes a release of the same name, with the client for `dsmlp-login` in `slurm-mio-client-TAG.tar.gz`, `.deb` and `.zip`, and with the sources of Slurm ("Licences", below). `HEAD_IMAGE` in its `client.conf` names that
 image; in the repository it is only a place to fill in. By hand, for any image:
 
     recipe/client.sh ghcr.io/OWNER/slurm-head:TAG client.tar.gz       # unpacks into slurm-mio/
@@ -83,14 +83,18 @@ backfill scheduler, which is not used here. It does not save a start at once, so
 
 ## Licences
 
-What this repository has of its own is under the BSD 3-Clause licence (`LICENSE`), and each package of the client brings that text. The files that change other
+What this repository has of its own is under the BSD 3-Clause licence (`LICENSE`). Each package of the client brings that text, and the image has it in `/opt/slurm-mio`. The files that change other
 software are under the licence of that software: `patches/` under Slurm's, and `libjwt-base64.h` under libjwt's.
 
 Slurm is GPL version 2 or later, with an exception for OpenSSL. Who gives the binaries to others (a public image does) must also offer the complete
-source: the archives in the cache, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. Simplest: publish this directory, and put the archives next to
-the image, because the pools of distributions drop old versions:
+source: the archives, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. So each release has them in `slurm-sources-TAG.tar`. They come from the build of the
+image itself, so they are the archives that this Slurm was built from, also when the pools of the distributions have dropped them. An image that you publish
+by hand needs them, too:
 
-    bash build-slurm.sh --work /tmp/w --out /tmp/o --cache ./sources --fetch-only
+    docker build -f recipe/Dockerfile.head --target sources --output DIR .        # from the top of this repository
+
+To build Slurm from them again, in `slurm-sources`: `bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out --cache archives`. They cover Slurm and the
+libraries in its tree, and not the packages of Ubuntu in the image, whose source Ubuntu has, nor `kubectl` (Apache 2.0).
 
 json-c, jansson and Lua: MIT. libjwt: MPL 2.0. OpenSSL: Apache 2.0. http-parser: MIT. libevent, hwloc, PMIx: BSD. Their texts are in `share/doc`.
 libjwt's own `base64.c` is under the Apple Public Source License, which the GPL does not accept; Debian and Ubuntu take it out, and so does this build.
