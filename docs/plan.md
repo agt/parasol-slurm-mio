@@ -608,7 +608,7 @@ tried from another namespace.
 | Push `fix/small-pod-requests` in `launch-sh` and open the pull request | The small-pod fix; nothing here depends on it | Any time |
 | A repository for this code, on a server | Review | Any time |
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
-| `client/` on `dsmlp-login`, in a directory that is not on the default `PATH` | Volunteers, and only they | The same |
+| `client/` on `dsmlp-login`, in a directory that is not on the default `PATH`: the Debian package of the same build as the image, which puts it into `/opt/slurm-mio/client` | Volunteers, and only they | The same |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |

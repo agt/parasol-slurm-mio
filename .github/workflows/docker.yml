@@ -3,7 +3,9 @@ name: Build head image and client
 # It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". It is the version of Slurm and
 # a number of ours, such as 26.11.1-rc3. A change of head/ or job/ needs a new tag:
 # machines that have an image do not fetch it again (imagePullPolicy in client/head.json).
-# When the image is there, the client for the login node goes into a release of the same name, with the image filled in as HEAD_IMAGE.
+# When the image is there, the client for the login node goes into a release of the same name, with the image filled in as HEAD_IMAGE:
+# as a tar.gz, a Debian package and a zip file. For the last two the tag has to begin with a digit, because it is their version, too.
+# Beside them is slurm-sources-TAG.tar, the complete source of the Slurm in the image, as its licence wants.
 on:
   push:
     tags:
@@ -44,6 +46,30 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
 
+      # Before the image, so that none is published without them. This builds Slurm, if it is not in the cache, and the next step takes it from here
+      - name: Get the sources of Slurm
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: recipe/Dockerfile.head
+          target: sources
+          outputs: type=local,dest=sources
+          provenance: false
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
+
+      - name: Pack them
+        env:
+          TAG: ${{ github.ref_name }}
+        run: tar -cf "slurm-sources-${TAG//\//-}.tar" --owner=0 --group=0 -C sources slurm-sources
+
+      - name: Keep them for the release
+        uses: actions/upload-artifact@v6
+        with:
+          name: slurm-sources
+          path: slurm-sources-*.tar
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build and push the image
         uses: docker/build-push-action@v7
         with:
@@ -68,6 +94,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Fetch the sources of Slurm
+        uses: actions/download-artifact@v7
+        with:
+          name: slurm-sources
+
       - name: Pack the client and put it into the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +110,15 @@ jobs:
           # There is one already if the tag was made with a release, or if this runs a second time
           if ! gh release view "$TAG" > /dev/null 2>&1; then
               [[ $TAG == *-rc* ]] && pre=--prerelease || pre=
-              gh release create "$TAG" --verify-tag $pre --title "$TAG" --notes "The client for the login node. It starts $IMAGE"
+              gh release create "$TAG" --verify-tag $pre --title "$TAG" --notes "The client for the login node. It starts $IMAGE. The sources of the Slurm in that image are in slurm-sources-${TAG//\//-}.tar"
           fi
-          gh release upload "$TAG" "$file" --clobber
+          gh release upload "$TAG" "$file" slurm-sources-*.tar --clobber
+
+      - name: Add the Debian package and the zip file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.build-and-push-image.outputs.image }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          recipe/build-client.sh --image "$IMAGE" --out dist
+          gh release upload "$TAG" dist/* --clobber

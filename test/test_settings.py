@@ -166,7 +166,7 @@ class Manifest(unittest.TestCase):
 
     def test_one_place_for_slurm(self):
         """Where it is built to be, where the image has it, and where the client says that it is."""
-        for path, pattern in (("client/client.conf", r"(?m)^SLURM=(\S+)$"), ("recipe/build-slurm.sh", r"(?m)^PREFIX=(\S+)$"), ("recipe/Dockerfile.head", r"(?m)^COPY --from=slurm \S+ (\S+)/$")):
+        for path, pattern in (("client/client.conf", r"(?m)^SLURM=(\S+)$"), ("recipe/build-slurm.sh", r"(?m)^PREFIX=(\S+)$"), ("recipe/Dockerfile.head", r"(?m)^COPY --from=slurm /out/slurm (\S+)/$")):
             with self.subTest(path), open(f"{TOP}/{path}") as f:
                 self.assertEqual(re.search(pattern, f.read()).group(1), pods.SLURM)
 

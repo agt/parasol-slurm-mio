@@ -27,6 +27,8 @@
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
 #   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
 #   user, NAMESPACE, WORKSPACES and PROC (for tests)
+# At its end it reads site.conf beside it, if there is one: the place for what a site changes, because an upgrade replaces client.conf
+# The manual page is slurm-mio.1
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS=""

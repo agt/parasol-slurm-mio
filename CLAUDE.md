@@ -18,9 +18,10 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (189), 45 seconds
+test/run.sh                                                             # all unit tests (195), 50 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
+test/run.sh test_package                                                # the packages of the client, and its manual page
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
 test/run.sh -k workspace                                                # by part of the name (case-sensitive)
@@ -66,10 +67,12 @@ Slurm itself (`recipe/README.md`, which also has the steps for a new Slurm versi
 ```sh
 bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out   # only on Ubuntu 20.04 (glibc 2.31); 3 GB local disk
 docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, with that Slurm, from the top of the repository
+recipe/build-client.sh --image ghcr.io/agt/slurm-head:26.11.1      # the client for the login node, as dist/*.deb and dist/*.zip, in a second
 ```
 
 The image has run in a head pod on PARASOL (26.11.1-rc2, 24 December).
-`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed, and then a release with the client, whose `client.conf` names that image (`recipe/client.sh`).
+`.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed, and then a release with the client, whose `client.conf` names that image (`recipe/client.sh`,
+and `recipe/build-client.sh` for the Debian package and the zip file). The release also has the sources of the image's Slurm, from the stage `sources` of `Dockerfile.head`.
 
 ## Where the code runs
 
@@ -193,7 +196,9 @@ found is fixed together with the test that shows it.
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
   `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
-- `SETTINGS` in `client.conf` changes some of these without a new image, for heads that start from then on. It is JSON with only what differs, and
+- An upgrade of the Debian package replaces `client.conf`, so that `HEAD_IMAGE` is always that of the same build. So it is no conffile, and what a site
+  changes belongs in `site.conf` beside it, which `client.conf` reads at its end.
+- `SETTINGS` in `client.conf` or `site.conf` changes some of these without a new image, for heads that start from then on. It is JSON with only what differs, and
   the client puts it into `SLURM_MIO_OVERRIDES` of the controller's container. `settings.py` merges it. A name that the image does not know does nothing,
   because the client may be newer; a value of the wrong kind stops the head with a message. The `SETTINGS` of `test/live/cluster.sh` is another one: a jq filter.
 
@@ -207,6 +212,8 @@ found is fixed together with the test that shows it.
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).
 - `test_install.py` runs `test/live/install.sh` on a copy of the repository in a made-up workspace, with a stand-in for `build-slurm.sh`. The fake
   kubectl runs the command of the build's pod here.
+- `test_package.py` runs `recipe/build-client.sh`, looks into both packages, and runs the client from there. It also compares the manual page
+  `client/slurm-mio.1` with the options and settings that `client/slurm-mio` names, so a new one needs a line there.
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
 - `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
