@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (181), 45 seconds
+test/run.sh                                                             # all unit tests (183), 45 seconds
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_client.Session                                         # one class
@@ -68,7 +68,7 @@ bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out   # only on Ubun
 docker build -f recipe/Dockerfile.head -t slurm-head:26.11.1 .     # the controller's image, with that Slurm, from the top of the repository
 ```
 
-The image has run in a head pod on PARASOL (26.11.1-rc1, 23 December).
+The image has run in a head pod on PARASOL (26.11.1-rc2, 24 December).
 `.github/workflows/docker.yml` builds and publishes the controller's image when a tag is pushed.
 
 ## Where the code runs
@@ -164,6 +164,9 @@ found is fixed together with the test that shows it.
   `client.conf` names another place, such as a workspace, the pods see it there, and nothing is copied (`slurm_image` in `head.py`).
 - A head must be at least as new as the Slurm of every job pod: a newer `slurmd` never registers, and `node-entry.sh` stops with a
   message. That can happen only with a Slurm that does not come from the image of the head. The patches change nothing in the protocol.
+- **A machine may not see what the head has just written.** NFS goes on saying for up to a minute that a file does not exist, if the
+  machine has looked for it before; `ls` of the directory above it helps at once. So the command of a job's pod (`pods.START`)
+  waits for `node-entry.sh`, and what is written in one pod and read in another needs the same care.
 - What runs in the pods of jobs is kept in `$DATA/job/VERSION/`, where VERSION is a hash of `job/*`. Any edit makes a new
   directory, and `slurm.conf` points to it; running jobs keep theirs.
 - `head.py` finds `job/` at `../../` from the package, and `Dockerfile.head` copies the same layout to `/opt/slurm-mio/`.

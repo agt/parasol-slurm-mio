@@ -1,7 +1,7 @@
 name: Build head image
 # Builds recipe/Dockerfile.head and publishes it as slurm-head: the controller's container of the head pod, with the Slurm for all pods.
-# It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". The first is 26.11.1, the version of Slurm, which
-# HEAD_IMAGE in client/client.conf names. A change of head/ or job/ under the same Slurm needs a new tag, such as 26.11.1-2, there too:
+# It runs only when a tag is pushed, and the image gets the name of that tag, and "latest". It is the version of Slurm and
+# a number of ours, such as 26.11.1-rc3. HEAD_IMAGE in client/client.conf names it. A change of head/ or job/ needs a new tag, there too:
 # machines that have an image do not fetch it again (imagePullPolicy in client/head.json).
 on:
   push:

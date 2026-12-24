@@ -481,6 +481,17 @@ published image 26.11.1-rc1, and the head's own code from the branch, because th
 | `sbatch` typed with `slurm-mio` just as the head closes, twice | A new head, and the job ran |
 | A workspace that does not exist; a controller without `HOME` | Each stops with a message that names the reason |
 
+**With the finished image 26.11.1-rc2, on 24 December**, and the plain client: a first `srun`, `--stop`, closing when
+idle and opening again all work, and 55 of the 56 everyday cases pass (not `no_directory`, as before). One fault was found.
+
+**The first job of a new user could hang.** If a machine has looked for `private/.slurm-mio` before there was one, NFS says there for
+half a minute or longer that it does not exist. A job's pod on that machine did not find its script and ended with 127. Three
+pods ended so within 30 seconds, the job was held, and its `srun` waited without a word. Now the pod reads the directory
+above it again, which helps at once, and waits for the script up to 90 seconds. Provoked three times each, with the head on
+another machine: the old code lost two pods each time, and the new one none.
+
+Still open: an `srun` whose job is held after three tries says nothing. Only `squeue` shows the reason.
+
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
 run with a stand-in for Kubernetes.
@@ -490,7 +501,7 @@ answer, but for a unit test; a head that gives way to another workspace on a rea
 GPUs since the change to two containers;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
-since Lua came in, on PARASOL; an image with the head's code of the bare pod. The
+since Lua came in, on PARASOL. The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
 runs, in images without Lua and without the other libraries. Three sources, of Slurm,
 PMIx and oac, came from the git repositories there, because the usual addresses
