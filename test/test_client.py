@@ -1,5 +1,5 @@
 """client/slurm-mio on the login node, with a kubectl that knows only the head's
-Deployment (test/fake/kubectl). What runs "in the shell" runs here."""
+pod (test/fake/kubectl). What runs "in the shell" runs here."""
 import json
 import os
 import re
@@ -51,9 +51,10 @@ class World(unittest.TestCase):
         out, err = child.communicate(stdin, timeout=60)
         return child.returncode, out, err
 
-    def deployment(self):
-        with open(self.dir + "/fake/deployment") as f:
-            return json.load(f)
+    def pod(self):
+        """That of the head, or None."""
+        with open(self.dir + "/fake/head") as f:
+            return json.loads(f.read() or "null")
 
     def calls(self, word):
         with open(self.dir + "/fake/log") as f:
@@ -63,12 +64,12 @@ class World(unittest.TestCase):
 class Start(World):
     def test_the_first_command_starts_it(self):
         self.assertEqual(self.mio("echo", "a b", "$x", "")[:2], (0, "a b $x \n"))
-        d = self.deployment()
-        self.assertEqual((d["metadata"]["name"], d["spec"]["replicas"]), ("c-head", 1))
-        self.assertEqual({c["name"]: c["image"] for c in d["spec"]["template"]["spec"]["containers"]}, {"shell": "nb", "slurmctld": "hd"})
-        self.assertNotRegex(json.dumps(d), "@[A-Z_]+@")
+        pod = self.pod()
+        self.assertEqual((pod["kind"], pod["metadata"]["name"]), ("Pod", "c-head"))
+        self.assertEqual({c["name"]: c["image"] for c in pod["spec"]["containers"]}, {"shell": "nb", "slurmctld": "hd"})
+        self.assertNotRegex(json.dumps(pod), "@[A-Z_]+@")
         self.mio("true")
-        self.assertEqual(len(self.calls("apply")), 1)
+        self.assertEqual(len(self.calls("create")), 1)
 
     def test_the_settings_of_the_site(self):
         """They are JSON inside JSON, and arrive as they were written, but for the ends of the lines."""
@@ -79,7 +80,7 @@ class Start(World):
         self.assertEqual(json.loads(self.settings()), given)
 
     def settings(self):
-        containers = self.deployment()["spec"]["template"]["spec"]["containers"]
+        containers = self.pod()["spec"]["containers"]
         return next(e["value"] for c in containers for e in c["env"] if e["name"] == "SLURM_MIO_OVERRIDES")
 
     def test_no_settings_of_the_site(self):
@@ -89,24 +90,78 @@ class Start(World):
     def test_one_that_was_closed(self):
         self.mio("--image", "other", "true")
         self.assertEqual(self.mio("--stop")[0], 0)
-        self.assertEqual(self.deployment()["spec"]["replicas"], 0)
-        self.assertEqual(self.mio("true")[0], 0)
-        self.assertEqual((self.deployment()["spec"]["replicas"], len(self.calls("apply"))), (1, 2))
+        self.assertIsNone(self.pod())
+        self.assertEqual(self.mio("true"), (0, "", ""))             # the Services are still there, and that is no fault
+        self.assertEqual((self.image(), len(self.calls("create"))), ("nb", 2))
+
+    def image(self):
+        return next(c["image"] for c in self.pod()["spec"]["containers"] if c["name"] == "shell")
 
     def test_somebody_else_makes_the_same(self):
-        self.order("refusal", 'deployments.apps "c-head" already exists\n')
-        self.assertEqual(self.mio("true")[0], 0)
+        self.mio("true")
+        with open(self.dir + "/fake/head") as f:
+            theirs = f.read()
+        self.mio("--stop")
+        self.order("other", theirs)
+        self.assertEqual(self.mio("true"), (0, "", ""))
+        self.mio("--stop")
+        self.order("other", theirs)
+        self.order("pods", "head-1||False\n" * 50)
+        self.assertEqual(self.mio("true", START_LIMIT="1")[0], 1)
+        self.assertIsNotNone(self.pod())                            # theirs, and so not ours to delete
+
+    def test_a_refusal_that_passes(self):
+        self.order("refusal", "etcdserver: request timed out\n")
+        self.assertEqual(self.mio("true"), (0, "", ""))
+
+    def test_a_refusal(self):
+        """The webhook answers when the pod is made."""
+        self.order("refusal", 'admission webhook "x" denied the request: user u is not in ORG_A\n' * 2)
+        rc, _, err = self.mio("true")
+        self.assertEqual((rc, os.path.exists(self.dir + "/fake/head")), (1, False))
+        self.assertIn("error: Kubernetes refuses to start your Slurm: ", err)
+        self.assertIn("denied the request: user u is not in ORG_A", err)
+        self.assertNotIn("AlreadyExists", err)
+
+    def lose(self, **status):
+        pod = self.pod()
+        pod["status"] = status
+        self.order("head", json.dumps(pod))
+
+    def test_a_pod_that_kubernetes_has_given_up(self):
+        """Nothing else would bring it back, and the new one needs its name."""
+        self.mio("-i", "old", "true")
+        self.lose(phase="Failed")
+        self.assertEqual(self.mio("--stop"), (0, "", "slurm-mio: your Slurm does not run\n"))
+        self.assertEqual(self.mio("true"), (0, "", ""))
+        self.assertEqual(self.image(), "nb")
+
+    def test_a_machine_that_does_not_answer(self):
+        """Its pod stays on the list, and the new one needs the name."""
+        self.mio("true")
+        self.order("stays", "x")
+        self.assertEqual(self.mio("--stop")[0], 0)
+        self.assertEqual(self.mio("true", END_LIMIT="1"), (0, "", "slurm-mio: the machine of your last Slurm does not answer. Starting without it\n"))
+        self.assertNotIn("deletionTimestamp", self.pod()["metadata"])
+
+    def test_it_closes_just_after_the_look(self):
+        """Or the command would wait for a pod that nobody makes."""
+        self.mio("true")
+        self.order("closes", "x")
+        self.assertEqual(self.mio("true", START_LIMIT="5"), (0, "", ""))
+        self.assertEqual(len(self.calls("create")), 2)
 
     def test_an_old_pod_does_not_count(self):
         self.order("pods", "head-0|2026-12-22T04:00:00Z|True\nhead-0|2026-12-22T04:00:00Z|True;head-1||False\n")
         self.assertEqual(self.mio("true")[0], 0)                                    # the fake refuses an exec into another pod than head-1
 
     def test_what_makes_waiting_hopeless(self):
-        for name, text, says in (("replica-failure", 'admission webhook "x" denied the request: user u is not in ORG_A', "denied the request: user u is not in ORG_A"),
+        for name, text, says in (("trouble", "\npod|\nover|Failed: Evicted The node was low on resource: memory.\nplace|", "Kubernetes has given its pod up: Evicted The node was low"),
                                  ("trouble", "\npod|\nplace|\nwaits|slurmctld: : \n0|\nwaits|shell: ImagePullBackOff: Back-off pulling image \"x\"\n0|", 'shell: ImagePullBackOff: Back-off pulling image "x"'),
                                  # of the init container that brings Slurm. The others wait for it
                                  ("trouble", "\npod|\nplace|\nwaits|slurm: ImagePullBackOff: no slurm-head\n0|\nwaits|shell: PodInitializing: \n0|\nwaits|slurmctld: PodInitializing: \n0|", "slurm: ImagePullBackOff: no slurm-head"),
-                                 ("trouble", "\npod|\nplace|\nwaits|slurmctld: CrashLoopBackOff: back-off 10s\n12|the controller's container has no Slurm in /x\nwaits|shell: : \n0|", "has no Slurm in /x")):
+                                 ("trouble", "\npod|\nplace|\nwaits|slurmctld: CrashLoopBackOff: back-off 10s\n12|the controller's container has no Slurm in /x\nwaits|shell: : \n0|", "has no Slurm in /x"),
+                                 ("trouble", "\npod|\nover|Running:  \nplace|\nwaits|shell: : \n0|\nwaits|slurmctld: CrashLoopBackOff: back-off 10s\n3|a warning\nmore\nfatal: a|b\n", "does not start: fatal: a|b\n")):
             with self.subTest(name):
                 self.order(name, text)
                 self.order("pods", "head-1||False\n" * 50)
@@ -114,7 +169,7 @@ class Start(World):
                 self.assertEqual(rc, 1)
                 self.assertIn("error: your Slurm does not start: ", err)
                 self.assertIn(says, err)
-                self.assertEqual(self.deployment()["spec"]["replicas"], 0)          # or it would try for ever, and the next try with another image would be refused
+                self.assertIsNone(self.pod())                                       # or it would try for ever, and the next try with another image would be refused
                 os.remove(f"{self.dir}/fake/{name}")
 
     def test_waiting(self):
@@ -123,7 +178,7 @@ class Start(World):
         self.assertEqual(self.mio("true"), (0, "", "slurm-mio: waiting: 0/9 nodes are available\n"))
         self.order("pods", "head-1||False\n" * 50)
         rc, _, err = self.mio("true", START_LIMIT="2")
-        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))       # it was there before, perhaps with jobs: not ours to close
+        self.assertEqual((rc, self.pod() is None), (1, False))                      # it was there before, perhaps with jobs: not ours to close
 
     def test_the_pod_of_a_failed_try_says_nothing(self):
         self.order("pods", "head-1||False\n" * 3)
@@ -138,7 +193,7 @@ class Start(World):
                 self.order("pods", "head-1||False\n" * 3)
                 self.order("trouble", f"\npod|\nplace|\nwaits|slurmctld: {waits}\n8|old words")
                 self.assertEqual(self.mio("true")[0], 0)
-                self.assertEqual(self.deployment()["spec"]["replicas"], 1)
+                self.assertIsNotNone(self.pod())
 
     def test_a_machine_that_fetches_the_image(self):
         """That takes as long as it takes, and the usual limit begins when it is done."""
@@ -149,7 +204,7 @@ class Start(World):
         self.mio("--stop")
         self.order("pods", "head-1||False\n" * 50)
         rc, _, err = self.mio("true", START_LIMIT="1", PULL_LIMIT="4", START_QUIET="0")
-        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 0))
+        self.assertEqual((rc, self.pod()), (1, None))
         self.assertEqual([re.sub("If it has not had the image nb before, it fetches that first.*", "IMAGE", line) for line in err.splitlines()],
                          ["slurm-mio: waiting: a machine gets the pod ready. IMAGE", "slurm-mio: error: your Slurm does not start: a machine gets the pod ready. IMAGE"])
 
@@ -164,10 +219,13 @@ class Place(World):
     """The pods show the workspace as the home directory. "cd" goes to $HOME here, which stands for it."""
 
     def workspace(self):
-        return self.deployment()["spec"]["template"]["metadata"]["labels"]["dsmlp/course"]
+        return self.pod()["metadata"]["labels"]["dsmlp/course"]
 
     def image(self):
-        return next(c["image"] for c in self.deployment()["spec"]["template"]["spec"]["containers"] if c["name"] == "shell")
+        return next(c["image"] for c in self.pod()["spec"]["containers"] if c["name"] == "shell")
+
+    def closed(self):
+        return len([c for c in self.calls("delete") if c[1] == "pod"])
 
     def test_the_directory_comes_along(self):
         os.makedirs(self.home + "/sub dir")
@@ -187,8 +245,8 @@ class Place(World):
         for args, cwd, old, new in ((["-w", "ORG_C"], None, "ORG_A", "ORG_C"), ([], self.dir + "/fs/ORG_B/home/u/there", "ORG_C", "ORG_B")):
             with self.subTest(new):
                 self.assertEqual(self.mio(*args, "pwd", cwd=cwd), (0, self.home + ("/there" if cwd else "") + "\n", f"slurm-mio: closing your Slurm in the workspace {old}, because it has nothing to do\n"))
-                self.assertEqual((self.workspace(), self.deployment()["spec"]["replicas"]), (new, 1))
-        self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 2)
+                self.assertEqual(self.workspace(), new)
+        self.assertEqual(self.closed(), 2)
         self.assertEqual(len([c for c in self.calls("wait") if "--for=delete" in c]), 2)       # the old one is gone before there is a new one
 
     def test_the_question_does_not_need_the_new_directory(self):
@@ -201,7 +259,7 @@ class Place(World):
         in_b = "in the workspace ORG_A, and not in ORG_B. "
         for args, cwd, why in ((["-w", "ORG_B"], None, in_b), ([], self.dir + "/fs/ORG_B/home/u", in_b), (["-i", "x"], None, "with the image nb, and not with x. ")):
             rc, _, err = self.mio(*args, "true", cwd=cwd)
-            self.assertEqual((rc, self.workspace(), self.image(), self.deployment()["spec"]["replicas"]), (1, "ORG_A", "nb", 1))
+            self.assertEqual((rc, self.workspace(), self.image()), (1, "ORG_A", "nb"))
             for text in ("error: your Slurm runs " + why, *words):
                 self.assertIn(text, err)
 
@@ -224,7 +282,7 @@ class Place(World):
         self.assertEqual(self.mio("-w", "ORG_B", "true")[0], 0)     # and now nobody is there
         self.process(0, "bash", 40)
         self.assertEqual(self.mio("--stop"), (0, "", ""))
-        self.assertEqual(self.deployment()["spec"]["replicas"], 0)
+        self.assertIsNone(self.pod())
 
     def test_one_that_does_not_answer_stays(self):
         self.mio("true")
@@ -243,14 +301,14 @@ class Place(World):
         self.mio("true")
         closing = "slurm-mio: closing your Slurm with the image {}, because it has nothing to do\n"
         self.assertEqual(self.mio("-i", "x", "true"), (0, "", closing.format("nb")))
-        self.assertEqual((self.workspace(), self.image(), self.deployment()["spec"]["replicas"]), ("ORG_A", "x", 1))
+        self.assertEqual((self.workspace(), self.image()), ("ORG_A", "x"))
         for args in ["-i", "x"], []:                                # it has that, or the user does not say
             self.assertEqual(self.mio(*args, "true"), (0, "", ""))
         self.assertEqual(self.mio("-i", "y", "true", K8S_COURSE="ORG_B"), (0, "", "slurm-mio: your Slurm runs in the workspace ORG_A\n" + closing.format("x")))
         self.assertEqual((self.workspace(), self.image()), ("ORG_A", "y"))
         self.assertEqual(self.mio("-i", "z", "-w", "ORG_B", "true")[0], 0)
         self.assertEqual((self.workspace(), self.image()), ("ORG_B", "z"))
-        self.assertEqual([c[-1] for c in self.calls("scale")], ["--replicas=0"] * 3)            # both at once is one change
+        self.assertEqual(self.closed(), 3)                          # both at once is one change
 
     def test_no_workspace(self):
         rc, _, err = self.mio("true", K8S_COURSE="")
@@ -263,14 +321,14 @@ class Stop(World):
         self.mio("true")
         self.order("jobs", "1000\n1001\n")
         rc, _, err = self.mio("--stop")
-        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))
+        self.assertEqual((rc, self.pod() is None), (1, False))
         self.assertIn("your Slurm has jobs: 1000 1001.", err)
 
     def test_nobody_knows(self):
         self.mio("true")
         self.order("pods", "head-1||False\n")
         rc, _, err = self.mio("--stop")
-        self.assertEqual((rc, self.deployment()["spec"]["replicas"]), (1, 1))
+        self.assertEqual((rc, self.pod() is None), (1, False))
         self.assertIn("nobody knows whether it has jobs", err)
 
     def test_nothing_runs(self):

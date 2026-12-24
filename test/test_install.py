@@ -101,11 +101,11 @@ class Install(unittest.TestCase):
         for cwd, said in ((self.root + "/src", "/login/src"), (self.dir + "/login", "/login")):
             r = self.client("pwd", cwd=cwd)
             self.assertEqual((r.returncode, r.stdout), (0, self.dir + said + "\n"), r.stderr)
-        with open(self.dir + "/fake/deployment") as f:
-            deployment = json.load(f)
-        self.assertNotRegex(json.dumps(deployment), "@[A-Z_]+@")
-        self.assertEqual(deployment["spec"]["template"]["metadata"]["labels"]["dsmlp/course"], "ORG_A")
-        head = next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "slurmctld")
+        with open(self.dir + "/fake/head") as f:
+            pod = json.load(f)
+        self.assertNotRegex(json.dumps(pod), "@[A-Z_]+@")
+        self.assertEqual(pod["metadata"]["labels"]["dsmlp/course"], "ORG_A")
+        head = next(c for c in pod["spec"]["containers"] if c["name"] == "slurmctld")
         self.assertEqual(head["command"][-1], "/home/u/slurm-mio-runtime/bin/slurm-mio-head")
         self.assertEqual(next(e["value"] for e in head["env"] if e["name"] == "SLURM_PREFIX"), conf["SLURM"])
         for args, cwd in (([], self.dir + "/fs/ORG_B/home/u"), (["-w", "ORG_B"], self.dir)):

@@ -72,7 +72,7 @@ while kill -0 $slurmd 2>/dev/null; do
     ticks=$(( ticks + 1 ))
     (( ticks % 10 == 0 )) || continue       # the rest every 5 seconds
     if ! head_answers; then
-        away=$(( away + 1 ))                # its Deployment brings a new one
+        away=$(( away + 1 ))                # the next slurm-mio of the user starts a new one
         if (( away * 5 >= 600 )) && ! job_steps; then
             log "no head for $(( away * 5 )) s, and nothing runs here: leaving"
             kill -TERM $slurmd; wait $slurmd; exit 1

@@ -19,7 +19,6 @@ class Kube:
         self.jobs = f"/apis/batch/v1/namespaces/{namespace}/jobs"
         self.pods = f"/api/v1/namespaces/{namespace}/pods"
         self.events = f"/api/v1/namespaces/{namespace}/events"
-        self.deployments = f"/apis/apps/v1/namespaces/{namespace}/deployments"
 
     def request(self, method, path, body=None):
         """Returns (HTTP status, answer). Raises Trouble if there is none."""
@@ -84,6 +83,7 @@ class Kube:
         status, answer = self.request("PATCH", f"{self.pods}/{pod}", {"spec": {"activeDeadlineSeconds": seconds}})
         return "" if status == 200 else answer.get("message") or f"HTTP status {status}"
 
-    def scale(self, deployment, pods):
-        status, answer = self.request("PATCH", f"{self.deployments}/{deployment}", {"spec": {"replicas": pods}})
-        return "" if status == 200 else answer.get("message") or f"HTTP status {status}"
+    def delete_pod(self, name, uid):
+        """Only the pod with this uid, and not a later one of the same name. Returns "" or why it was not done."""
+        status, answer = self.request("DELETE", f"{self.pods}/{name}", {"preconditions": {"uid": uid}})
+        return "" if status in (200, 202) else answer.get("message") or f"HTTP status {status}"

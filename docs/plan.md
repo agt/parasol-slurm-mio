@@ -26,7 +26,7 @@ closes when it has no jobs and nobody is in the shell.
 | The build | A recipe in this repository. Adam builds and publishes it. |
 | The head's image | One of its own, under `ghcr.io/ucsd-ets`, but under `ghcr.io/agt` as long as the repository is there, with the patched Slurm for all pods. |
 | `kubectl` in the shell and in job pods | Yes, from the head's image, beside Slurm's commands: the user's image may have none. One minor version before the newest at the time of the build, so it works with every API server that Kubernetes supports then (23 December) |
-| Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `SETTINGS` in `client.conf` can change some of them without a new image (23 December). It is no lock: users can change their own Deployment. `~/.dsmlp` is not read. |
+| Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `SETTINGS` in `client.conf` can change some of them without a new image (23 December). It is no lock: users can change their own Slurm. `~/.dsmlp` is not read. |
 | GPU classes | `small`, `medium`, `large`, `xlarge` |
 | The finished wrappers | Not released. Of that branch only the `launch.sh` fix for small pods goes out. |
 | Tests | `agt` has a student's rights. Several GPUs may be used until 15 January 2027. The development cluster is set up like production, without GPUs. |
@@ -71,7 +71,7 @@ directory is in none.
 
 ## What was decided on 2026-12-22
 
-Adam decided on two containers and on the Deployment, and that commands typed in the
+Adam decided on two containers and on a Deployment (*changed on 23 December: a bare pod, see below*), and that commands typed in the
 pods of notebooks can wait. The rest of this section is what the branch proposes with
 it: the rules in Lua, the environment and image of a job, one Slurm for all pods, and
 the names of PARASOL's options.
@@ -94,7 +94,7 @@ must not end `slurmctld`. Each container has its own limit, its own image and it
 own processes. The shell has the image of the user's jobs, with their tools; the
 controller has a small one.
 
-**A Deployment keeps the head, not a Job.** If a container ends, Kubernetes starts it
+**A Deployment keeps the head, not a Job.** *Changed on 23 December: see below.* If a container ends, Kubernetes starts it
 again and the other one goes on. If the pod is lost, there is a new one. So job pods
 need no `kubectl`, and no code to bring a head back. The Job had
 `podReplacementPolicy: Failed`, which waits until the old pod is gone for certain. On
@@ -118,7 +118,7 @@ for. This is an exception to "the same values as `launch.sh`". The quota counts 
 so where that is what limits a user, half as many jobs run at once. For the head it would
 take both containers, 4 CPUs and 10 GB of the quota for as long as the shell is open. So
 on a machine that runs short the head can go before the jobs, and each `srun` and `salloc`
-in it ends. Jobs from `sbatch` go on, and there is a new head.
+in it ends. Jobs from `sbatch` go on, and there is a new head with the next `slurm-mio`.
 
 **One Slurm for all pods**, with the patches. They change only `slurmctld`, so nothing
 speaks against it, and there is one build and one place, `/opt/slurm-mio/slurm` in the
@@ -203,6 +203,31 @@ What follows from it, or was added:
 It has been tried with the unit tests, with the rules in a real `slurmctld`, and by giving what the broker makes to
 the code of the controller that reads it. **The two have never run together.**
 
+## What was decided on 2026-12-23
+
+**The head is a bare pod, for now** (decided by Adam). The first runs of the head's image
+on PARASOL showed that the webhook gives the home directory, `private/`,
+`/opt/k8s-support` and `HOME` only to the first container of a pod, and that it gives a
+pod without a deadline 6 hours. The controller's container can mount the volumes of the
+webhook by their names, but Kubernetes refuses that in a Deployment, and a deadline as
+well. A change of the webhook takes two weeks.
+
+| | With the Deployment | With the bare pod |
+|---|---|---|
+| A container ends | Kubernetes starts it again | The same |
+| The pod is lost: its machine fails or runs short, or somebody deletes it | A new one comes by itself | The next `slurm-mio` makes a new one. It also takes a pod off the list whose machine does not answer |
+| Jobs that run then | They go on | They go on. A pod in which nothing runs any more leaves after 10 minutes without a head |
+| Jobs that wait then | They start with the new head | They wait for the next `slurm-mio` |
+| A job that comes while the head closes | A new head is asked for | Slurm refuses it |
+
+When the webhook serves all containers and leaves a missing deadline alone, the
+Deployment can come back. Pods of jobs could also start a new head, but that would not
+help somebody whose jobs all wait, so it was left out.
+
+**The head takes out a line of `/etc/passwd` itself.** Some machines add one for the uid of
+the pod, with the group 0, and `slurmctld` then stops with "Failed to set GID to 0". When
+`initenv-createhomedir.sh` does it, `one_name` in `head.py` can go.
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -244,7 +269,7 @@ thread counts; and their tests. The commands themselves do not.
 ```
 dsmlp-login                 the user's namespace
 -----------                 ----------------------------------------------------
-slurm-mio                   head pod (Deployment slurm-mio-head)
+slurm-mio                   head pod slurm-mio-head
   1 start the head if        +- shell ---------+   +- slurmctld ----------------+
     none is running          | sbatch, srun .. |-->| slurmctld, with the rules  |
   2 open a shell  --exec---> | the user's tools|   | broker    state in private/|
@@ -268,7 +293,7 @@ such variables at all (`enableServiceLinks: false`).
 |---|---|
 | Service `svc-slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
 | Service `slurm-mio-nodes`, headless | The same. It gives job pods names that resolve |
-| Deployment `slurm-mio-head`, one pod | Made once. It has one pod from the first command until nothing has been going on for half an hour, and then none |
+| Pod `slurm-mio-head` | Made by the first command. It deletes itself when nothing has been going on for half an hour. If it is lost, the next `slurm-mio` makes a new one |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 
 **Where things are.** `$HOME/private/.slurm-mio` is readable only by the user, and
@@ -321,10 +346,10 @@ would hold the job. A line in the rules prevents that.
 **Closing.** The head closes after half an hour in which there was no job and no
 process in the shell besides its own. The shell's container touches a file every ten
 seconds while there is one. A job can still come in the moment in which the head closes,
-from somebody who has just opened the shell. So the head looks once more before it ends,
-and asks for a new head if there is a job. It does so only when it closes by itself, not
-after `slurm-mio --stop`. What is left is the instant between that look and the end of
-`slurmctld`.
+from somebody who has just opened the shell. Nobody would make another head for it. So the
+head first stops taking jobs, then looks once more, and then deletes its own pod. In that
+moment `sbatch` says "Required partition not available (inactive or drain)", and the next
+`slurm-mio` starts a new head. If a job was there after all, the head goes on as before.
 
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then
@@ -443,19 +468,29 @@ The rest:
 | A workspace that the user is not in; an image that does not exist; a webhook that serves only one of the two containers; a head in another workspace while there are jobs | Each stops with a message that names the reason |
 | From nothing to the end of a first `srun`, images already there | 4 to 6 seconds |
 
+**On PARASOL, on 23 December**, from a pod of `agt`, with the head as a bare pod. Slurm came from the
+published image 26.11.1-rc1, and the head's own code from the branch, because the code in that image is older.
+
+| What | Result |
+|---|---|
+| The webhook and our init container | It leaves it in the pods of the head and of the jobs, and adds its own after it. The pods of jobs are Guaranteed |
+| From nothing to the end of a first `srun` | 16 and 21 seconds |
+| The 56 everyday cases without GPUs, with pods of two | 54 pass. `no_directory` fails as it did before: the job does the right thing, but Slurm writes one more line than the case expects. `srun_interrupt` saw a job of another case that ran beside it, and passed three times when repeated |
+| The faults of `test/live/faults.sh`, 30 times each instead of 100 | All pass. An `srun` whose head is deleted ends after 110 seconds, with `InactiveLimit` at 30 s for this |
+| Kubernetes gives the pod of the head up while a job runs (by its deadline) | The job went on without a head, the next command made a new one in 13 seconds, and the job ended `COMPLETED` |
+| `sbatch` typed with `slurm-mio` just as the head closes, twice | A new head, and the job ran |
+| A workspace that does not exist; a controller without `HOME` | Each stops with a message that names the reason |
+
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
 run with a stand-in for Kubernetes.
 
-**Not tried yet:** anything of this on PARASOL itself, which comes first now; with a real
-Kubernetes or Slurm, what a review changed on 22 December (a broken stream, a job that
-comes while the head closes, waiting for an image, directories that are not the user's),
-and a head that gives way to another workspace or image, but for the look into the shell, which was
-tried in a container made with `runc`;
+**Not tried yet:** `slurm-mio` on `dsmlp-login` itself; the client taking a pod off the list whose machine does not
+answer, but for a unit test; a head that gives way to another workspace on a real cluster (another image was tried);
+GPUs since the change to two containers;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
-since Lua came in, on PARASOL; the head's image in a head pod, with the init container
-that brings Slurm (built and tried in Docker on 23 December: the copy, and a small Slurm with workers in other images). The
+since Lua came in, on PARASOL; an image with the head's code of the bare pod. The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
 runs, in images without Lua and without the other libraries. Three sources, of Slurm,
 PMIx and oac, came from the git repositories there, because the usual addresses
@@ -467,16 +502,6 @@ the pod up there was still no other one: it waits for the lost machine.
 
 **To be found out on PARASOL:**
 
-- **Does the webhook leave our init container in the pod?** It adds one of its own. If it
-  replaces the list, there is no Slurm in the shell and in the jobs. A dry run on the
-  server shows it: `kubectl create --dry-run=server -o yaml`.
-- **Does the webhook serve a pod with two containers?** Both need the home
-  directory, `private/` and `/opt/k8s-support`. If only the first gets them, the
-  controller's does not start, and the message is about
-  `/opt/k8s-support/bin/tini`. This comes before all else.
-- May a user's pod change the Deployment (`patch` on `deployments`)? The head closes
-  that way. If not, it stays open and says so in its log.
-- Does something on PARASOL remove or refuse Deployments, or pods without a deadline?
 - What do the two containers count toward the quota? The numbers in `head.json` are a
   guess: 2 CPUs and 8 GB for the shell, with a quarter of that as its request.
 - Can the pods of a user reach each other directly, under their own addresses? A

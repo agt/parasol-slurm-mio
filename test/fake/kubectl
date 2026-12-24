@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A kubectl that knows the head's Deployment and its pod, for test_client.py.
+"""A kubectl that knows the Services and the pod of the head, for test_client.py.
 What it has is in $FAKE as files. exec runs the command here. What goes wrong is
 ordered with files there: see World in test_client.py."""
 import json
@@ -37,26 +37,54 @@ args = args[2:]
 with open(FAKE + "/log", "a") as f:
     f.write(json.dumps(args) + "\n")
 query = next((a[len("jsonpath="):] for a in args if a.startswith("jsonpath=")), "")
-deployment = json.loads(read("deployment", "null"))
-runs = deployment and deployment["spec"]["replicas"]
+head = json.loads(read("head") or "null")       # its pod. "status" and "deletionTimestamp" are there only if a test, or "stays", has put them there
+gone = head and head["metadata"].get("deletionTimestamp", "")
+phase = head and head.get("status", {}).get("phase", "Running")
+runs = head and not gone and phase == "Running"
 if read("away"):
     sys.exit("Unable to connect to the server: dial tcp: i/o timeout")
-if args[0] == "apply":
-    text = sys.stdin.read()
-    if refusal := take("refusal"):
-        sys.exit("Error from server: " + refusal)
-    write("deployment", json.dumps(next(i for i in json.loads(text)["items"] if i["kind"] == "Deployment")))
-elif args[0] == "scale":
-    deployment["spec"]["replicas"] = int(args[-1].partition("=")[2])
-    write("deployment", json.dumps(deployment))
-elif args[:2] == ["get", "deployment"]:
-    if "ReplicaFailure" in query:
-        print(read("replica-failure"), end="")
-    elif deployment:
-        spec = deployment["spec"]["template"]
-        print("|".join([str(runs), spec["metadata"]["labels"]["dsmlp/course"], next(c["image"] for c in spec["spec"]["containers"] if c["name"] == "shell")]), end="")
+given = json.load(sys.stdin) if args[0] == "create" else {}
+if given.get("kind") == "List":
+    failed = False
+    def refuse(text):
+        global failed
+        failed = True
+        print("Error from server " + text, file=sys.stderr)
+    for item in given["items"]:
+        kind, name = item["kind"].lower() + "s", item["metadata"]["name"]
+        if kind == "services" and name in read("services").split():
+            refuse(f'(AlreadyExists): error when creating "STDIN": services "{name}" already exists')
+        elif kind == "services":
+            write("services", read("services") + name + "\n")
+        elif refusal := take("refusal"):
+            refuse(f'(Forbidden): error when creating "STDIN": {refusal}')
+        elif other := read("other"):        # somebody else has been faster
+            write("head", other)
+            write("other", "")
+            refuse(f'(AlreadyExists): error when creating "STDIN": pods "{name}" already exists')
+        elif head:
+            refuse(f'(AlreadyExists): error when creating "STDIN": pods "{name}" already exists')
+        else:
+            write("head", json.dumps(item))
+    sys.exit(failed)
+elif args[0] == "delete" and "-l" in args:
+    assert "--field-selector=status.phase=Failed" in args, args
+    if phase == "Failed":
+        write("head", "")
+elif args[:3] == ["delete", "pod", "c-head"]:
+    if head and read("stays") and "--force" not in args:        # its machine does not answer
+        head["metadata"]["deletionTimestamp"] = "2026-12-22T04:00:00Z"
+        write("head", json.dumps(head))
+    else:
+        write("head", "")
+elif args[0] == "get" and args[1] == "pod" and args[2].endswith("-head"):
+    if head:
+        print("|".join([gone, phase, head["metadata"]["labels"]["dsmlp/course"], next(c["image"] for c in head["spec"]["containers"] if c["name"] == "shell")]), end="")
+    if closes := read("closes"):            # just after this look
+        write("head", "")
+        write("closes", "")
 elif args[0] == "create":        # the pod in which test/live/install.sh builds Slurm. Its command runs here, with $FAKE/places instead of the pod's directories
-    pod = json.load(sys.stdin)
+    pod = given
     write("build-pod", json.dumps(pod))
     command = pod["spec"]["containers"][0]["command"]
     assert command[2].endswith("/initenv-createhomedir.sh"), command

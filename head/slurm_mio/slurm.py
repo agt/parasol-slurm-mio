@@ -40,6 +40,13 @@ def answers(seconds=0.0):
             time.sleep(0.2)
 
 
+def open_partition(name, is_open=True):
+    """A closed one refuses new jobs, with a message. It is open again when slurmctld starts anew."""
+    rc, out, err = run("scontrol", "update", f"PartitionName={name}", "State=" + ("UP" if is_open else "DRAIN"))
+    if rc:
+        raise Away(f"scontrol update {name}: {(err or out).strip()[:300]}")
+
+
 def show(what, name=None, env=None):
     """The jobs or nodes, from "scontrol show ... --json". Raises Away without
     a proper answer. An empty list can still be wrong: see broker.py."""

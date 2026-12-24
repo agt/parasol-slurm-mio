@@ -196,4 +196,4 @@ put "$client" client
 
 say "done. On dsmlp-login, in the home directory of the workspace $workspace: $inside/client/slurm-mio"
 say "a head that runs now keeps the old code. To close it: $inside/client/slurm-mio --stop"
-say "to remove it, first: kubectl -n $user delete deployments,jobs,services -l slurm-mio/cluster=$cluster    and then the directory $run"
+say "to remove it, first: kubectl -n $user delete jobs,pods,services -l slurm-mio/cluster=$cluster    and then the directory $run"
