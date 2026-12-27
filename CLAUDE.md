@@ -18,8 +18,8 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (200), a minute
-test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
+test/run.sh                                                             # all unit tests (208), a minute
+test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
 test/run.sh test_client.Session                                         # one class
@@ -100,8 +100,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    Slurm does not show it to the broker.
 4. The job waits in partition `batch`, whose nodes are `State=FUTURE` templates, one for each GPU type, that never exist
    (`conf.py`).
-5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. While it has no gangs it asks Kubernetes only once in
-   `LOOK_EVERY`, and one list of Events says for all gangs why they have no pods (`refused`). It takes eligible jobs in strict
+5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. It asks Kubernetes for its lists only when
+   the watches of Jobs and pods (`kube.Watch`) have heard of a change, or after `LOOK_EVERY`, and one list of Events says for all gangs why they have no pods (`refused`). It takes eligible jobs in strict
    order of priority (a smaller job does not overtake one that waits for room), sizes each with `shape.py`, and creates a
    gang from `pods.py`, named `slurm-SID-tSERIAL`. Each pod runs `node-entry.sh`: a dynamic slurmd named `GANG-INDEX`,
    with the gang's name as a feature. When all pods have registered, the broker moves the job to partition `pods`, with
@@ -138,6 +138,10 @@ found is fixed together with the test that shows it.
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
   only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
   decides nothing.
+- **A watch only says that something has changed.** The broker then asks for the Jobs and after them the pods, and decides everything on these two
+  whole answers: when a pod dies Kubernetes deletes the others of its gang, and two streams could tell it in the wrong order. After it has written something itself
+  it asks again, too (`seen = None`), so every new request that writes needs this. While a watch does not run, it asks in each round. Events may be listed in
+  a user's pod, but not watched.
 - **Only the controller of the reservations writes `suspend`, the toleration, and `galends/` on pods.** The broker writes `galends/` once,
   when it makes the Job, and decides by `suspend` and the annotations of the Job. Events are only shown. Somebody else who
   writes `suspend` makes that controller give up on the job. A gang can be woken and put to sleep again under the same name, so
@@ -218,8 +222,9 @@ found is fixed together with the test that shows it.
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
 - `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
+- `test_kube.py` tests the watches, with a small server in the file.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
-  on a clock of its own: `rounds(count, seconds)`.
+  on a clock of its own: `rounds(count, seconds)`. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
   `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.

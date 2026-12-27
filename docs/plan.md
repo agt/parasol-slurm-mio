@@ -591,9 +591,10 @@ Before volunteers get it (C1):
 - a job that waits for hours, and a job and an `srun` that run for hours;
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;
-- what waiting heads ask of the API server, for many users at once. The broker asks
-  for two lists each second for as long as a job runs, and for two each minute while
-  there are no pods. With a watch it would ask only once;
+- what waiting heads ask of the API server, for many users at once. Since
+  27 December the broker watches its Jobs and pods, and asks for the two lists only when
+  something has changed, or once a minute. On PARASOL that was 6 requests in 185 seconds
+  for a job that runs, where it was two each second before. Two watches stay open for each head;
 - `test_settings.SameAsLaunchSh`, beside a current copy of `launch-sh`.
 
 Before everyone gets it (C2): the "Done when" lists of stages 3, 4 and 5 of the
