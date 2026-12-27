@@ -53,11 +53,11 @@ class Kube:
     def list_pods(self, labels):
         return self.list(self.pods, labelSelector=labels)
 
-    def refusals(self, job):
-        """What Kubernetes said when it could not make the pods of a Job, the last one first."""
-        found = self.list(self.events, fieldSelector=f"involvedObject.name={job},reason=FailedCreate")
-        found.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "", reverse=True)
-        return [e["message"] for e in found]
+    def refusals(self):
+        """What Kubernetes last said of each Job whose pods it could not make, by the Job's name."""
+        found = self.list(self.events, fieldSelector="involvedObject.kind=Job,reason=FailedCreate")
+        found.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")
+        return {e["involvedObject"]["name"]: e.get("message") or "" for e in found}
 
     def notices(self):
         """What the controller of the reservations last said of each Job, by the Job's uid: its short reason, and the text."""
