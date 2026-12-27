@@ -99,9 +99,10 @@ class FakeSlurm:
 class FakeKube:
     def __init__(self, world):
         self.world, self.jobs, self.pods, self.deleted, self.refusal, self.away, self.events = world, {}, [], [], "", False, []
-        self.trouble, self.said, self.deaf, self.asked = False, {}, False, 0
+        self.trouble, self.said, self.deaf, self.asked, self.lists, self.whys = False, {}, False, 0, 0, 0
 
     def list_jobs(self, labels):
+        self.lists += 1
         if self.away:
             raise Trouble("no answer")
         return copy.deepcopy(list(self.jobs.values()))
@@ -109,8 +110,9 @@ class FakeKube:
     def list_pods(self, labels):
         return copy.deepcopy(self.pods)
 
-    def refusals(self, job):
-        return self.events
+    def refusals(self):
+        self.whys += 1
+        return {name: self.events[0] for name in self.jobs} if self.events else {}
 
     def notices(self):
         self.asked += 1
@@ -263,6 +265,44 @@ class Fault1(World):
         self.assertEqual(self.kube.deleted, [])
         self.assertEqual(self.slurm.jobs["1000"]["job_state"], ["RUNNING"])
 
+    def test_without_gangs_kubernetes_is_hardly_asked(self):
+        self.slurm.job(1000, hold=True, state_reason="JobHeldUser")     # has no pods, and may stay for days
+        self.rounds(600)
+        self.assertLessEqual(self.kube.lists, 600 / broker.LOOK_EVERY + 1)
+        # A job that comes then is served as fast as before
+        before = self.kube.lists
+        self.start("1001")
+        self.rounds(10)
+        self.assertGreaterEqual(self.kube.lists - before, 10)
+
+    def test_a_gang_that_nobody_expects_is_found_in_time(self):
+        """Such as one of a request without an answer, which arrives after all."""
+        self.rounds(3)
+        self.kube.create_job(pods.job_manifest("slurm-1000-t1", "1000", shape.Shape(1, 1, 1024, 0, ""), {}, CLUSTER, self.settings, []))
+        self.rounds(broker.LOOK_EVERY + broker.UNKNOWN_WAIT + 5)
+        self.assertEqual(self.kube.deleted, ["slurm-1000-t1"])
+
+    def test_after_a_request_without_an_answer_it_looks_again(self):
+        self.rounds(3)
+        make = self.kube.create_job
+
+        def lost(manifest):
+            make(manifest)
+            raise Trouble("timed out")
+        self.slurm.job(1000)
+        with mock.patch.object(self.kube, "create_job", lost):
+            self.rounds()
+        before = self.kube.lists
+        self.rounds()
+        self.assertEqual(self.kube.lists, before + 1)
+        self.assertEqual((list(self.kube.jobs), self.slurm.jobs["1000"]["hold"]), (["slurm-1000-t1"], False))
+
+    def test_a_look_without_an_answer_does_not_count(self):
+        self.rounds(3)
+        self.kube.away, before = True, self.kube.lists
+        self.rounds(broker.LOOK_EVERY + 10)
+        self.assertGreater(self.kube.lists - before, 5)         # each round once the last answer is too old
+
     def test_the_pods_of_an_ended_job_go_at_once(self):
         gang = self.start()
         self.slurm.jobs["1000"]["job_state"] = ["COMPLETED"]
@@ -353,6 +393,23 @@ class Life(World):
         self.assertIn("Kubernetes refuses the pods", self.slurm.jobs["1000"]["admin_comment"])
         self.rounds(20)
         self.assertTrue(self.slurm.jobs["1000"]["hold"])
+
+    def test_one_answer_says_why_for_all_gangs(self):
+        self.kube.make_pods = lambda name: None
+        self.kube.events = ["Error creating: pods \"x\" is forbidden: exceeded quota: q"]
+        for i in range(10):
+            self.slurm.job(1000 + i)
+        self.rounds(4)
+        for i in range(10):
+            self.assertIn("Waiting for quota: exceeded quota: q", self.slurm.jobs[str(1000 + i)]["admin_comment"])
+        self.assertEqual(self.kube.whys, 1)
+        self.rounds(60)
+        self.assertLessEqual(self.kube.whys, 1 + 60 / broker.REFUSALS_EVERY)
+        # A gang that is younger than the answer does not have to wait for the next one
+        self.rounds(20, 0.1)
+        self.slurm.job(1010)
+        self.rounds(5)
+        self.assertIn("Waiting for quota", self.slurm.jobs["1010"]["admin_comment"])
 
     def test_pods_that_never_register(self):
         self.slurm.job(1000)

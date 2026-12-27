@@ -41,6 +41,8 @@ REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
 GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
+REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
+LOOK_EVERY = 60         # between two looks at Kubernetes while we have nothing there
 
 
 def seconds_of(text):
@@ -123,6 +125,8 @@ class Broker:
         self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
         self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
+        self.refusals, self.refusals_at = {}, 0                 # why Kubernetes makes no pods, for all gangs
+        self.nothing_there, self.looked_at = False, 0           # whether the last round found nothing of ours in Kubernetes, and when it was asked
         self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
 
     # ------------------------------------------------------------ small things
@@ -198,14 +202,32 @@ class Broker:
                 self.log("cannot read what the reservation system says:", e)
         return self.heard
 
+    def refused(self, gang, age):
+        """Why Kubernetes makes no pods for this gang, or nothing. One answer serves all gangs, unless this one is younger than it."""
+        if self.now() - self.refusals_at >= REFUSALS_EVERY or self.now() - self.refusals_at > age - 2:
+            self.refusals = self.kube.refusals()
+            self.refusals_at = self.now()
+        return self.refusals.get(gang, "")
+
     # ------------------------------------------------------------ one round
+    def look(self):
+        """The Jobs and pods of all gangs, the Jobs first. Only this broker makes gangs. So while there are none, and no job has the
+        mark of one, there is nothing to ask for, but for a look now and then."""
+        if self.nothing_there and self.now() - self.looked_at < LOOK_EVERY:
+            return [], []
+        ours = self.labels + ",slurm-mio/role=job"
+        found = self.kube.list_jobs(ours), self.kube.list_pods(ours)
+        self.looked_at = self.now()                             # only now: without an answer the next round asks again
+        return found
+
     def round(self):
         """Look at everything once and do what is next. Raises Away or Trouble
         when an answer is missing; then nothing was decided on half a view.
         Returns whether there is anything to wait for."""
-        gangs = {k["metadata"]["name"]: k for k in self.kube.list_jobs(self.labels + ",slurm-mio/role=job")}         # Kubernetes first, then Slurm
-        pods = {}
-        for p in self.kube.list_pods(self.labels + ",slurm-mio/role=job"):
+        found, theirs = self.look()                             # Kubernetes first, then Slurm
+        self.nothing_there = False                              # until this round is through: it may make a gang, and fail after that
+        gangs, pods = {k["metadata"]["name"]: k for k in found}, {}
+        for p in theirs:
             of_gang = pods.setdefault(p["metadata"]["labels"].get("slurm-mio/gang"), {})
             # The reservation system can stop a gang and start it again. Then the old pods may still be ending beside the new ones
             if index_of(p) not in of_gang or not p["metadata"].get("deletionTimestamp"):
@@ -237,6 +259,7 @@ class Broker:
                 self.ask(job)
         self.sweep(everything)
         self.alive = len(gangs) + len(self.nodes) + len(self.live)
+        self.nothing_there = not self.alive and not theirs
         return bool(waiting or gangs)
 
     def share(self):
@@ -450,8 +473,8 @@ class Broker:
         if age is None:
             age = self.now() - seconds_of(manifest["metadata"]["creationTimestamp"])
         if len(pods) < wanted and age > 2:
-            if refusals := self.kube.refusals(manifest["metadata"]["name"]):
-                text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", refusals[0])
+            if text := self.refused(manifest["metadata"]["name"], age):
+                text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", text)
                 if "exceeded quota" in text:
                     return "Waiting for quota: " + text, False
                 if quota := re.search(r"GPU quota exceeded\. Wanted (\d+) but with (\d+) already in use, the quota of (\d+)", text):     # the webhook's own words

@@ -592,8 +592,8 @@ Before volunteers get it (C1):
 - each of the four faults above shown to be cured, 100 times where chance is
   involved;
 - what waiting heads ask of the API server, for many users at once. The broker asks
-  for two lists each second for as long as a job runs. With a watch it would ask only
-  once;
+  for two lists each second for as long as a job runs, and for two each minute while
+  there are no pods. With a watch it would ask only once;
 - `test_settings.SameAsLaunchSh`, beside a current copy of `launch-sh`.
 
 Before everyone gets it (C2): the "Done when" lists of stages 3, 4 and 5 of the

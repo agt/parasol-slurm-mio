@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (195), 50 seconds
+test/run.sh                                                             # all unit tests (200), a minute
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head  # all but those of the client and of install.sh, under a second
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -100,7 +100,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    Slurm does not show it to the broker.
 4. The job waits in partition `batch`, whose nodes are `State=FUTURE` templates, one for each GPU type, that never exist
    (`conf.py`).
-5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. It takes eligible jobs in strict
+5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. While it has no gangs it asks Kubernetes only once in
+   `LOOK_EVERY`, and one list of Events says for all gangs why they have no pods (`refused`). It takes eligible jobs in strict
    order of priority (a smaller job does not overtake one that waits for room), sizes each with `shape.py`, and creates a
    gang from `pods.py`, named `slurm-SID-tSERIAL`. Each pod runs `node-entry.sh`: a dynamic slurmd named `GANG-INDEX`,
    with the gang's name as a feature. When all pods have registered, the broker moves the job to partition `pods`, with
