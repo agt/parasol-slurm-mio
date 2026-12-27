@@ -108,6 +108,10 @@ function slurm_job_submit(job, partitions, uid)
     -- --oversubscribe, if no --exclusive came after it. Slurm keeps it, but does not show it to the broker
     if job.shared == 1 then marks.share = 1 end
 
+    -- --signal, or SBATCH_SIGNAL and the like. The broker sends it when a pod is about to end, and Slurm does not show it. Without our patch 0006 these fields are nil.
+    -- Slurm gives numbers with a point (10.0)
+    if (job.warn_signal or 0) > 0 then marks.signal = ((job.warn_flags or 0) % 2 == 1 and "B:" or "") .. string.format("%d", job.warn_signal) end
+
     if job.min_mem_per_node == 0 then
         return refuse("--mem=0 (all the memory of a node) means nothing here: a pod is made as large as the job asks. Say how much the job needs")
     end
@@ -175,7 +179,7 @@ function slurm_job_submit(job, partitions, uid)
 
     if job.extra then slurm.log_user("note: ignoring --extra: PARASOL uses it itself") end
     local extra = {}
-    for _, name in ipairs{"image", "class", "prio", "share", "resv", "untimed"} do
+    for _, name in ipairs{"image", "class", "prio", "share", "resv", "untimed", "signal"} do
         if marks[name] then extra[#extra + 1] = name .. "=" .. marks[name] end
     end
     job.extra = table.concat(extra, " ")
