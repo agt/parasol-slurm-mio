@@ -42,7 +42,7 @@ GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
 REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
-LOOK_EVERY = 60         # between two looks at Kubernetes while we have nothing there
+LOOK_EVERY = 60         # between two looks at Kubernetes while nothing changes there
 
 
 def seconds_of(text):
@@ -126,7 +126,8 @@ class Broker:
         self.said, self.true_since = {}, {}
         self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
         self.refusals, self.refusals_at = {}, 0                 # why Kubernetes makes no pods, for all gangs
-        self.nothing_there, self.looked_at = False, 0           # whether the last round found nothing of ours in Kubernetes, and when it was asked
+        self.seen, self.looked_at = None, 0                     # the last answer of Kubernetes, and when it was asked. None: ask again, whatever the watches say
+        self.nothing_there = False                              # whether the last round found nothing of ours there
         self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
 
     # ------------------------------------------------------------ small things
@@ -172,6 +173,7 @@ class Broker:
 
     def drop(self, gang, why):
         self.log(f"delete {gang}: {why}")
+        self.seen = None
         self.kube.delete_job(gang)
         self.going.pop(gang, None)
 
@@ -211,14 +213,16 @@ class Broker:
 
     # ------------------------------------------------------------ one round
     def look(self):
-        """The Jobs and pods of all gangs, the Jobs first. Only this broker makes gangs. So while there are none, and no job has the
-        mark of one, there is nothing to ask for, but for a look now and then."""
-        if self.nothing_there and self.now() - self.looked_at < LOOK_EVERY:
-            return [], []
+        """The Jobs and pods of all gangs, the Jobs first. The last answer is still good if we have written nothing since and the watches
+        have heard of no change. Only this broker makes gangs, so while there are none, and no job has the mark of one, nothing is
+        watched either. A look now and then finds what was missed."""
         ours = self.labels + ",slurm-mio/role=job"
-        found = self.kube.list_jobs(ours), self.kube.list_pods(ours)
-        self.looked_at = self.now()                             # only now: without an answer the next round asks again
-        return found
+        changed = not self.nothing_there and self.kube.changed(ours)            # asked before the lists: what comes after it counts for the next round
+        if changed or self.seen is None or self.now() - self.looked_at >= LOOK_EVERY:
+            self.seen = None                                    # without an answer the next round asks again
+            at = self.now()
+            self.seen, self.looked_at = (self.kube.list_jobs(ours), self.kube.list_pods(ours)), at
+        return self.seen
 
     def round(self):
         """Look at everything once and do what is next. Raises Away or Trouble
@@ -371,6 +375,7 @@ class Broker:
             wanted = int(start + limit * 60 + self.settings["deadline_margin_seconds"] - seconds_of(pod["status"]["startTime"]))
             now = pod["spec"].get("activeDeadlineSeconds") or 10**9
             if 0 < wanted < now:
+                self.seen = None
                 trouble = self.kube.set_deadline(pod["metadata"]["name"], wanted)
                 self.log(f"deadline of {pod['metadata']['name']}: {now} -> {wanted} s {trouble}")
 
@@ -527,6 +532,7 @@ class Broker:
             if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
                 continue
             manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own), terms, job["time_limit"])
+            self.seen = None
             try:
                 refusal = self.kube.create_job(manifest)
             except Trouble:                                     # not a verdict, and not the job's fault: the next round tries the same name again

@@ -100,6 +100,12 @@ class FakeKube:
     def __init__(self, world):
         self.world, self.jobs, self.pods, self.deleted, self.refusal, self.away, self.events = world, {}, [], [], "", False, []
         self.trouble, self.said, self.deaf, self.asked, self.lists, self.whys = False, {}, False, 0, 0, 0
+        self.watched, self.known = True, None
+
+    def changed(self, labels):
+        """As the watches say it, or as it is without them."""
+        before, self.known = self.known, copy.deepcopy((self.jobs, self.pods))
+        return not self.watched or before != self.known
 
     def list_jobs(self, labels):
         self.lists += 1
@@ -271,9 +277,34 @@ class Fault1(World):
         self.assertLessEqual(self.kube.lists, 600 / broker.LOOK_EVERY + 1)
         # A job that comes then is served as fast as before
         before = self.kube.lists
-        self.start("1001")
-        self.rounds(10)
-        self.assertGreaterEqual(self.kube.lists - before, 10)
+        gang = self.start("1001")
+        self.assertLessEqual(self.kube.lists - before, 4)
+        self.assertIn(gang, self.kube.jobs)
+
+    def test_while_a_job_runs_kubernetes_is_asked_only_about_changes(self):
+        gang = self.start()
+        self.rounds(3)
+        before = self.kube.lists
+        self.rounds(600)
+        self.assertLessEqual(self.kube.lists - before, 600 / broker.LOOK_EVERY + 1)
+        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "Error", "exitCode": 1}}}]}
+        self.rounds()                                                   # seen as soon as with a list each second
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
+
+    def test_without_watches_it_asks_in_each_round(self):
+        self.kube.watched = False
+        self.start()
+        before = self.kube.lists
+        self.rounds(60)
+        self.assertEqual(self.kube.lists - before, 60)
+
+    def test_a_change_that_the_watches_miss_is_found_in_time(self):
+        gang = self.start()
+        self.rounds(3)
+        self.kube.changed = lambda labels: False
+        self.kube.pods = []
+        self.rounds(broker.LOOK_EVERY + broker.GONE_WAIT + 3)
+        self.assertEqual(self.slurm.nodes[gang + "-0"]["state"][0], "DOWN")
 
     def test_a_gang_that_nobody_expects_is_found_in_time(self):
         """Such as one of a request without an answer, which arrives after all."""

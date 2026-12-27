@@ -235,7 +235,7 @@ class Head:
 
         def tell(*words):
             log(*words, file=out)
-        broker = Broker(self.cluster, self.settings, Slurm(), kube.Kube(self.cluster["namespace"]), tell)
+        broker = Broker(self.cluster, self.settings, Slurm(), kube.Kube(self.cluster["namespace"], tell), tell)
         tell("broker start")
         while not self.stopping.is_set():
             waits = True
