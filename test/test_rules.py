@@ -104,6 +104,13 @@ class Marks(Rules):
             with self.subTest(line):
                 self.assertEqual(self.accepted(script=f"#!/bin/bash\n{line}\ntrue\n")[0]["extra"], extra)
 
+    def test_the_signal(self):
+        """--signal and SBATCH_SIGNAL come as numbers: 1 in warn_flags is B:, 256 is R:. Without --signal it is 0, and without the patch 0006 there is nothing."""
+        for signal, flags, extra in (10.0, 0.0, "signal=10"), (12.0, 1.0, "signal=B:12"), (12.0, 257.0, "signal=B:12"), (10.0, 256.0, "signal=10"), (0.0, 0.0, ""), (None, None, ""):
+            for script in "#!/bin/bash\n", None:
+                with self.subTest(signal=signal, flags=flags, script=script):
+                    self.assertEqual(self.accepted(script=script, warn_signal=signal, warn_flags=flags)[0]["extra"], extra)
+
     def test_oversubscribe(self):
         """Slurm gives a number: 0 for --exclusive, 1 for --oversubscribe, 2 and more for --exclusive=user and the like, 0xfffe for neither."""
         for shared, extra in (1.0, "share=1"), (0.0, ""), (2.0, ""), (float(0xfffe), ""):
@@ -113,7 +120,7 @@ class Marks(Rules):
 
     def test_the_broker_keeps_every_mark(self):
         self.galends = ["medium"]
-        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1", reservation="wait")[0]["extra"]          # and no --time
+        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1", reservation="wait", warn_signal=10.0)[0]["extra"]          # and no --time
         self.assertEqual(tuple(m.partition("=")[0] for m in extra.split()), broker.OURS)
 
     def test_an_image_that_would_break_the_marks(self):

@@ -347,9 +347,9 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42 untimed=1")
+        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42 untimed=1 signal=B:10")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "1", "slurm-1000-t1"])
+        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "1", "B:10", "slurm-1000-t1"])
         self.assertEqual(self.kube.jobs[gang]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"], {"cpu": "500m", "memory": "1074Mi"})
 
     def test_a_pod_is_lost(self):
@@ -820,6 +820,18 @@ class Reservations(World):
         self.warn("", "")
         self.assertEqual(self.comment(), " ")
         self.assertEqual(self.slurm.jobs["1000"]["job_state"], ["RUNNING"])
+
+    def test_the_signal_that_was_noted(self):
+        """What came from SBATCH_SIGNAL is not in the command line, and goes before what the script says."""
+        self.slurm.script = lambda job_id: "#!/bin/bash\n#SBATCH --signal=USR1@60\n"
+        for mark, sent in (" signal=B:12", "scancel --signal=12 --batch 1000"), (" signal=10", "scancel --signal=10 1000"), ("", "scancel --signal=USR1 1000"):
+            with self.subTest(mark):
+                self.slurm.jobs, self.slurm.nodes, self.slurm.log, self.kube.jobs, self.kube.pods = {}, {}, [], {}, []
+                self.restart_head()
+                self.run_it(extra="class=medium" + mark)
+                self.kube.stop(self.GANG, "Its GPUs were needed for a booking.", grace=60)
+                self.rounds(3)
+                self.assertEqual(self.signals(), [sent])
 
     def test_a_risk_that_cannot_be_read_is_a_high_one(self):
         self.run_it(submit_line="sbatch --signal=USR1@60 x.sh")

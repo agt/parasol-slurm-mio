@@ -30,7 +30,7 @@ from .shape import number
 WAITS_FOR_NODES = {"Resources", "Priority", "None", "ReqNodeNotAvail", "PartitionConfig"}
 LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED"}
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
-OURS = ("image", "class", "prio", "share", "resv", "untimed")      # stored by job_submit.lua when the job was submitted; they stay
+OURS = ("image", "class", "prio", "share", "resv", "untimed", "signal")      # stored by job_submit.lua when the job was submitted; they stay
 
 TRIES = 3               # gangs that may fail before the job is held
 ADMISSIONS = 5          # times that the reservation system may let a gang in without all its pods getting a place
@@ -354,11 +354,15 @@ class Broker:
                 self.update(f"nodename={gang}-{index_of(p)}", "state=down", "reason=" + text[:200])
 
     def own_signal(self, job):
-        """scancel's options for the job's --signal=[B:]SIG[@time]. Slurm does not show it, so look in its command line and its script."""
-        found = re.search(r"--signal[= ](\S+)", job["submit_line"] or "") or re.search(r"^#SBATCH\s.*--signal[= ](\S+)", self.slurm.script(job["job_id"]), re.M)
-        if not found:
-            return None
-        flags, _, name = found.group(1).rpartition(":")
+        """scancel's options for the job's --signal=[B:]SIG[@time]. Slurm does not show it, but job_submit.lua has noted it, also if it came from SBATCH_SIGNAL.
+        A job from before that, or a Slurm without our patch 0006, has no such mark. Then look in the command line and the script."""
+        text = marks_of(job).get("signal")
+        if not text:
+            found = re.search(r"--signal[= ](\S+)", job["submit_line"] or "") or re.search(r"^#SBATCH\s.*--signal[= ](\S+)", self.slurm.script(job["job_id"]), re.M)
+            if not found:
+                return None
+            text = found.group(1)
+        flags, _, name = text.rpartition(":")
         return ["--signal=" + name.partition("@")[0]] + (["--batch"] if "B" in flags else [])
 
     def lower_deadline(self, job, pods):

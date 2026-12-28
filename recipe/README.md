@@ -6,7 +6,7 @@
 | `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
-| `patches/` | three small changes to slurmctld |
+| `patches/` | four small changes to slurmctld and its Lua plugin |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
@@ -77,8 +77,10 @@ its state at once, and not after up to 5 s. The patches do the rest:
 - `0002` a cancel asks for a save. Stock: none is asked for.
 - `0005` the end of a prolog asks for a save. Stock: none is asked for, and after a crash in that second the job shows as CONFIGURING until its end, without a time limit.
 - `0004` a job that waits for pods is said to wait for "Resources". Stock: "nodes are down, drained or reserved", which frightens users and is wrong here.
+- `0006` `job_submit.lua` can read the signal of `--signal`, `SBATCH_SIGNAL` and the like. Stock: Slurm shows it nowhere, and the broker, which sends it when Kubernetes ends a pod,
+  has to look for it in the command line and the script. There it misses what came from the environment.
 
-They change only slurmctld, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
+They change only slurmctld and a plugin that it alone loads, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
 backfill scheduler, which is not used here. It does not save a start at once, so a job would run twice after a crash. Do not turn it on without that patch.
 
 ## Licences
@@ -105,7 +107,7 @@ This is a reading by an engineer, not legal advice.
 1. `SLURM=` and its sum, from <https://download.schedmd.com/slurm/SHA256>. Build with `--stock` first.
 2. The patches go on with `--fuzz=0`. If one stops, look at the place by hand. Ask each time whether they are still needed:
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
-   `_slurm_rpc_kill_jobs` in `proc_req.c`)?
+   `_slurm_rpc_kill_jobs` in `proc_req.c`)? Is there a `warn_signal` in `src/plugins/job_submit/lua/job_submit_lua.c`?
 3. The change log: anything about dynamic nodes, stepmgr, requeue, state.
 4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
    with the old one: slurmctld may be newer than slurmd (three releases back), never older.

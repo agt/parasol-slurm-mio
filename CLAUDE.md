@@ -127,8 +127,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 Much of the design is there to cure the faults in `docs/plan.md`, and these points hold it together. A fault that is
 found is fixed together with the test that shows it.
 
-- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv untimed` from
-  `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later), then `gang serial bad restart rq user` from the broker, and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
+- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv untimed signal` from
+  `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later; `signal`: what `--signal` or `SBATCH_SIGNAL` said, as a number, with `B:` before it if only the script gets it), then `gang serial bad restart rq user` from the broker, and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
@@ -166,8 +166,8 @@ found is fixed together with the test that shows it.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
   GPUs until its time is up.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
-  twice. `SAVE_MAX_WAIT=0` and two of the three patches in `recipe/patches/` make slurmctld save at once, so that a crash
-  loses nothing; `0004` changes the reason shown for a job that waits for pods.
+  twice. `SAVE_MAX_WAIT=0` and two of the four patches in `recipe/patches/` make slurmctld save at once, so that a crash
+  loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
   `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in

@@ -1,0 +1,18 @@
+Slurm keeps the signal of --signal, SBATCH_SIGNAL, SALLOC_SIGNAL and SLURM_SIGNAL with
+the job, and shows it nowhere. The broker sends it when Kubernetes ends a pod, so it has
+to know it. Let job_submit.lua read it, which notes it for the broker.
+
+--- a/src/plugins/job_submit/lua/job_submit_lua.c
++++ b/src/plugins/job_submit/lua/job_submit_lua.c
+@@ -774,6 +774,11 @@
+ 		}
+ 	} else if (!xstrcmp(name, "wait4switch")) {
+ 		lua_pushnumber(L, job_desc->wait4switch);
++	} else if (!xstrcmp(name, "warn_flags")) {
++		/* PARASOL: --signal, which Slurm shows nowhere else */
++		lua_pushnumber(L, job_desc->warn_flags);
++	} else if (!xstrcmp(name, "warn_signal")) {
++		lua_pushnumber(L, job_desc->warn_signal);
+ 	} else if (!xstrcmp(name, "work_dir")) {
+ 		lua_pushstring(L, job_desc->work_dir);
+ 	} else if (!xstrcmp(name, "wckey")) {

@@ -120,7 +120,7 @@ take both containers, 4 CPUs and 10 GB of the quota for as long as the shell is 
 on a machine that runs short the head can go before the jobs, and each `srun` and `salloc`
 in it ends. Jobs from `sbatch` go on, and there is a new head with the next `slurm-mio`.
 
-**One Slurm for all pods**, with the patches. They change only `slurmctld`, so nothing
+**One Slurm for all pods**, with the patches. They change only `slurmctld` and its Lua plugin, so nothing
 speaks against it, and there is one build and one place, `/opt/slurm-mio/slurm` in the
 head's image. An init container copies it from there for the shell and into each job pod,
 beside the init container of the webhook. So `/opt/k8s-support` needs no change, and the
@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 3 |
+| Patches | 5 | 4 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -370,7 +370,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has three small patches; without them a
+`slurmctld` writes each change at once and has four small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -630,7 +630,7 @@ Slurm does not know these, so the rules or the broker keep them.
 | Unknown partitions are ignored with a warning; a GPU class stays, also on a job without a GPU, with a notice (D4) | Rules |
 | `--nodes` above 1 is refused until C3, and then needs the opt-in until C4 (D6, D11) | Broker |
 | Requeue after a loss only with `--requeue` (D8) | `slurm.conf`, broker |
-| At preemption the job's own signal first, `SIGTERM` later (D9) | Broker |
+| At preemption the job's own signal first, `SIGTERM` later (D9). Also one from `SBATCH_SIGNAL`, `SALLOC_SIGNAL` or `SLURM_SIGNAL` | Rules, broker |
 | The pod's deadline is the job's limit plus two minutes (D13) | Broker |
 | A dependency that can never be met stays, until an age limit (D14) | Head |
 | Thread counts are set to the number of CPUs, unless set (D16) | `TaskProlog` |
@@ -652,7 +652,7 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to `slurmctld`.** Three, about ten lines, carried to each
+- **Private patches to `slurmctld`.** Four, about fifteen lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.
