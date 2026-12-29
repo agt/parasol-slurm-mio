@@ -228,6 +228,32 @@ help somebody whose jobs all wait, so it was left out.
 the pod, with the group 0, and `slurmctld` then stops with "Failed to set GID to 0". When
 `initenv-createhomedir.sh` does it, `one_name` in `head.py` can go.
 
+## What was decided on 2026-12-29
+
+**`salloc`** (the design was approved by Adam). It stays Slurm's own program, typed in the
+shell of the head. Alone it opens its shell in the pod of the job. In `salloc COMMAND` the
+command runs in the shell of the head, as it runs on the login node elsewhere, and only its
+`srun` steps go to the pod. What was wrong lay around it:
+
+| What went wrong | Decision |
+|---|---|
+| It waited for ever when its pod died | The cure of 22 December, in a pull request of its own |
+| A session in which nobody types and nothing is shown is cut after four hours, and its job ends with it. The usual job may run for six | Every ten minutes the client lets `kubectl` send the size of the window again. The size is the same, so no program hears of it |
+| It waited without a word, and only `squeue` said why | The terminal says it, too: each reason once, when it has lasted 10 seconds, or 30 if the pods just start |
+| Its time was up without a warning, and `scontrol update timelimit=` seemed to give it more. Kubernetes ended the pod all the same | The terminal says it five minutes before. A job that runs gets no more time, and the refusal says why: the deadline of a pod can only be lowered |
+| In its shell a step with `--gres=none` still found the GPUs, and `srun --gpus-per-task=1` was refused if the job had named a model | The two cures in `TaskProlog` of 21 December |
+| `salloc python train.py` runs where there is no GPU, and nothing says so | The manual page says it, with an example. No message: Slurm means it so, and of the seven sites whose rules can be read none warns. `job_submit.lua` could not, because it cannot tell `salloc python` from `srun python`. If a warning is ever wanted, `cli_filter.lua` is the place, which runs inside `salloc` |
+
+Left out on purpose: several pods (C3), jobs of unequal parts, X11, and a message for
+`salloc --no-shell`, which listens to none. A `salloc` still ends when the pod of the head is
+lost. After a broken connection only `tmux` in the shell of the head, or `--no-shell`, lets
+somebody go on. One question is open: how the cluster marks a pod that it deletes because its
+GPU was idle. Until that is known, the terminal says only "it was deleted".
+
+An outage of the webhook was seen on the same day, and Kubernetes put the whole page of a web
+server into its message. The reason now says in plain words that the check of new pods fails,
+and that Kubernetes tries again by itself.
+
 ## What was decided on 2026-12-30
 
 **"module" is a stand-in that looks into the job's own image** (decided by Adam). Scripts from other clusters
@@ -466,7 +492,7 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 | When | What |
 |---|---|
-| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Still to try: the GPU cures of 21 December, and why PyTorch fails on class small. Adam asks for GPU use after this date |
+| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Still to try: why PyTorch fails on class small. Adam asks for GPU use after this date |
 | Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
 | Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
 
@@ -597,6 +623,16 @@ Not tried: `dsmlp-login`, another user, and an editor.
 **`default_gpu_class` did not reach the pods.** A job with `--gpus=1` and no class got no label, and so the webhook's own default,
 `small`, whatever our setting said. Nobody saw it, because our default is `small` too.
 
+**On PARASOL, on 29 December**, from a pod of `agt`, for the two pull requests on `salloc`. Slurm came from the image
+26.11.1-mio1.1, and the head's own code, the job scripts and the client from the branches. The first branch has only the cures
+of 22 December, and the second also what was decided on 29 December.
+
+| What | Result |
+|---|---|
+| The everyday cases without GPUs, with pods of two | First branch: 64 of 66. Second branch: 71 of 72, with six new ones: the shell of a `salloc` on a terminal, in the pod and in an image of its own; `--no-shell`; a pod that dies; the end of its time; the reason why it waits. `no_directory` fails as before. On the first branch `cancel_running` met a quota on the number of Jobs, and passed when repeated |
+| The faults of `test/live/faults.sh` | First branch, 30 times each: all pass but one submission. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, 10 times each: all pass |
+| GPUs in class medium, second branch | All 8 cases pass. New are a step with `--gres=none`, which finds no GPU now, and `srun --gpus-per-task=1` in the shell of a `salloc`, without and with a model. With the old job scripts the first of them shows the fault |
+
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
 run with a stand-in for Kubernetes.
@@ -679,6 +715,8 @@ From a check of 21 December with Guaranteed pods, without GPUs
   To let it wait at the head of the queue would be worse: what fills the quota may be a notebook that stays for days.
 - The user's quota of GPUs is known only to the webhook. So a job that asks for more is refused only when it is tried, and
   `slurm-mio --quota` does not show it.
+- At its time limit a typed `srun` also prints "--task-epilog failed status=15", because Slurm ends our
+  `TaskEpilog` together with the program. It does no harm.
 - A pod whose machine ran out of memory most likely ends as `OOMKilled`, as when the job
   goes over its own limit. The broker then tells the user to ask for more `--mem`, and sets
   `requeue=0`, so a job submitted with `--requeue` is not run again. The message has to
@@ -723,11 +761,11 @@ tried from another namespace.
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
 | `client/` on `dsmlp-login`, in a directory that is not on the default `PATH`: the Debian package of the same build as the image, which puts it into `/opt/slurm-mio/client` | Volunteers, and only they | The same |
 | `site.images` beside the client, made with `slurm-mio-survey` and again for each new image, and `site.names` if the site needs it | Hints that name an image | When the client is there |
-| The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
+| The passwd fix in `initenv-createhomedir.sh`: write the list of users to a new file that then takes the place of the old one, and leave out other lines with the user's number | Each new session in a pod writes the list anew, and for a moment the user is not in it. On 27 December four commands failed with "Invalid user for SlurmUser", most likely for this. In a copy of these steps 85 of 949 look-ups did not find the user, and with a rename none of 920. It also saves `one_name` in `head.py` | Before C1 |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
-| The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines, and which models are cut into MIG slices | A job that names a model gets a machine that has it; one slice per pod on medium | Before C1 |
+| The table of GPU models and their classes, and which models are cut into MIG slices. The labels of the machines on 29 December: small has `1080ti` and `a30`; medium `a5000`, `a30`, `h100` and `b24gb` (n03, n53); large `l40s`; xlarge `b96gb`. Some machines with `1080`, `2080ti`, `a30` and `h100` have no class. The settings do not know `b24gb` and `b96gb` | A job that names a model gets a machine that has it; one slice per pod on medium | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
 | GPU use after 15 January | The C1 checks from `dsmlp-login`, and the GPU gang in production in March | Before 15 January |
 | Done on 29 December: a rule that lets the head read the quota of its namespace. Still open: whether the quotas grow, now that job pods count in full | The broker refuses what can never fit | Before C1 |
