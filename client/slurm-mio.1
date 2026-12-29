@@ -14,6 +14,8 @@ slurm-mio \- open a shell in your own small Slurm on PARASOL
 .br
 .B slurm-mio \-\-stop
 .br
+.B slurm-mio \-\-reset
+.br
 .B slurm-mio \-\-quota
 .br
 .B slurm-mio \-\-help
@@ -75,6 +77,16 @@ The container image of the shell, and of the jobs that name no other.
 Close your Slurm.
 This is refused if it has jobs.
 Shells that are open there end.
+.TP
+.B \-\-reset
+Close your Slurm whatever it does, also if it does not answer, and empty its queue.
+.B All your jobs are lost,
+those that run and those that wait, and nobody is asked.
+Programs that run in a job get a TERM, and ten seconds later a KILL.
+The next
+.B slurm-mio
+starts with an empty queue, in any workspace.
+The numbers of the jobs go on, so new jobs do not write over the output of old ones.
 .TP
 .B \-\-quota
 Show your quota of CPUs and memory, what all your pods take of it now, and the most that a job can get.
@@ -483,6 +495,14 @@ Close it:
 .in +4n
 .EX
 slurm-mio \-\-stop
+.EE
+.in
+.PP
+Give up all jobs and begin again, if nothing else helps:
+.PP
+.in +4n
+.EX
+slurm-mio \-\-reset
 .EE
 .in
 .SH SEE ALSO

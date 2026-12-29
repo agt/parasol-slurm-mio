@@ -6,6 +6,8 @@
 #   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
 #   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
 #                                 the last job has ended and the last shell was left
+#   slurm-mio --reset             close it whatever it does, also if it does not answer. All its jobs are lost, and
+#                                 the next one starts with an empty queue
 #   slurm-mio --quota             show your quota, and the most that a job can get
 #   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
 #   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
@@ -44,12 +46,13 @@ say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
 k() { kubectl -n "$NAMESPACE" "$@"; }
 
-workspace="" image="" stop="" quota="" chosen=""
+workspace="" image="" stop="" reset="" quota="" chosen=""
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -w|--workspace) workspace=${2:?a name has to follow $1} chosen=1; shift ;;
         -i|--image)     image=${2:?a name has to follow $1}; shift ;;
         --stop)         stop=1 ;;
+        --reset)        reset=1 ;;
         --quota)        quota=1 ;;
         --)             shift; break ;;
         -h|--help)      sed -n '5,/^#$/s/^#   //p' "$0"; exit ;;
@@ -110,12 +113,21 @@ make_room() {
     done
 }
 
+# Set service if there is one, and mark to the number that the last --reset has left at it, or to 0. The Service stays when the pod goes
+last_reset() {
+    local answer
+    answer=$(k get service "svc-$CLUSTER" --ignore-not-found -o jsonpath='{.metadata.name}|{.metadata.annotations.slurm-mio/reset}') || die "cannot reach Kubernetes"
+    IFS='|' read -r service mark <<< "$answer"
+    [[ $mark =~ ^[1-9][0-9]{0,11}$ ]] || mark=0
+}
+
 # Sets made, if the pod is ours and not one that somebody else has made at the same time
 create() {
-    local text error settings back='\' quote='"'
+    local text error settings service mark back='\' quote='"'
+    last_reset
     text=$(<"$MANIFEST") || die "cannot read $MANIFEST"
     text=${text//@CLUSTER@/$CLUSTER} text=${text//@NAMESPACE@/$NAMESPACE} text=${text//@USER@/$user} text=${text//@WORKSPACE@/$workspace}
-    text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM} text=${text//@HEAD_COMMAND@/$HEAD_COMMAND}
+    text=${text//@IMAGE@/$image} text=${text//@HEAD_IMAGE@/$HEAD_IMAGE} text=${text//@SLURM@/$SLURM} text=${text//@HEAD_COMMAND@/$HEAD_COMMAND} text=${text//@RESET@/$mark}
     # JSON as a text in JSON. It comes last, so that nothing in it is taken for one of the names above. The quotes keep bash from giving "&" a meaning
     settings=${SETTINGS//[$'\n\r\t']/ } settings=${settings//"$back"/"$back$back"} settings=${settings//"$quote"/"$back$quote"}
     text=${text//@SETTINGS@/"$settings"}
@@ -173,6 +185,27 @@ ask() {
 close() {
     k delete pod "$head" --ignore-not-found --wait=false > /dev/null || exit
     k wait pod -l "$labels" --for=delete --timeout=60s > /dev/null
+}
+
+# End the head and its jobs, and ask nobody. The queue is in files that only the pods see, so the next head has to empty it (head.py). It learns
+# that from the number at the Service. That comes first: whatever fails after it, the old queue does not come back
+start_over() {
+    local service mark now
+    last_reset
+    [[ -n $service ]] || { say "you have no Slurm yet, so there is nothing to reset"; return; }
+    now=$(date +%s)
+    (( now > mark )) || now=$(( mark + 1 ))         # always a higher one, also if the clock of another machine was ahead
+    k annotate service "$service" --overwrite "slurm-mio/reset=$now" > /dev/null || die "Kubernetes does not take the reset. Nothing has changed"
+    k delete pod "$head" --ignore-not-found --grace-period=1 --wait=false > /dev/null || die "your Slurm could not be closed. Try again: $name --reset"
+    k wait pod -l "$labels" --for=delete --timeout="${END_LIMIT:-60}s" > /dev/null 2>&1
+    look
+    if [[ -z $runs && -n $its_workspace ]]; then    # as in make_room
+        say "the machine of your Slurm does not answer. Going on without it"
+        k delete pod "$head" --ignore-not-found --force --grace-period=0 > /dev/null 2>&1
+    fi
+    # After the head, which would take them for lost and make new ones. Without a head each pod ends its job itself: TERM, and KILL after ten seconds
+    k delete jobs -l "slurm-mio/cluster=$CLUSTER,slurm-mio/role=job" --wait=false > /dev/null || die "your Slurm is closed, but its jobs may still run. Try again: $name --reset"
+    say "your Slurm is closed, and its jobs are deleted. The next one starts with an empty queue"
 }
 
 # The head runs like $1, and not like $2. Close it, if nothing ends with it
@@ -270,6 +303,11 @@ run_while_here() {
     return "${left:-$rc}"
 }
 session=$$.$RANDOM$RANDOM
+
+if [[ -n $reset ]]; then
+    start_over
+    exit
+fi
 
 if [[ -n $stop ]]; then
     look

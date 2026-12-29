@@ -2,7 +2,7 @@
 # test/live/faults.sh DIR TRACK [FAULT ...]: what could lose a user's work,
 # provoked COUNT times each on the real cluster. DIR and TRACK as for
 # cluster.sh. FAULT: export restart steps headloss sbatch srun gone memory
-# open needs IDLE=20 for cluster.sh, so it runs only when named.
+# open needs IDLE=20 for cluster.sh, so it runs only when named. So does reset, which loses all jobs of the TRACK.
 set -u
 dir=$(readlink -f "$1") track=$2; shift 2
 user=$(basename "$HOME") data=$HOME/private/slurm-probes/$track/data COUNT=${COUNT:-100}
@@ -177,6 +177,36 @@ f_open() {
         for i in {1..30}; do [[ -z $(L squeue -h) ]] && break; sleep 1; done
         r=$(T=1800 L -i "$p" bash -c 'echo $PARASOL_IMAGE' 2> image.err)
         [[ $r == "$p" && $(heads | wc -l) == 1 && $(cat image.err) == *"closing your Slurm with the image"* ]] && echo "ok      open: gives way to the image $p" || no "open: image $p: $r $(cat image.err)"
+    done
+}
+
+# slurm-mio --reset, with a job that runs, one that waits and an srun, and the same without a head. The next head has an empty queue, and only once
+f_reset() {
+    local how a b c p i left again
+    for how in head none; do
+        rm -f reset.*
+        a=$(L sbatch $small -o reset.a --wrap 'trap "echo TERM" TERM; echo up; while :; do sleep 1; done' | job)
+        b=$(L sbatch $small --begin=now+1hour --wrap true | job)
+        "$dir/run" srun $small sh -c 'echo up > reset.c; sleep 1000' > /dev/null 2>&1 & p=$!
+        for i in {1..90}; do [[ -s reset.a && -s reset.c ]] && break; sleep 1; ls > /dev/null; done
+        [[ $how == head ]] || kubectl delete -n "$user" "$(head_pod)" --grace-period=0 --force > /dev/null 2>&1
+        i=$SECONDS
+        "$dir/run" --reset 2> reset.err || no "reset $how: $(cat reset.err)"
+        echo "        reset took $(( SECONDS - i )) s"
+        (( $(heads | wc -l) == 0 )) || no "reset $how: there is a head"
+        wait $p
+        for i in {1..45}; do left=$(kubectl get jobs,pods -n "$user" -l "slurm-probe=$track,slurm-mio/role=job" -o name); [[ -z $left ]] && break; sleep 1; done
+        [[ -z $left ]] && echo "        the pods were gone $i s later. The job said: $(ls > /dev/null; tr '\n' ' ' < reset.a)" || no "reset $how: still there: $left"
+        [[ -z $(L squeue -h -t all) ]] || no "reset $how: the queue has $(L squeue -h -t all)"
+        c=$(L sbatch $small -H --wrap true | job)
+        (( c > a && c > b )) || no "reset $how: jobs $a and $b, and after it $c"
+        kubectl exec -n "$user" "$(head_pod)" -c slurmctld -- pkill -KILL -f slurm_mio[.]head      # the container starts again, with the same number
+        sleep 3; until L true > /dev/null 2>&1; do sleep 1; done
+        again=$(L squeue -h -o %A)
+        [[ $again == "$c" ]] || no "reset $how: after another start of the container the queue has: $again"
+        [[ $(L sbatch $small --wait -o reset.d --wrap 'echo works' > /dev/null; ls > /dev/null; cat reset.d) == works ]] || no "reset $how: no job runs after it"
+        L scancel "$c"
+        (( bad == 0 )) && echo "ok      reset $how: jobs $a and $b are gone, and the next is $c"
     done
 }
 
