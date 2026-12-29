@@ -27,7 +27,7 @@ closes when it has no jobs and nobody is in the shell.
 | The head's image | One of its own, under `ghcr.io/ucsd-ets`, but under `ghcr.io/agt` as long as the repository is there, with the patched Slurm for all pods. |
 | `kubectl` in the shell and in job pods | Yes, from the head's image, beside Slurm's commands: the user's image may have none. One minor version before the newest at the time of the build, so it works with every API server that Kubernetes supports then (23 December) |
 | Limits and defaults | The same values as `launch.sh`, in a settings file of the broker's own. `SETTINGS` in `client.conf` can change some of them without a new image (23 December). It is no lock: users can change their own Slurm. `~/.dsmlp` is not read. |
-| GPU classes | `small`, `medium`, `large`, `xlarge` |
+| GPU classes | `small`, `medium`, `large`, `xlarge`. *Added on 28 December:* `xsmall` |
 | The finished wrappers | Not released. Of that branch only the `launch.sh` fix for small pods goes out. |
 | Tests | `agt` has a student's rights. Several GPUs may be used until 15 January 2027. The development cluster is set up like production, without GPUs. |
 
@@ -560,7 +560,8 @@ From a check of 21 December with Guaranteed pods, without GPUs
 **Still open, for C1.** Where a cure was chosen on 21 December, it is in the table above:
 
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts them wrongly,
-  and `gres.conf` cannot tell them apart. Cure chosen: one slice per pod.
+  and `gres.conf` cannot tell them apart. Cure chosen: one slice per pod. Class xsmall is
+  slices of an A30, so it needs the same cure.
 - A step started with `--gres=none` still sees the job's GPUs. Cure chosen.
 - `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. Cure chosen, but
   not for `salloc COMMAND`.
