@@ -431,6 +431,12 @@ class Session(World):
         """This side is still there, but the stream of the command is broken, and nobody can get back to it."""
         self.ends(self.break_stream)
 
+    def test_a_quiet_shell_is_not_cut(self):
+        """A stream that carries nothing for four hours is cut. So this side makes kubectl send the size of the window now and then, and nobody sees it."""
+        self.assertEqual(self.mio("bash", "-c", "sleep 4; exit 7", BEAT="0.05"), (7, "", ""))
+        with open(self.dir + "/fake/winch") as f:
+            self.assertRegex(f.read(), "^x+$")
+
     def test_initenv_may_stay_as_the_parent(self):
         """Then the first process of the session is not the shell."""
         self.order("initenv-stays", "x")

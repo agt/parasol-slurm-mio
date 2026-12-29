@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (298), a minute
+test/run.sh                                                             # all unit tests (299), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -90,7 +90,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 1. `client/slurm-mio` finds the workspace, and makes the head's pod if there is none, or in the place of one that Kubernetes has given up. A head with
    another workspace or image is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
-   stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
+   stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh. The
+   first one would be cut after four hours in which nobody types and nothing is shown, so its `kubectl` gets a SIGWINCH now and then.
 2. Slurm's own commands run in the shell. `SLURM_CONF` points into `/run/slurmctld`, a volume that both containers have.
    There is also the socket on which `slurmctld` confirms who the user is, so no `sackd` is needed.
 3. `slurmctld` calls `job_submit.lua` for each sbatch, srun and salloc, from the shell or from a job, after Slurm has read
@@ -264,7 +265,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words
