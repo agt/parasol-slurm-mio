@@ -547,6 +547,9 @@ class Broker:
                 if found := quota.read(text):
                     return found
                 text = quota.plain(text)
+                if outage := re.search(r'failed calling webhook "([^"]*)": (?:failed to call webhook: )?(.*)', text):       # with the whole page of a web server, perhaps
+                    page = re.search(r"<title>(.*?)</title>", outage[2])
+                    return f"Waiting for the check of new pods: {outage[1]} fails ({page[1] if page else outage[2][:200]}). Kubernetes tries again by itself", False
                 return "Kubernetes refuses the pods: " + text, age > REFUSED_WAIT and any(w in text for w in ("denied the request", "forbidden", "Invalid"))
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:

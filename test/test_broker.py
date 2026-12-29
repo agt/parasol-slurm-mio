@@ -516,6 +516,26 @@ class Life(World):
         self.rounds(20)
         self.assertTrue(self.slurm.jobs["1000"]["hold"])
 
+    def test_an_outage_of_the_webhook(self):
+        """It is no refusal: the job waits until the webhook is back. On 29 December Kubernetes put the whole page of a web server into its words."""
+        page = r'an error on the server ("<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n</body>\r\n</html>") has prevented the request from succeeding'
+        late = 'Post "https://10.0.0.1:443/validate?timeout=10s": context deadline exceeded'
+        for answer, why in (page, "502 Bad Gateway"), (late, late):
+            with self.subTest(why=why):
+                self.setUp()
+                self.slurm.job(1000, batch_flag=False)
+                self.rounds()
+                pods, self.kube.pods = self.kube.pods, []
+                self.kube.events = [f'Error creating: Internal error occurred: failed calling webhook "x.ucsd.edu": failed to call webhook: {answer}']
+                self.rounds(60)
+                text = f"Waiting for the check of new pods: x.ucsd.edu fails ({why}). Kubernetes tries again by itself"
+                self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], text)
+                self.assertEqual(self.told(), [text])
+                self.kube.pods, self.kube.events = pods, []
+                self.arrive("slurm-1000-t1")
+                self.rounds(3)
+                self.assertEqual((self.slurm.jobs["1000"]["partition"], self.kube.deleted), ("pods", []))
+
     def test_one_answer_says_why_for_all_gangs(self):
         self.kube.make_pods = lambda name: None
         self.kube.events = ["Error creating: something else"]
