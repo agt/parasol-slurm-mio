@@ -118,3 +118,23 @@ class Watches(unittest.TestCase):
         self.assertEqual(self.log, ["watch /pods: Trouble 403 no"])
         self.server.status = 200
         self.until(lambda: w.changed() and w.runs)
+
+
+class Requests(unittest.TestCase):
+    def test_what_is_a_verdict_on_a_job(self):
+        k = kube.Kube("u")
+        for status, answer, verdict in ((201, {}, ""), (409, {"reason": "AlreadyExists"}, ""), (403, {"message": "exceeded quota: u"}, "exceeded quota: u"),
+                                        (409, {"reason": "Conflict", "message": "Operation cannot be fulfilled on resourcequotas"}, None), (429, {}, None), (503, {}, None)):
+            with self.subTest(status=status, answer=answer), mock.patch.object(k, "request", lambda *_: (status, answer)):
+                if verdict is None:
+                    self.assertRaises(kube.Trouble, k.create_job, {"metadata": {"name": "x"}})
+                else:
+                    self.assertEqual(k.create_job({"metadata": {"name": "x"}}), verdict)
+
+    def test_a_refusal_belongs_to_one_job(self):
+        """Events stay for an hour, and a Slurm that has lost its state counts its jobs from the beginning again."""
+        k = kube.Kube("u")
+        def event(uid, at, text):
+            return {"involvedObject": {"name": "slurm-1000-t1", "uid": uid}, "lastTimestamp": at, "message": text}
+        with mock.patch.object(k, "list", lambda *_, **__: [event("new", "2026-12-29T12:00:02Z", "later"), event("old", "2026-12-29T11:00:00Z", "of another"), event("new", "2026-12-29T12:00:00Z", "first")]):
+            self.assertEqual(k.refusals(), {"new": "later", "old": "of another"})

@@ -496,6 +496,15 @@ start: one that asks for more than the limits, one that Kubernetes refuses, and 
 command prints the reason and ends with 1 after about 3 seconds, and its job is cancelled. An `sbatch` job is held as before.
 What still shows only in `squeue` is why a job *waits*: for free GPUs, for quota, or for an image that does not come.
 
+**The quota of the namespace** (29 December). Since that day users may read their ResourceQuota, and the broker does two things with it.
+A job that could not get its pods even if nothing else but the head ran is refused at once. That is so for each job of 128 CPUs with
+a quota of 128, and for `--mem=640G`. Before, the first waited for ever and the second was refused by Kubernetes.
+And a job that does not fit now gives its Kubernetes Job back and is tried again after 10 seconds, then 20, up to 160, or soon after
+another job of ours has ended. One job tries for all that take as much. Before, each of them stood in Kubernetes with its own Job, all of
+them tried once a minute, and any could be the first. A Job that Kubernetes itself refused for a quota was held for good.
+Tried on PARASOL with a job of 127 CPUs, which waited 10, 20, 40, 80 and 160 seconds while a small one overtook it.
+`slurm-mio --quota` shows the quota and the most that a job can get.
+
 **`default_gpu_class` did not reach the pods.** A job with `--gpus=1` and no class got no label, and so the webhook's own default,
 `small`, whatever our setting said. Nobody saw it, because our default is `small` too.
 
@@ -567,9 +576,10 @@ From a check of 21 December with Guaranteed pods, without GPUs
 - PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cure chosen: `slurm-mio --reset`.
-- The quota of a namespace counts requests, and the head cannot read it. The broker checks
-  only `user_limit`, so it may make gangs that the quota then holds back: they wait in no
-  fixed order, each until Kubernetes tries again. `user_limit` has to fit within the quota.
+- A job that takes less can overtake one that waits for the quota of the namespace, and so a large job can wait for long.
+  To let it wait at the head of the queue would be worse: what fills the quota may be a notebook that stays for days.
+- The user's quota of GPUs is known only to the webhook. So a job that asks for more is refused only when it is tried, and
+  `slurm-mio --quota` does not show it.
 - A pod whose machine ran out of memory most likely ends as `OOMKilled`, as when the job
   goes over its own limit. The broker then tells the user to ask for more `--mem`, and sets
   `requeue=0`, so a job submitted with `--requeue` is not run again. The message has to
@@ -617,7 +627,7 @@ tried from another namespace.
 | The table of GPU models and their classes, with the `gputype` labels of n03 and of the xlarge machines, and which models are cut into MIG slices | A job that names a model gets a machine that has it; one slice per pod on medium | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
 | GPU use after 15 January | The C1 checks from `dsmlp-login`, and the GPU gang in production in March | Before 15 January |
-| The quota of the users' namespaces: its values, or a rule that lets the head read it; and whether it grows, now that job pods count in full | `user_limit` within the quota | Before C1 |
+| Done on 29 December: a rule that lets the head read the quota of its namespace. Still open: whether the quotas grow, now that job pods count in full | The broker refuses what can never fit | Before C1 |
 | A NetworkPolicy in each user's namespace, or a rule in `expanded-student-perms` that lets users make one, so that only the namespace itself reaches ports 6817 and 6818 | No pod of another user talks to a user's Slurm | Before C2 |
 
 ## Rules from the old plan that the new code must keep

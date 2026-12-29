@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from slurm_mio import broker, conf, pods, settings, shape
+from slurm_mio import broker, conf, limits, pods, quota, settings, shape
 from slurm_mio.kube import Trouble
 from slurm_mio.slurm import Away
 
@@ -101,6 +101,15 @@ class FakeKube:
         self.world, self.jobs, self.pods, self.deleted, self.refusal, self.away, self.events = world, {}, [], [], "", False, []
         self.trouble, self.said, self.deaf, self.asked, self.lists, self.whys = False, {}, False, 0, 0, 0
         self.watched, self.known = True, None
+        self.quota, self.ranges, self.head, self.looks = {"cpu": "1024", "memory": "8Ti"}, [], {"cpu": "1", "memory": "3Gi"}, 0      # as the broker reads them
+        self.others, self.tries = None, []                      # CPUs of the user's other pods: from then on the quota is enforced. And when which Job was made
+
+    def limits(self, head):
+        self.looks += 1
+        if self.quota is None:
+            raise Trouble("403")
+        pod = {"metadata": {}, "spec": {"containers": [{"resources": {"requests": self.head}}]}, "status": {"phase": "Running"}}
+        return [{"spec": {"hard": self.quota}}], [{"spec": {"limits": self.ranges}}], [pod]
 
     def changed(self, labels):
         """As the watches say it, or as it is without them."""
@@ -118,7 +127,12 @@ class FakeKube:
 
     def refusals(self):
         self.whys += 1
-        return {name: self.events[0] for name in self.jobs} if self.events else {}
+        if self.others is not None:
+            return {"uid-" + name: f'Error creating: pods "{name}-0-abc" is forbidden: exceeded quota: u' for name in self.jobs if not self.pods_of(name)}
+        return {"uid-" + name: self.events[0] for name in self.jobs} if self.events else {}
+
+    def pods_of(self, name):
+        return [p for p in self.pods if p["metadata"]["labels"]["slurm-mio/gang"] == name]
 
     def notices(self):
         self.asked += 1
@@ -132,6 +146,7 @@ class FakeKube:
         if self.refusal:
             return self.refusal
         name = manifest["metadata"]["name"]
+        self.tries.append((round(self.world.time - self.world.began), name))
         self.jobs[name] = {**copy.deepcopy(manifest), "status": {}}
         self.jobs[name]["metadata"].update(creationTimestamp=stamp(self.world.time), uid="uid-" + name)
         if not manifest["spec"].get("suspend"):
@@ -140,6 +155,10 @@ class FakeKube:
 
     def make_pods(self, name):
         manifest = self.jobs[name]
+        if self.others is not None:
+            cpus = sum(quota.of_pod(p["spec"], "requests", "cpu") for p in [*self.pods, manifest["spec"]["template"]])
+            if cpus + self.others + quota.amount(self.head["cpu"]) > quota.amount(self.quota["cpu"]):
+                return
         for i in range(manifest["spec"]["completions"]):
             p = copy.deepcopy(manifest["spec"]["template"])
             p["metadata"]["name"] = f"{name}-{i}-abc"
@@ -181,7 +200,7 @@ class FakeKube:
 
 class World(unittest.TestCase):
     def setUp(self):
-        self.time = time.time()
+        self.time = self.began = time.time()
         self.slurm, self.kube, self.messages = FakeSlurm(self), FakeKube(self), []
         self.settings = {**settings.load(), "job_limit": {"pods": 4, "cpus": 64, "memory_mb": 400000, "gpus": 8}}
         self.restart_head()
@@ -196,6 +215,10 @@ class World(unittest.TestCase):
             except (Away, Trouble):
                 pass
             self.time += seconds
+
+    def told(self, sid="1000"):
+        """What has come to the terminal of this job, without the end of the line."""
+        return [w.split(" ", 3)[3].rstrip() for w in self.slurm.log if w.startswith(f"scontrol notify {sid} ")]
 
     def arrive(self, gang, state="IDLE"):
         """The pods of a gang start, and register."""
@@ -427,12 +450,12 @@ class Life(World):
 
     def test_one_answer_says_why_for_all_gangs(self):
         self.kube.make_pods = lambda name: None
-        self.kube.events = ["Error creating: pods \"x\" is forbidden: exceeded quota: q"]
+        self.kube.events = ["Error creating: something else"]
         for i in range(10):
             self.slurm.job(1000 + i)
         self.rounds(4)
         for i in range(10):
-            self.assertIn("Waiting for quota: exceeded quota: q", self.slurm.jobs[str(1000 + i)]["admin_comment"])
+            self.assertIn("Kubernetes refuses the pods: something else", self.slurm.jobs[str(1000 + i)]["admin_comment"])
         self.assertEqual(self.kube.whys, 1)
         self.rounds(60)
         self.assertLessEqual(self.kube.whys, 1 + 60 / broker.REFUSALS_EVERY)
@@ -440,7 +463,7 @@ class Life(World):
         self.rounds(20, 0.1)
         self.slurm.job(1010)
         self.rounds(5)
-        self.assertIn("Waiting for quota", self.slurm.jobs["1010"]["admin_comment"])
+        self.assertIn("something else", self.slurm.jobs["1010"]["admin_comment"])
 
     def test_pods_that_never_register(self):
         self.slurm.job(1000)
@@ -542,9 +565,9 @@ class Gpus(World):
 
     def test_the_gpu_quota_is_waited_for(self):
         job = self.refused(2, 1, 2)
-        self.assertEqual(job["admin_comment"], "Waiting for your GPU quota: 1 of 2 in use")
+        self.assertTrue(any(m.startswith("job 1000: Waiting for your GPU quota: 1 of 2 in use. Next try at ") for m in self.messages), self.messages)
         self.assertFalse(job["hold"])
-        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t1"])
+        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t2"])
 
     def test_more_than_the_quota_is_refused(self):
         job = self.refused(4, 0, 2, gpus=4)
@@ -561,6 +584,221 @@ class Gpus(World):
         self.rounds(3)
         self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Waiting for free GPUs: no machine of class medium has 2 free now")
         self.assertFalse(self.slurm.jobs["1000"]["hold"])
+
+
+class Quota(World):
+    """What the user may have in the namespace. Other pods of theirs take a part of it, and nobody here knows when they end."""
+
+    def setUp(self):
+        super().setUp()
+        self.kube.quota = {"cpu": "16", "memory": "64Gi"}
+
+    def comment(self, name="1000"):
+        return self.slurm.jobs[name]["admin_comment"]
+
+    def cpus(self, number, count, **more):
+        return self.slurm.job(number, cpus_per_task=n(count), cpus=n(count), **more)
+
+    # what can never fit
+    def test_the_head_takes_its_part(self):
+        self.cpus(1000, 16)
+        self.cpus(1001, 15)
+        self.rounds(3)
+        self.assertTrue(self.slurm.jobs["1000"]["hold"])
+        self.assertIn("Refused: it takes 16 CPUs, your Slurm itself takes 1, and your quota is 16. Held", self.comment())
+        self.assertEqual(list(self.kube.jobs), ["slurm-1001-t1"])
+
+    def test_other_pods_do_not_count(self):
+        self.kube.others = 10
+        self.cpus(1000, 15)
+        self.rounds(100)
+        self.assertFalse(self.slurm.jobs["1000"]["hold"])
+        self.assertIn("Waiting for quota: exceeded quota: u", self.comment())
+
+    def test_a_typed_job_ends_and_says_why(self):
+        self.cpus(1000, 16, batch_flag=False)
+        self.rounds(3)
+        self.assertEqual(self.slurm.jobs["1000"]["job_state"], ["CANCELLED"])
+        self.assertEqual(self.told(), ["Refused: it takes 16 CPUs, your Slurm itself takes 1, and your quota is 16"])
+
+    def test_what_is_refused(self):
+        def each(**limits):
+            return [{"type": "Container", **limits}]
+        memory = {"memory_per_node": n(8192)}
+        for quota_, ranges, more, text in (
+                ({"memory": "11Gi"}, [], memory, "it takes 8292 MB of memory, your Slurm itself takes 3072, and your quota is 11264"),
+                ({"requests.memory": "12Gi", "limits.memory": "12Gi"}, [], memory, ""),
+                ({"limits.memory": "8Gi"}, [], memory, "it takes 8292 MB of memory, and your quota is 8192 (counted by the limits of the pods)"),
+                ({"requests.cpu": "4500m"}, [], {"cpus_per_task": n(4)}, "it takes 4 CPUs, your Slurm itself takes 1, and your quota is 4.5"),
+                ({"requests.cpu": "4500m"}, [], {"cpus_per_task": n(4), "extra": "share=1"}, ""),              # half of it counts
+                ({"cpu": "8"}, [], {"cpus_per_task": n(4), "tasks": n(2), "node_count": n(2), "flags": []}, "it takes 8 CPUs"),      # all pods together
+                ({"pods": "1", "count/jobs.batch": "1"}, [], {}, ""),
+                ({}, each(max={"cpu": "2"}), {"cpus_per_task": n(4)}, "one pod takes 4 CPUs, and the most that you may have in one is 2"),
+                ({}, each(max={"cpu": "4", "memory": "9Gi"}), {"cpus_per_task": n(4), **memory}, ""),
+                ({}, [{"type": "Pod", "max": {"memory": "8Gi"}}], memory, "one pod takes 8292 MB of memory, and the most that you may have in one is 8192"),
+                ({}, [{"type": "PersistentVolumeClaim", "max": {"storage": "1Gi"}}], memory, ""),
+                ({}, each(min={"cpu": "2"}), {}, "one pod takes 1 CPUs, and the least that it may ask for is 2"),
+                ({}, each(maxLimitRequestRatio={"cpu": "1"}), {"extra": "share=1"}, "Leave out --oversubscribe"),
+                ({}, each(maxLimitRequestRatio={"cpu": "1"}), {}, "")):
+            with self.subTest(quota=quota_, ranges=ranges, more=more):
+                self.setUp()
+                self.kube.quota, self.kube.ranges = quota_, ranges
+                self.slurm.job(1000, **more)
+                self.rounds(2)
+                self.assertEqual(self.slurm.jobs["1000"]["hold"], bool(text), self.comment())
+                self.assertIn(text, self.comment())
+                self.assertEqual(len(self.kube.jobs), 0 if text else 1)
+
+    def test_a_quota_for_some_pods_only_is_left_to_kubernetes(self):
+        limits = [{"spec": {"hard": {"cpu": "0"}, "scopes": ["BestEffort"]}}], [], []
+        with mock.patch.object(self.kube, "limits", lambda head: limits):
+            self.slurm.job(1000)
+            self.rounds()
+        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t1"])
+
+    def test_the_quota_grows(self):
+        """It is not read for each job, but always before one is refused."""
+        self.slurm.job(1000)
+        self.rounds(60)
+        self.slurm.job(1001)
+        self.rounds()
+        self.assertEqual(self.kube.looks, 1)
+        self.kube.quota = {"cpu": "32"}
+        self.cpus(1002, 20)
+        self.rounds()
+        self.assertEqual((self.kube.looks, self.slurm.jobs["1002"]["hold"]), (2, False))
+        self.assertIn("slurm-1002-t1", self.kube.jobs)
+
+    def test_a_quota_that_nobody_may_read(self):
+        """As before the rights were given. Kubernetes decides, and the log says it once."""
+        self.kube.quota = None
+        self.cpus(1000, 16, dependency="")
+        self.rounds()
+        self.assertEqual(list(self.kube.jobs), ["slurm-1000-t1"])
+        self.rounds(3, broker.LIMITS_EVERY)
+        self.slurm.job(1001)
+        self.rounds()
+        self.assertEqual((self.kube.looks, [m for m in self.messages if "cannot read the quota" in m]), (2, ["cannot read the quota and the limits: 403"]))
+
+    def test_what_the_client_shows(self):
+        self.kube.quota = {"cpu": "16", "memory": "64Gi", "pods": "50"}
+        whole = self.kube.limits
+        with mock.patch.object(self.kube, "limits", lambda head: [[{**q, "status": {"used": {"cpu": "2500m", "memory": "3172Mi"}}} for q in whole(head)[0]], *whole(head)[1:]]):
+            self.broker.read_limits()
+            lines = limits.text(self.broker).splitlines()
+        self.assertEqual([line.split() for line in lines[2:5]], [["quota", "in", "use", "free"], ["CPUs", "16", "2.5", "13.5"], ["Memory", "in", "GB", "64", "3.1", "60.9"]])
+        self.assertEqual(lines[6:8], ["Your Slurm itself takes 1 CPUs and 3 GB of it while it runs.",
+                                      "With nothing else of yours running, a job can have up to 15 CPUs and 60 GB of memory in one pod."])
+        # The broker says the same
+        for i, more in enumerate((self.settings["largest_pod"], {"cpus": 15, "memory_mb": 61440}, {"cpus": 16, "memory_mb": 1024}, {"cpus": 1, "memory_mb": 61 * 1024})):
+            self.cpus(1000 + i, more["cpus"], memory_per_node=n(more["memory_mb"]))
+        self.settings["job_limit"] = self.settings["largest_pod"] | {"pods": 4}
+        self.rounds(2)
+        self.assertEqual([self.slurm.jobs[str(1000 + i)]["hold"] for i in range(4)], [True, False, True, True])
+
+    def test_what_the_client_shows_without_an_answer(self):
+        self.kube.quota = None
+        self.broker.read_limits()
+        self.assertRaisesRegex(Trouble, "403", limits.text, self.broker)
+
+    # what does not fit now
+    def test_it_is_tried_again_and_each_time_later(self):
+        self.kube.others = 10
+        self.cpus(1000, 8)
+        self.rounds(900)
+        times = [t for t, _ in self.kube.tries]
+        waits = [b - a for a, b in zip(times, times[1:])]
+        for wait, wanted in zip(waits, [10, 20, 40, 80] + 10 * [160]):
+            self.assertTrue(wanted <= wait <= wanted + 6, waits)
+        self.assertGreater(len(waits), 6)
+        self.assertRegex(self.comment(), r"^Waiting for quota: exceeded quota: u\. Next try at \d\d:\d\d:\d\d$")
+        self.assertIn("bad=0", self.slurm.jobs["1000"]["extra"])
+        self.kube.others = 0
+        self.rounds(170)
+        gang = list(self.kube.jobs)[0]
+        self.assertEqual(len(self.kube.pods_of(gang)), 1)
+        self.arrive(gang)
+        self.rounds()
+        self.assertEqual((self.slurm.jobs["1000"]["partition"], self.broker.backoff.full), ("pods", []))
+
+    def test_one_tries_for_all(self):
+        self.kube.others = 15
+        for i in range(10):
+            self.slurm.job(1000 + i)
+        self.rounds(8)
+        self.assertEqual(self.kube.jobs, {})
+        before = len(self.kube.tries)
+        self.rounds(400)
+        self.assertLessEqual(len(self.kube.tries) - before, 6)
+        self.assertEqual({re.sub("-t.*", "", name) for _, name in self.kube.tries[before:]}, {"slurm-1000"})           # the first in the queue
+        self.assertTrue(all("Waiting for quota" in self.comment(str(1000 + i)) for i in range(10)))
+        self.kube.others = 5
+        self.rounds(170)
+        self.assertEqual(len(self.kube.pods), 10)
+
+    def test_a_job_that_takes_less_is_tried(self):
+        self.kube.others = 10
+        self.cpus(1000, 8)
+        self.rounds(6)
+        self.cpus(1001, 8)
+        self.cpus(1002, 2)
+        self.rounds()
+        self.assertEqual(list(self.kube.jobs), ["slurm-1002-t1"])
+
+    def test_a_large_job_does_not_keep_a_small_one_waiting(self):
+        """Both were refused. Then there is room for the small one, but the large one comes first in the queue and is refused again and again."""
+        self.kube.others = 15
+        self.cpus(1000, 8)
+        self.cpus(1001, 2)
+        self.rounds(60)
+        self.assertEqual(self.kube.pods, [])
+        self.kube.others = 10
+        self.rounds(100)
+        self.assertEqual([p["metadata"]["labels"]["slurm-mio/job"] for p in self.kube.pods], ["1001"])
+        self.assertIn("Waiting for quota", self.comment())
+
+    def test_when_a_job_ends_the_next_one_does_not_wait_long(self):
+        self.kube.others = 0
+        self.cpus(1001, 10)
+        self.start("1000", cpus_per_task=n(10), cpus=n(10))
+        self.rounds(500)
+        self.assertEqual(self.kube.pods_of(self.kube.tries[-1][1]), [])
+        self.slurm.jobs["1000"]["job_state"] = ["COMPLETED"]
+        self.rounds(quota.FREED + 3)
+        self.assertEqual(len(self.kube.pods), 1)
+
+    def test_a_new_job_does_not_wait_for_one_that_is_gone(self):
+        self.kube.others = 10
+        self.cpus(1000, 8)
+        self.rounds(300)
+        self.slurm.jobs["1000"]["job_state"] = ["CANCELLED"]
+        self.rounds(3)
+        self.kube.others = 0
+        self.cpus(1001, 8)
+        self.rounds()
+        self.assertEqual(list(self.kube.jobs), ["slurm-1001-t1"])
+
+    def test_the_job_itself_is_refused_for_a_quota(self):
+        """There may be one for the number of Jobs, too."""
+        self.kube.refusal = 'jobs.batch "slurm-1000-t1" is forbidden: exceeded quota: u, requested: count/jobs.batch=1, used: count/jobs.batch=5, limited: count/jobs.batch=5'
+        with mock.patch.object(self.kube, "create_job", wraps=self.kube.create_job) as create:
+            self.slurm.job(1000)
+            self.slurm.job(2000, array_job_id=n(2000), array_task_string="1-5")
+            self.rounds(100)
+            self.assertEqual(create.call_count, 4)              # after 0, 10, 30 and 70 s
+        self.assertFalse(self.slurm.jobs["1000"]["hold"] or self.slurm.jobs["2000_[]"]["hold"])
+        self.assertIn("Waiting for quota: exceeded quota: u, requested: count/jobs.batch=1", self.comment())
+        self.assertTrue(any(m.startswith("job 2000_[1,2,3,4,5]: Waiting for quota") for m in self.messages))
+        self.kube.refusal = ""
+        self.rounds(80)
+        self.assertEqual(len(self.kube.jobs), 6)
+
+    def test_a_typed_job_waits_too(self):
+        self.kube.others = 10
+        self.cpus(1000, 8, batch_flag=False)
+        self.rounds(400)
+        self.assertEqual(self.slurm.jobs["1000"]["job_state"], ["PENDING"])
+        self.assertTrue(any("job 1000: Waiting for quota: exceeded quota: u" in m for m in self.messages))
 
 
 class Reservations(World):

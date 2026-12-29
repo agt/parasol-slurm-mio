@@ -7,6 +7,7 @@ import shutil
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -254,6 +255,26 @@ class Place(World):
         rc, _, err = self.mio("true", cwd=self.dir + "/fs/ORG_B/home/u/there")
         self.assertEqual((rc, self.workspace()), (1, "ORG_B"))      # the fake has one home for all workspaces, and it has no such directory
         self.assertIn("there: No such file or directory", err)
+
+    def test_the_quota(self):
+        """It is asked for in the controller's container, with the environment of the controller."""
+        code = self.dir + "/code"
+        os.makedirs(code + "/slurm_mio")
+        rc, out, err = self.mio("--quota")                          # no controller is found
+        self.assertEqual((rc, out), (1, ""))
+        self.process(30, "python3", 1)
+        with open(self.dir + "/proc/30/cmdline", "w") as f:
+            f.write("python3\0-m\0slurm_mio.head\0")
+        with open(self.dir + "/proc/30/environ", "w") as f:
+            f.write(f"PATH={os.path.dirname(sys.executable)}:/usr/bin:/bin\0PYTHONPATH={code}\0SETTING=a b\nc\0")
+        rc, out, err = self.mio("--quota")                          # an older image
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("error: your Slurm is older than this command, and does not know --quota. Close it with: slurm-mio --stop", err)
+        self.assertNotIn("Traceback", err)
+        for ending in 0, "no answer":
+            with open(code + "/slurm_mio/limits.py", "w") as f:
+                f.write(f"import os, sys\nif __name__ == '__main__':\n    print(os.environ['SETTING'])\n    sys.exit({ending!r})\n")
+            self.assertEqual(self.mio("--quota"), (1 if ending else 0, "a b\nc\n", "no answer\n" if ending else ""))
 
     def refuses(self, *words):
         in_b = "in the workspace ORG_A, and not in ORG_B. "
