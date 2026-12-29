@@ -695,7 +695,11 @@ From a check of 21 December with Guaranteed pods, without GPUs
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts them wrongly,
   and `gres.conf` cannot tell them apart. Cure chosen: one slice per pod.
 - `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. That is cured for job
-  scripts and for the shell of a `salloc`, but not for `salloc COMMAND`.
+  scripts and for the shell of a `salloc`, but not for `salloc COMMAND`. The price: a step there
+  that names the model again (`srun --gpus-per-task=MODEL:1`) is refused now. If the variables were
+  taken away and not made a number, both would work, but not `srun --ntasks-per-gpu=1` in a job without `-n`,
+  nor `torchrun --nproc_per_node=$SLURM_GPUS_PER_NODE`, which Mila recommends. Of 920 published files
+  with `#SBATCH` lines none names the model in a step.
 - PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cure chosen: `slurm-mio --reset`.
