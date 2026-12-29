@@ -572,7 +572,8 @@ another machine: the old code lost two pods each time, and the new one none.
 **A typed `srun` or `salloc` whose job was held waited without a word.** Only `squeue` showed the reason. That was so for each job that cannot
 start: one that asks for more than the limits, one that Kubernetes refuses, and one whose pods fail three times. Now the
 command prints the reason and ends with 1 after about 3 seconds, and its job is cancelled. An `sbatch` job is held as before.
-What still shows only in `squeue` is why a job *waits*: for free GPUs, for quota, or for an image that does not come.
+Why a job *waits* (for free GPUs, for quota, or for an image that does not come) showed only in `squeue` until 29 December. Now the
+terminal says it, too: each reason once, when it has lasted 10 seconds, or 30 if the pods just start.
 
 **The quota of the namespace** (29 December). Since that day users may read their ResourceQuota, and the broker does two things with it.
 A job that could not get its pods even if nothing else but the head ran is refused at once. That is so for each job of 128 CPUs with

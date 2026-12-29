@@ -170,6 +170,10 @@ class Backoff:
             if covers(size_, f.size):
                 f.trying = gang
 
+    def tried_for(self, gang):
+        """Why a job still waits whose gang tries again and has no pods yet, or "" if the gang does not try for a full quota."""
+        return next((f.text for f in self.full if f.trying == gang), "")
+
     def got_its_pods(self, gang):
         self.full = [f for f in self.full if f.trying != gang]
 

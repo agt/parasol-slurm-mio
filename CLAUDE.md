@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (299), a minute
+test/run.sh                                                             # all unit tests (306), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -135,7 +135,8 @@ found is fixed together with the test that shows it.
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
 - **A job that cannot start is held only if nobody waits for it.** A typed `srun` or `salloc` (`batch_flag` is false) prints nothing about a hold and would wait
-  for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job.
+  for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job. While its job only waits, it gets the reason that
+  `squeue` shows, each one once and only when it lasts (`waits()`). A gang that tries again for a full quota says so until it has its pods.
 - **A quota that is used up is never the job's fault.** The gang is given back without counting as a failure, and `quota.Backoff` says when to try again: later each
   time, and soon after a job of ours has ended. One job tries for all that take as much of everything; one that takes less of something may overtake, because what
   fills the quota may be a pod that is not ours and stays. Only a gang with a reservation stays, or it would lose its lease. All this is only in memory: a new head just tries.
