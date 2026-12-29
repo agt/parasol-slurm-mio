@@ -295,6 +295,19 @@ class Output(Rules):
                 self.assertEqual(self.accepted(std_out=file, std_err=file)[1], [])
 
 
+class Change(Rules):
+    def test_a_job_that_runs_gets_no_more_time(self):
+        """Slurm would say yes. But its pods would end as before, because Kubernetes moves the end of a pod only to an earlier time."""
+        record = {"partition": "pods", "job_state": 1.0, "time_limit": 60.0, "end_time": 1.8e9}
+        completing, suspended = 1.0 + 0x8000, 2.0
+        for more in {"time_limit": 61}, {"time_limit": NO_VAL + 1}, {"end_time": 1.8e9 + 60}:
+            for state in 1.0, completing, suspended:
+                self.assertIn("cannot get more time", self.refused(record={**record, "job_state": state}, **more))
+            self.accepted(record={**record, "job_state": 0.0}, **more)                              # it waits
+        for other in {"time_limit": 60}, {"time_limit": 5}, {"end_time": 1.8e9 - 60}, {"admin_comment": "x"}:
+            self.accepted(record=record, **other)
+
+
 class Steps(Rules):
     """Only batch jobs get a step manager. A typed srun or salloc would wait for ever if its pod dies, because slurmctld tells nobody but the step manager in that pod."""
 

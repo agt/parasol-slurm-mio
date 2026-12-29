@@ -638,6 +638,27 @@ class Life(World):
             self.rounds(5)
         self.assertEqual(self.told(), ["Waiting for the image: ErrImagePull: no such image"])
 
+    def test_a_typed_command_hears_that_its_time_is_nearly_up(self):
+        """Slurm says so only when it ends the tasks, and then it is too late to save anything."""
+        for limit, before, words in (60, 300, "in 5 minutes"), (10, 120, "in 2 minutes"), (2, 24, r"in 2\d seconds"):
+            with self.subTest(limit=limit):
+                self.setUp()
+                self.start(batch_flag=False, time_limit=n(limit))
+                end = self.slurm.jobs["1000"]["start_time"]["number"] + limit * 60
+                self.rounds(int(end - before - self.time) - 1)
+                self.assertEqual(self.told(), [])
+                self.rounds(5)
+                self.assertRegex("|".join(self.told()), f"^Your job ends {words}, at {time.strftime('%H:%M', time.localtime(end))}, .*gets no more time$")
+                self.rounds(before)
+                self.assertEqual(len(self.told()), 1)
+
+    def test_who_does_not_hear_it(self):
+        for job in {"time_limit": n(5)}, {"time_limit": FOREVER, "batch_flag": False}:
+            self.setUp()
+            self.start(**job)
+            self.rounds(400)
+            self.assertEqual(self.told(), [])
+
     def test_a_message_in_the_shell_of_a_salloc(self):
         """srun has that terminal in raw mode, so the line needs its own way back to the left side. A file that takes what srun says does not."""
         for line, end in ("salloc", "\r"), ("salloc -t 5 bash", "\r"), ("/opt/x/bin/salloc -n1", "\r"), ("srun -J salloc x", ""), ("srun ./salloc x", ""), (None, ""):

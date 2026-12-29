@@ -47,6 +47,7 @@ REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
 LIMITS_EVERY = 300      # between two looks at the user's quota and limits. Before a job is refused for them they are read again
 PATIENCE = 10           # that a typed srun or salloc has to wait for the same reason before it is told
 PATIENCE_PODS = 30      # the same while its pods just start: mostly they are ready before that
+LAST_CALL = 300         # before its time is up a typed command is told, or when a fifth of a short time is left
 LOOK_EVERY = 60         # between two looks at Kubernetes while nothing changes there
 
 
@@ -342,6 +343,7 @@ class Broker:
                 down.append((node, last_words(pod)))
         if "RUNNING" in job["job_state"]:
             self.lower_deadline(job, mine.values())
+            self.last_call(job, sid)
         leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
             text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
@@ -436,6 +438,17 @@ class Broker:
                 self.seen = None
                 trouble = self.kube.set_deadline(pod["metadata"]["name"], wanted)
                 self.log(f"deadline of {pod['metadata']['name']}: {now} -> {wanted} s {trouble}")
+
+    def last_call(self, job, sid):
+        """Whoever works in a salloc hears nothing from Slurm before its time is up. So they are told, once, while they can still save something."""
+        limit, start = number(job["time_limit"]), number(job["start_time"])
+        end = start + limit * 60
+        left = end - self.now()
+        if job["batch_flag"] or not limit or not start or not 0 < left <= min(LAST_CALL, limit * 12) or "last call " + sid in self.true_since:
+            return
+        self.lasting("last call " + sid, True)
+        words = f"in {left / 60:.0f} minutes" if left >= 90 else f"in {left:.0f} seconds"
+        self.tell(job, sid, f"Your job ends {words}, at {time.strftime('%H:%M', time.localtime(end))}, when its time is up. Save your work now: a job that runs gets no more time")
 
     # ------------------------------------------------------------ a waiting job that has a gang
     def arriving(self, job, gang):

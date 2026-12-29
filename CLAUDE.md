@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (307), a minute
+test/run.sh                                                             # all unit tests (310), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -143,6 +143,8 @@ found is fixed together with the test that shows it.
 - **A job is refused for the quota only if it could not fit beside the head alone** (`never_fits()`), by the ResourceQuotas (requests and limits) and the
   LimitRanges, and only on an answer that is fresh. If they cannot be read, Kubernetes decides. `limits.py` shows the same to the user (`slurm-mio --quota`); it asks these functions and
   calculates nothing itself.
+- **A job that runs gets no more time.** Kubernetes moves the end of a pod only to an earlier time (`lower_deadline()`), so `job_submit.lua` refuses what Slurm
+  itself would accept. A typed `srun` or `salloc` is told five minutes before its end (`last_call()`).
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
   only if `scontrol show job ID` says "Invalid job id", or "Job ID_N not found" for one element of an array. A round with

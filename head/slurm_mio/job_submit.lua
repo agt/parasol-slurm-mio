@@ -200,6 +200,12 @@ end
 -- jobid=N reservation=res-42" is for the broker, too: it sees that the mark has
 -- changed, and asks anew. So does a new time limit
 function slurm_job_modify(job, record, partitions, uid)
+    -- Slurm would do it. But Kubernetes lets nobody move the end of a pod to a later time, so the pods of a job that runs would end as before
+    if (record.job_state or 0) % 256 > 0 and (job.time_limit and job.time_limit ~= slurm.NO_VAL and job.time_limit > record.time_limit
+                                              or (job.end_time or 0) > record.end_time) then
+        return refuse("a job that runs cannot get more time: Kubernetes ends its pods when the time is up that it was given at its start. " ..
+                      "Save what you need, and start the next job with a longer --time")
+    end
     if #PARASOL.galends > 0 and job.reservation then
         local asked = job.reservation == "" and "on-demand" or reservation(job.reservation)
         if not asked then return refuse(RESERVATION, job.reservation) end
