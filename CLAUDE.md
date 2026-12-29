@@ -52,7 +52,7 @@ or `/etc/podinfo/labels` present.
 ```sh
 SETTINGS='.job_limit.pods=2' test/live/cluster.sh TRACK DIR   # a private Slurm from this working copy; prints DIR/run
 DIR/run sbatch ...                                           # any command, as it is typed in the shell of the head
-OTHER_IMAGE=... test/live/check.sh DIR/run [CASE ...]        # everyday cases; gpu_* cases only when named
+OTHER_IMAGE=... test/live/check.sh DIR/run [CASE ...]        # everyday cases; gpu_* and long_* only when named, and GPU_CLASS=medium for that class
 test/live/faults.sh DIR TRACK [FAULT ...]                    # export restart steps headloss sbatch srun gone memory, COUNT (100) times
 test/live/remove.sh TRACK
 ```
