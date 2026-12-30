@@ -636,6 +636,7 @@ three times: at first, with the change for the quota of the namespace, and with 
 | The faults of `test/live/faults.sh` | First branch, 30 times each, then twice 10: all pass but one submission of the 30. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, three times 10: all pass |
 | GPUs in class medium, second branch | All 8 cases pass. New are a step with `--gres=none`, which finds no GPU now, and `srun --gpus-per-task=1` in the shell of a `salloc`, without and with a model. With the old job scripts the first of them shows the fault |
 | A typed `srun` and a `salloc` of 127 CPUs, while 4.5 of the 128 in the quota are in use | After 25 seconds the terminal says which quota is full, and says it only once. `squeue` shows the reason all the time, also while the broker tries again. An `srun` of 128 CPUs ends at once, because that can never fit |
+| Four and a half hours in which nobody types and nothing is shown | A `salloc` with our client still answered, and ended with the status of its shell. Of four plain `kubectl exec` with a terminal, the two that were left alone ended with an error after 4 hours and 8 seconds. The one whose `kubectl` got a SIGWINCH every ten minutes still answered, and no signal had reached its shell. So did the one to whose terminal a NUL was written, but that is not needed |
 
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
@@ -644,7 +645,7 @@ run with a stand-in for Kubernetes.
 **Not tried yet:** `slurm-mio` on `dsmlp-login` itself; the client taking a pod off the list whose machine does not
 answer, but for a unit test; a head that gives way to another workspace on a real cluster (another image was tried);
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
-jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
+waits of hours, and jobs of hours but for a `salloc`; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
 since Lua came in, on PARASOL. The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
 runs, in images without Lua and without the other libraries. Three sources, of Slurm,
