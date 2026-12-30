@@ -44,7 +44,7 @@ words had to change because of the two containers, it says so.
 
 | Question | Decision |
 |---|---|
-| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little |
+| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead |
 | A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
 | `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers a `salloc` without a command, whose shell is a step in the job's pod. *New:* it does not cover `salloc COMMAND`, which runs in the shell of the head. To be looked at again with each new Slurm. *Added on 29 December:* if `--gpus-per-task` names the model, too, nothing is taken out, because all fits together as it is. And now a script that says `srun --gpus-per-task=MODEL:1` after `--gpus=MODEL:n` is refused, as in any Slurm after `--gpus=n` |
 | A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them |
@@ -303,6 +303,7 @@ It has been tried with the files of the new default image, and since 29 December
 
 A script with `-n 8` that calls `mpirun` and not `srun` has 8 threads for each of its 8 processes, if these use OpenMP. `-c 1`, or
 `OMP_NUM_THREADS=1` in the script, cures it. The other way round, a plain `python` in a job with `-n 8` would have had one thread.
+Adam agreed to this on 30 December: the settings for `mpirun` are left to the user, and the manual page says so.
 Both changes have unit tests, and the cases `memory_requeue` and `threads` in `test/live/check.sh`, which have not been run on PARASOL yet.
 
 ## What this changes
@@ -714,8 +715,9 @@ From a check of 21 December with Guaranteed pods, without GPUs
 **Still open, for C1.** Where a cure was chosen on 21 December, it is in the table above:
 
 - Class medium hands out MIG slices. With two slices on one GPU, CUDA counts them wrongly,
-  and `gres.conf` cannot tell them apart. Cure chosen: one slice per pod. Class xsmall is
-  slices of an A30, so it needs the same cure.
+  and `gres.conf` cannot tell them apart. The same is so in class xsmall, which is slices of an
+  A30. Adam decided on 30 December that this is not handled in the code. The manual page says to
+  ask for one GPU there.
 - `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. That is cured for job
   scripts and for the shell of a `salloc`, but not for `salloc COMMAND`. The price: a step there
   that names the model again (`srun --gpus-per-task=MODEL:1`) is refused now. If the variables were
@@ -786,7 +788,7 @@ tried from another namespace.
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
-| The table of GPU models and their classes, and which models are cut into MIG slices. The labels of the machines on 29 December: small has `1080ti` and `a30`; medium `a5000`, `a30`, `h100` and `b24gb` (n03, n53); large `l40s`; xlarge `b96gb`. Some machines with `1080`, `2080ti`, `a30` and `h100` have no class. The settings do not know `b24gb` and `b96gb` | A job that names a model gets a machine that has it; one slice per pod on medium | Before C1 |
+| The table of GPU models and their classes, and which models are cut into MIG slices. The labels of the machines on 29 December: small has `1080ti` and `a30`; medium `a5000`, `a30`, `h100` and `b24gb` (n03, n53); large `l40s`; xlarge `b96gb`. Some machines with `1080`, `2080ti`, `a30` and `h100` have no class. The settings do not know `b24gb` and `b96gb` | A job that names a model gets a machine that has it | Before C1 |
 | The fix on the GPU machines for pods that take GPUs they did not ask for (`~/slurm-probes/t42.md`) | No pod uses the GPUs of others | Any time |
 | GPU use after 15 January | The C1 checks from `dsmlp-login`, and the GPU gang in production in March | Before 15 January |
 | Done on 29 December: a rule that lets the head read the quota of its namespace. Still open: whether the quotas grow, now that job pods count in full | The broker refuses what can never fit | Before C1 |
