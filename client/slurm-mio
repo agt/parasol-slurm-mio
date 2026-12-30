@@ -254,11 +254,14 @@ run_while_here() {
         all=()
         for p in /proc/[0-9]*; do s=""; read -r -d "" s < "$p/stat"; set -- ${s##*) }; [[ ${4:-} != "$sid" ]] || all+=("${p##*/}"); done
         kill -HUP "${all[@]}"' slurm-mio "$session" > /dev/null 2>&1)
-    ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
-    beater=$!
     # In the background, so that a signal to this script counts at once. It means that this side goes
     ( run "$@" ) <&0 {beat}>&- &
     pid=$!
+    # A stream that has carried nothing for four hours is cut, and somebody may leave a shell alone for longer. So every ten minutes the first one gets
+    # the signal of a window whose size has changed. kubectl then sends the size again. It is the same as before, so the programs there hear nothing of it.
+    # Without a terminal there is no size to send
+    ( trap '' PIPE; n=0; while kill -0 $$ && echo here >&"$beat"; do sleep "${BEAT:-20}" {beat}>&-; (( ++n % 30 )) || kill -WINCH $pid; done ) > /dev/null 2>&1 < /dev/null &
+    beater=$!
     trap 'left=130; kill $pid' INT; trap 'left=143; kill $pid' TERM; trap 'left=129; kill $pid' HUP
     while :; do wait $pid; rc=$?; kill -0 $pid 2> /dev/null || break; done
     kill $beater 2> /dev/null

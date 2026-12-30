@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+from slurm_mio import conf, settings
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB = HERE + "/../job"
 IMAGE = {"gcc": "13.3.0", "nvcc": "13.3", "python3": "3.13.13", "cmake": "3.28.3", "micromamba": "2.10.0"}
@@ -197,6 +199,16 @@ class Shells(Pod):
 
     def test_an_interactive_shell(self):
         self.assertEqual(self.script("bash --norc -ic 'module load gcc; echo $LOADEDMODULES' 2> /dev/null")[1], "gcc\n")
+
+    def test_the_shell_of_a_salloc(self):
+        """salloc starts it through /bin/sh, where dash takes the functions of bash out of the environment."""
+        text = conf.slurm_conf({"name": "c", "service": "s", "namespace": "u", "user": "u", "data": "/d", "version": "1"}, settings.load())
+        options = re.search('(?m)^InteractiveStepOptions="(.*)"$', text)[1]
+        self.program("micromamba", "")
+        self.write("bin/srun", '#!/bin/bash -p\nwhile [[ $1 == --* ]]; do shift; done\nexec "$@"\n', 0o755)
+        self.write("bin/shell", "#!/bin/bash -p\nexec /bin/bash --norc -ic 'module load gcc; echo $LOADEDMODULES $(type -t ml conda)' 2> /dev/null\n", 0o755)
+        r = subprocess.run([shutil.which("dash") or "/bin/sh", "-c", "srun " + options], env={**self.env, "SHELL": self.dir + "/bin/shell"}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.stdout, r.stderr), ("gcc function function\n", ""))
 
     def test_what_the_image_wants_to_be_read(self):
         self.write("home/its env", "export FROM_IMAGE=1\nfalse")

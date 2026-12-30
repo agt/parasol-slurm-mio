@@ -45,6 +45,9 @@ LAST_WORDS = 15         # that a pod must have left for the tasks of a typed com
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
 REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
 LIMITS_EVERY = 300      # between two looks at the user's quota and limits. Before a job is refused for them they are read again
+PATIENCE = 10           # that a typed srun or salloc has to wait for the same reason before it is told
+PATIENCE_PODS = 30      # the same while its pods just start: mostly they are ready before that
+LAST_CALL = 300         # before its time is up a typed command is told, or when a fifth of a short time is left
 LOOK_EVERY = 60         # between two looks at Kubernetes while nothing changes there
 
 
@@ -127,6 +130,7 @@ class Broker:
         self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
         self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
+        self.reasons = {}                                       # why typed commands wait: the reason of now, since when, and which ones they have been told
         self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
         self.refusals, self.refusals_at = {}, 0                 # why Kubernetes makes no pods, for all gangs
         self.backoff = quota.Backoff(now)                       # when to ask again after a quota was used up
@@ -162,7 +166,24 @@ class Broker:
     def tell(self, job, sid, text):
         """On the terminal of a typed srun or salloc. Of a pod that is lost, Slurm itself says only "Node failure" there."""
         if not job["batch_flag"]:
-            self.slurm.command("notify", sid, text)
+            # While the shell of a salloc runs, its terminal is in raw mode: a new line alone, which salloc writes, does not go back to the left side
+            raw = re.match(r"(\S*/)?salloc(\s|$)", job["submit_line"] or "")
+            self.slurm.command("notify", sid, text + ("\r" if raw else ""))
+
+    def waits(self, job, sid, text):
+        """Why a job waits. squeue shows it. But whoever has typed srun or salloc sees only that nothing happens, so it comes on the terminal, too:
+        each reason once, whatever its numbers do, and only when it lasts."""
+        self.say(sid, job, text)
+        if job["batch_flag"]:
+            return
+        reason = re.sub(r"\d+", "", text.split(":")[0])
+        last, since, told = self.reasons.get(sid, (None, 0, ()))
+        if reason != last:
+            since = self.now()
+        if reason and reason not in told and self.now() - since >= (PATIENCE_PODS if reason == "Pods starting" else PATIENCE):
+            self.tell(job, sid, re.sub(r"\. Next try at .*", "", text))         # it comes only once, and would soon be out of date
+            told += (reason,)
+        self.reasons[sid] = reason, since, told
 
     def hold(self, job, sid, text):
         """This job does not start as it is. A typed srun or salloc has somebody waiting before it who would see nothing: it ends, and says why."""
@@ -287,6 +308,8 @@ class Broker:
                 self.arriving(job, gang)
             elif self.eligible(job):
                 self.ask(job)
+        names = {name_of(j) for j in waiting}
+        self.reasons = {sid: r for sid, r in self.reasons.items() if sid in names}
         self.backoff.forget(begun, self.live)
         self.sweep(everything)
         self.alive = len(gangs) + len(self.nodes) + len(self.live)
@@ -320,6 +343,7 @@ class Broker:
                 down.append((node, last_words(pod)))
         if "RUNNING" in job["job_state"]:
             self.lower_deadline(job, mine.values())
+            self.last_call(job, sid)
         leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
             text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
@@ -415,6 +439,17 @@ class Broker:
                 trouble = self.kube.set_deadline(pod["metadata"]["name"], wanted)
                 self.log(f"deadline of {pod['metadata']['name']}: {now} -> {wanted} s {trouble}")
 
+    def last_call(self, job, sid):
+        """Whoever works in a salloc hears nothing from Slurm before its time is up. So they are told, once, while they can still save something."""
+        limit, start = number(job["time_limit"]), number(job["start_time"])
+        end = start + limit * 60
+        left = end - self.now()
+        if job["batch_flag"] or not limit or not start or not 0 < left <= min(LAST_CALL, limit * 12) or "last call " + sid in self.true_since:
+            return
+        self.lasting("last call " + sid, True)
+        words = f"in {left / 60:.0f} minutes" if left >= 90 else f"in {left:.0f} seconds"
+        self.tell(job, sid, f"Your job ends {words}, at {time.strftime('%H:%M', time.localtime(end))}, when its time is up. Save your work now: a job that runs gets no more time")
+
     # ------------------------------------------------------------ a waiting job that has a gang
     def arriving(self, job, gang):
         """Let it go when all its pods are there, or give the pods back. They
@@ -492,7 +527,7 @@ class Broker:
                 return
             why, fault = "Slurm refused the move: " + trouble, True
         if not why:
-            self.say(sid, job, text)
+            self.waits(job, sid, text.startswith("Pods starting") and self.backoff.tried_for(gang) or text)
             return
 
         bad = 0 if why.startswith("requeued") else int(marks.get("bad", 0)) + fault
@@ -525,6 +560,9 @@ class Broker:
                 if found := quota.read(text):
                     return found
                 text = quota.plain(text)
+                if outage := re.search(r'failed calling webhook "([^"]*)": (?:failed to call webhook: )?(.*)', text):       # with the whole page of a web server, perhaps
+                    page = re.search(r"<title>(.*?)</title>", outage[2])
+                    return f"Waiting for the check of new pods: {outage[1]} fails ({page[1] if page else outage[2][:200]}). Kubernetes tries again by itself", False
                 return "Kubernetes refuses the pods: " + text, age > REFUSED_WAIT and any(w in text for w in ("denied the request", "forbidden", "Invalid"))
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:
@@ -577,7 +615,7 @@ class Broker:
                 text = self.backoff.waits(size, self.live)
             if text:
                 left = [n.split("_")[1] for n in names[i:]] if len(names) > 1 else []
-                self.say(f"{array}_[{','.join(left)}]" if left else sid, job, text)
+                self.waits(job, f"{array}_[{','.join(left)}]" if left else sid, text)
                 return
             manifest = gang_of(sid)
             gang = manifest["metadata"]["name"]
@@ -600,7 +638,7 @@ class Broker:
                     self.hold(job, sid, text)
                 else:
                     self.backoff.refused(gang, size, text)
-                    self.say(sid, job, self.backoff.waits(size, self.live))
+                    self.waits(job, sid, self.backoff.waits(size, self.live))
                 continue
             self.live.add(gang)
             self.in_array[array] = self.in_array.get(array, 0) + 1

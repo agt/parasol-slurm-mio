@@ -50,6 +50,11 @@ and
 .BR nohup (1)
 keep a program there.
 .PP
+You can leave a shell alone for hours.
+But a command without a terminal, such as one whose output goes into a file, loses its connection when it has written nothing for four hours, and ends.
+Give such work to
+.BR sbatch .
+.PP
 Your Slurm closes by itself, half an hour after the last job has ended and the last shell was left.
 The next
 .B slurm-mio
@@ -114,6 +119,50 @@ Otherwise it starts in the home directory.
 Your personal home directory is
 .I ~/private
 there.
+.SH INTERACTIVE JOBS
+The shell that
+.B slurm-mio
+opens is small, and has no GPU.
+To work by hand with more than that, open a shell in a job from there:
+.PP
+.in +4n
+.EX
+salloc \-\-gpus=1 \-\-mem=16G \-\-time=2:00:00
+.EE
+.in
+.PP
+It has the GPUs, the memory and the image of the job.
+The job ends when you leave it.
+.PP
+.B salloc
+with a command is something else.
+As with any Slurm, that command runs where you type it, which is the shell of
+.BR slurm-mio ,
+without the GPUs and the image of the job.
+Only what it starts with
+.B srun
+runs in the job.
+So put
+.B srun
+before the program:
+.PP
+.in +4n
+.EX
+salloc \-\-gpus=1 srun python train.py
+.EE
+.in
+.PP
+For a single program you need no
+.BR salloc :
+.B srun
+makes a job of its own, and
+.B srun \-\-gpus=1 python train.py
+does the same.
+.PP
+If such a job has to wait for more than some seconds, the terminal says what for.
+It also says when the time of the job is nearly up.
+A job that runs cannot get more time, so ask for enough with
+.BR \-\-time .
 .SH MODULES
 Scripts from other clusters often have lines such as
 .BR "module load cuda/11.8" .
@@ -334,6 +383,14 @@ Give it a job from the current directory, and look at the queue:
 .EX
 slurm-mio sbatch job.sh
 slurm-mio squeue
+.EE
+.in
+.PP
+Open a shell in a job with a GPU:
+.PP
+.in +4n
+.EX
+slurm-mio salloc \-\-gpus=1
 .EE
 .in
 .PP

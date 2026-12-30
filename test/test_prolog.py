@@ -14,16 +14,18 @@ SHELL = {"PATH": "/venv/bin:/shell/bin:/usr/bin:/bin", "HOME": "/home/u", "VIRTU
 
 
 class Prolog(unittest.TestCase):
-    def job(self, given, pod=POD, **slurm):
-        """The environment of the job, when these variables have come with it."""
+    def job(self, given, pod=POD, gpus=0, **slurm):
+        """The environment of the job, when these variables have come with it, in a pod with so many GPUs."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(d + "/pod.env", "wb") as f:
             f.write(b"".join(f"{k}={v}\0".encode() for k, v in pod.items()))
         with open(d + "/hosts", "w"), open(d + "/hosts.all", "w"):
             pass
+        with open(d + "/gres.conf", "w") as f:
+            f.write("AutoDetect=off\n" + "".join(f"Name=gpu Type=a5000 File=/dev/nvidia{i}\n" for i in range(gpus)))
         with open(PROLOG) as f:
-            text = f.read().replace("/tmp/slurm/hosts", d + "/hosts").replace("/tmp/slurm/pod.env", d + "/pod.env")
+            text = f.read().replace("/tmp/slurm/hosts", d + "/hosts").replace("/tmp/slurm/pod.env", d + "/pod.env").replace("/tmp/slurm/conf/gres.conf", d + "/gres.conf")
         with open(d + "/prolog", "w") as f:
             f.write(text)
         env = {"SLURM_JOB_ID": "7", **given, **slurm}
@@ -85,6 +87,30 @@ class Prolog(unittest.TestCase):
     def test_the_gpus_that_slurm_gave(self):
         for given in SHELL, {}:
             self.assertEqual(self.job({**given, "CUDA_VISIBLE_DEVICES": "1"}, {**POD, "CUDA_VISIBLE_DEVICES": "0,1"})["CUDA_VISIBLE_DEVICES"], "1")
+
+    def test_a_step_without_gpus(self):
+        """Slurm takes CUDA_VISIBLE_DEVICES away from a step with --gres=none. Without it CUDA sees all GPUs of the pod, and with an empty one none."""
+        for given in SHELL, {**SHELL, "PARASOL_IN_JOB": "7"}, {}:                       # typed in the shell of the head, in the job's script, and with --export
+            for pod in POD, {**POD, "CUDA_VISIBLE_DEVICES": "0,1"}:
+                with self.subTest(given=given, pod=pod):
+                    self.assertEqual(self.job(given, pod, gpus=2).get("CUDA_VISIBLE_DEVICES"), "")
+                    self.assertEqual(self.job({**given, "CUDA_VISIBLE_DEVICES": "1"}, pod, gpus=2)["CUDA_VISIBLE_DEVICES"], "1")
+            self.assertNotIn("CUDA_VISIBLE_DEVICES", self.job(given))                   # there is nothing to hide
+
+    def test_the_model_of_the_gpus(self):
+        """srun in the script takes these for options of its own, and Slurm refuses a step with --gpus=a5000:2 and --gpus-per-task=1."""
+        for typed, number in ("a5000:2", "2"), ("1080:2", "2"), ("A5000", "1"), ("2", "2"), ("a5000:1,h100:1", "a5000:1,h100:1"):
+            for name in "SLURM_GPUS", "SLURM_GPUS_PER_NODE", "SLURM_GPUS_PER_SOCKET":
+                with self.subTest(typed=typed, name=name):
+                    self.assertEqual(self.job(SHELL, gpus=2, **{name: typed})[name], number)
+        self.assertFalse([n for n in self.job(SHELL, gpus=2) if n.startswith("SLURM_GPUS")])
+
+    def test_the_model_stays_where_it_has_to(self):
+        """When the tasks name it, too, a plain srun would have both kinds. And what the script sets itself is its own."""
+        env = self.job(SHELL, gpus=2, SLURM_GPUS="a5000:2", SLURM_TRES_PER_TASK="cpu=1,gres/gpu:a5000=1")
+        self.assertEqual((env["SLURM_GPUS"], env["SLURM_TRES_PER_TASK"]), ("a5000:2", "cpu=1,gres/gpu:a5000=1"))
+        self.assertEqual(self.job(SHELL, gpus=2, SLURM_GPUS="a5000:2", SLURM_TRES_PER_TASK="cpu=4")["SLURM_GPUS"], "2")
+        self.assertEqual(self.job({**SHELL, "PARASOL_IN_JOB": "7"}, gpus=2, SLURM_GPUS="a5000:2")["SLURM_GPUS"], "a5000:2")
 
     def test_a_step_keeps_what_the_script_has_set(self):
         env = self.job({**SHELL, "PATH": "/set/by/script:/usr/bin:/bin", "NVIDIA_VISIBLE_DEVICES": "0", "PARASOL_IN_JOB": "7"})

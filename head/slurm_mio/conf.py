@@ -40,6 +40,9 @@ def slurm_conf(cluster, settings):
         f"JobCompLoc={data}/jobcomp.txt",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
         "LaunchParameters=use_interactive_step",
+        # The shell of a salloc. salloc starts it through /bin/sh, and dash takes the functions of bash out of the environment. So a bash in the pod
+        # reads BASH_ENV first, which gives it "module" and "conda" (job/modules), and then becomes the user's shell
+        """InteractiveStepOptions="--interactive --preserve-env --pty /bin/bash -c 'exec $SHELL'\"""",
         # For the step managers. Not SlurmctldParameters=enable_stepmgr, which gives one to every job: job_submit.lua says which jobs get one, and why
         "PrologFlags=Contain",
         # Not backfill: it does not save a job's start at once, so the job runs twice if slurmctld crashes. Each job has nodes of its own, so there is nothing to fill

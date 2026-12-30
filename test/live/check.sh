@@ -101,6 +101,40 @@ t_salloc_shell_memory() { L salloc $small <<< "$big" > big.out 2>&1; came_back $
 # Kubernetes ends the pod with a grace period, as when it needs the room. The command says so, and still shows the last words of its program and its status
 t_srun_deleted_gently() { L srun $small -J "dg$$" bash -c 'trap "sleep 3; echo last words; exit 7" TERM; echo up; while :; do sleep .2; done' > dg.out 2>&1 & p=$!; for i in {1..60}; do grep -q '^up' dg.out && break; sleep 1; done; kubectl delete "$(pod_of "$(L squeue -h -n "dg$$" -o %i)")" --wait=false > /dev/null; wait $p; rc=$?; [[ $rc == 7 && $(cat dg.out) == *"srun: Kubernetes ends pod 0: it was deleted"*"last words"* ]] && ok || no "status $rc: $(cat dg.out)"; }
 
+# A salloc as somebody has it who sits at a terminal: its shell is in the pod of the job. The line is typed when the pod is there. FILE gets what the terminal shows, and with it the line as it was typed
+in_salloc() {                               # FILE LINE [OPTION ...]
+    local i file=$1 line=$2; shift 2
+    { for i in {1..100}; do grep -q 'ready for job' "$file" 2> /dev/null && break; sleep 1; done; sleep "${QUIET:-4}"; printf '%s\n' "$line"; sleep "${STAY:-2}"; } |
+        TERM=vt220 timeout "${T:-150}" script -qfec "$run salloc $small $*" "$file" > /dev/null
+}
+t_salloc_tty() { in_salloc st.out 'echo "in <$(tty)> of <$SLURMD_NODENAME>"; srun echo "a step of $SLURM_JOB_ID"; exit 4'; rc=$?; [[ $rc == 4 && $(cat st.out) == *"in </dev/pts/"*"-0>"*"a step of 1"* ]] && ok || no "rc=$rc $(tail -n 5 st.out)"; }
+t_salloc_image() { in_salloc si.out 'echo "in <$PARASOL_IMAGE>"; exit' --container="$OTHER_IMAGE"; [[ $(cat si.out) == *"in <$OTHER_IMAGE>"* ]] && ok || no "$(tail -n 5 si.out)"; }
+t_salloc_module() { in_salloc sm.out 'module load python && echo "with <$LOADEDMODULES> $(type -t ml)"; conda activate base && echo "in <$CONDA_DEFAULT_ENV>"; exit' --container="$OTHER_IMAGE"; [[ $(cat sm.out) == *"with <python> function"*"in <base>"* ]] && ok || no "$(tail -n 6 sm.out)"; }
+t_salloc_no_shell() { L salloc $small --no-shell > ns.out 2>&1; j=$(sed -n 's/^salloc: Granted job allocation //p' ns.out); out=$(L srun --jobid="$j" sh -c 'echo "$SLURM_JOB_ID $SLURMD_NODENAME"' 2>> ns.out); L scancel "$j"; [[ -n $j && $out == "$j "*-0 ]] && ok || no "$out $(cat ns.out)"; }
+# Its user hears of the end before it comes, and that a job that runs gets no more time
+t_salloc_time() { T=240 STAY=70 in_salloc tm.out 'scontrol update jobid=$SLURM_JOB_ID timelimit=60' -t 1; [[ $(cat tm.out) == *"cannot get more time"*"Your job ends in "*" seconds, at "* ]] && ok || no "$(tail -n 5 tm.out)"; }
+# The client is killed, as when its connection breaks. It takes the place of the shell that writes its number to the file pid
+t_salloc_killed() {
+    mkfifo quiet; TERM=vt220 script -qfec "echo \$\$ > pid; exec $run salloc $small -J gone$$" gone.out <> quiet > /dev/null &
+    for i in {1..100}; do grep -q 'ready for job' gone.out 2> /dev/null && break; sleep 1; done; sleep 4
+    [[ $(L squeue -h -t R -n "gone$$" -o %i) == 1* ]] || { no "it never ran: $(tail -n 5 gone.out)"; return; }
+    kill -KILL "$(cat pid)"
+    for i in {1..60}; do left=$(L squeue -h -n "gone$$"); [[ -z $left ]] && break; sleep 1; done
+    [[ -z $left ]] && ok || no "$left"
+}
+# While it waits it says why, once
+t_says_why() {
+    r=
+    for c in srun salloc; do
+        L $c $small -J "why$$" --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag true > "why.$c" 2>&1 & p=$!
+        for i in {1..60}; do grep -q 'Waiting for the image' "why.$c" && break; sleep 1; done; sleep 15
+        L scancel -n "why$$"; wait $p; r+="$(grep -c "^$c: Waiting for the image: .*no-such-tag" "why.$c") "
+    done
+    same "$r" "1 1 "
+}
+# Nobody types and nothing is shown for longer than the four hours after which Kubernetes cuts a stream. Takes four and a half hours, and so runs only when named
+t_long_quiet() { QUIET=16200 T=17000 in_salloc lq.out 'echo "still in $SLURM_JOB_ID"; exit 5' -t 5:00:00; rc=$?; [[ $rc == 5 && $(cat lq.out) == *"still in 1"* ]] && ok || no "rc=$rc $(tail -n 5 lq.out)"; }
+
 # Cancelled by name while the pods start, which here never ends: then Slurm's record of the array no longer says which element was the last
 t_array_cancelled() {
     j=$(L sbatch $small -a 1-3 -J "ac$$" --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag --wrap true | job)
@@ -112,11 +146,13 @@ t_array_cancelled() {
     [[ -z $left ]] && ok || no "still there: $left"
 }
 
-# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
-g="--mem=4G -t 5"
-t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap 'nvidia-smi -L | wc -l; echo $CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | wc -l; srun -n1 sh -c "echo \$CUDA_VISIBLE_DEVICES"' > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
-t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap 'nvidia-smi -L | wc -l; srun --gpus-per-task=1 sh -c "echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3" | sort' > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
-t_gpu_two_pods() { L sbatch $g --wait -o g3.out -N 2 --gres=gpu:1 --wrap 'srun sh -c "nvidia-smi -L | wc -l"; srun nvidia-smi --query-gpu=uuid --format=csv,noheader | sort -u | wc -l' > /dev/null; same "$(tr '\n' ' ' < g3.out)" "1 1 2 "; }
+# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model
+# GPU_CLASS=medium takes most of them to that class. There a job gets slices of GPUs, and nvidia-smi -L shows the whole GPU, too
+g="--mem=4G -t 5 ${GPU_CLASS:+-p $GPU_CLASS}"
+count="awk '/MIG/ { n++ } END { print n ? n : NR }'"
+t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap "nvidia-smi -L | $count; echo \$CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | $count; srun -n1 sh -c 'echo \$CUDA_VISIBLE_DEVICES'" > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
+t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap "nvidia-smi -L | $count; srun --gpus-per-task=1 sh -c 'echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3' | sort" > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
+t_gpu_two_pods() { L sbatch $g --wait -o g3.out -N 2 --gres=gpu:1 --wrap "srun sh -c \"nvidia-smi -L | $count\"; srun nvidia-smi -L | sort -u | $count" > /dev/null; same "$(tr '\n' ' ' < g3.out)" "1 1 2 "; }
 t_gpu_none() { L sbatch $small --wait -o g4.out --wrap 'echo "[$CUDA_VISIBLE_DEVICES]"; ls /dev/nvidia[0-9]* 2>/dev/null | wc -l; scontrol show node $(hostname) | grep -i "^ *Gres="' > /dev/null; cat g4.out; [[ $(cat g4.out) == *"Gres=(null)"* ]] && ok || no "$(cat g4.out)"; }
 t_gpu_torch() { cat > t.py <<'P'
 import torch, os
@@ -129,8 +165,14 @@ P
     printf '#!/bin/bash\n#SBATCH --gres=gpu:1 --cpus-per-task=2 --mem=8G -t 10 -o t.out\npython t.py\n' > t.sh; L sbatch --wait t.sh > /dev/null; [[ $(cat t.out) == *"trained True 1 "* ]] && ok || no "$(tail -3 t.out)"; }
 # A GPU job stays Guaranteed, also with --oversubscribe
 t_gpu_class() { j=$(L sbatch $g -p medium --gres=gpu:1 --oversubscribe --wrap 'sleep 30' | job); sleep 6; c=$(kubectl get "$(pod_of "$j")" -o jsonpath='{.spec.nodeSelector.gpu-class} {.status.qosClass}'); L scancel "$j"; same "$c" "medium Guaranteed"; }
+# What CUDA finds in a step with a GPU, and in one without. nvidia-smi would not do, because it does not look at CUDA_VISIBLE_DEVICES
+cuda='import ctypes; c = ctypes.CDLL("libcuda.so.1"); n = ctypes.c_int(); c.cuInit(0); c.cuDeviceGetCount(ctypes.byref(n)); print(n.value)'
+t_gpu_hidden() { L sbatch $g --wait -o gh.out --gres=gpu:1 --wrap "srun python3 -c '$cuda'; srun --gres=none python3 -c '$cuda'; srun --gres=none sh -c 'echo \"[\${CUDA_VISIBLE_DEVICES-not set}]\"'" > /dev/null; same "$(tr '\n' ' ' < gh.out)" "1 0 [] "; }
+t_gpu_salloc() { in_salloc gs.out "echo \"found \$(nvidia-smi -L | $count) \$(srun nvidia-smi -L | $count) [\$CUDA_VISIBLE_DEVICES] \$(srun --gres=none sh -c 'echo \"[\${CUDA_VISIBLE_DEVICES-not set}]\"')\"; exit" $g --gres=gpu:1; [[ $(cat gs.out) == *"found 1 1 [0] []"* ]] && ok || no "$(tail -n 5 gs.out)"; }
+# The job names a model and its steps do not. For this there has to be a machine with that model
+t_gpu_model() { L sbatch --mem=4G -t 5 --wait -o gm.out --gpus="${GPU_MODEL:-1080ti}:1" --wrap "srun -n1 --gpus-per-task=1 nvidia-smi -L | $count; srun -n1 --gres=gpu:1 nvidia-smi -L | $count" > /dev/null; same "$(tr '\n' ' ' < gm.out)" "1 1 "; }
 
-all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_')
+all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_\|^long_')
 # the cases do not depend on each other: four at a time
 run_one() { case=$1; "t_$1"; }
 n=0

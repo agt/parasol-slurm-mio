@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (298), a minute
+test/run.sh                                                             # all unit tests (314), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -52,7 +52,7 @@ or `/etc/podinfo/labels` present.
 ```sh
 SETTINGS='.job_limit.pods=2' test/live/cluster.sh TRACK DIR   # a private Slurm from this working copy; prints DIR/run
 DIR/run sbatch ...                                           # any command, as it is typed in the shell of the head
-OTHER_IMAGE=... test/live/check.sh DIR/run [CASE ...]        # everyday cases; gpu_* cases only when named
+OTHER_IMAGE=... test/live/check.sh DIR/run [CASE ...]        # everyday cases; gpu_* and long_* only when named, and GPU_CLASS=medium for that class
 test/live/faults.sh DIR TRACK [FAULT ...]                    # export restart steps headloss sbatch srun gone memory, COUNT (100) times
 test/live/remove.sh TRACK
 ```
@@ -90,7 +90,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 1. `client/slurm-mio` finds the workspace, and makes the head's pod if there is none, or in the place of one that Kubernetes has given up. A head with
    another workspace or image is closed first, but only if it has no jobs and nobody is in its shell (`give_way`). It waits
    until the pod is ready, or says why it never will be (`explain`). Then it is one `kubectl exec` into the shell. A second
-   stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh.
+   stream beside it (`run_while_here`) makes the session end when this side or the first stream is gone, as with ssh. The
+   first one would be cut after four hours in which nobody types and nothing is shown, so its `kubectl` gets a SIGWINCH now and then.
 2. Slurm's own commands run in the shell. `SLURM_CONF` points into `/run/slurmctld`, a volume that both containers have.
    There is also the socket on which `slurmctld` confirms who the user is, so no `sackd` is needed.
 3. `slurmctld` calls `job_submit.lua` for each sbatch, srun and salloc, from the shell or from a job, after Slurm has read
@@ -114,7 +115,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
-   whether the shell has another image than the job.
+   whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,
+   and hides the pod's GPUs from CUDA in a step that has none.
    `BASH_ENV` leads to `job/modules/bash-env.sh`, which defines `module`, `ml` and `conda` for the script (see "module" below).
 7. In a batch job `srun` talks to a step manager in the job's first pod, so steps go on without the head. The steps of a
    typed srun or salloc go through `slurmctld`. The other commands in a job wait up to a minute for a new head.
@@ -134,13 +136,16 @@ found is fixed together with the test that shows it.
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
 - **A job that cannot start is held only if nobody waits for it.** A typed `srun` or `salloc` (`batch_flag` is false) prints nothing about a hold and would wait
-  for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job.
+  for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job. While its job only waits, it gets the reason that
+  `squeue` shows, each one once and only when it lasts (`waits()`). A gang that tries again for a full quota says so until it has its pods.
 - **A quota that is used up is never the job's fault.** The gang is given back without counting as a failure, and `quota.Backoff` says when to try again: later each
   time, and soon after a job of ours has ended. One job tries for all that take as much of everything; one that takes less of something may overtake, because what
   fills the quota may be a pod that is not ours and stays. Only a gang with a reservation stays, or it would lose its lease. All this is only in memory: a new head just tries.
 - **A job is refused for the quota only if it could not fit beside the head alone** (`never_fits()`), by the ResourceQuotas (requests and limits) and the
   LimitRanges, and only on an answer that is fresh. If they cannot be read, Kubernetes decides. `limits.py` shows the same to the user (`slurm-mio --quota`); it asks these functions and
   calculates nothing itself.
+- **A job that runs gets no more time.** Kubernetes moves the end of a pod only to an earlier time (`lower_deadline()`), so `job_submit.lua` refuses what Slurm
+  itself would accept. A typed `srun` or `salloc` is told five minutes before its end (`last_call()`).
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
   only if `scontrol show job ID` says "Invalid job id", or "Job ID_N not found" for one element of an array. A round with
@@ -210,6 +215,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `bash-env.sh` gives the functions to every bash script. It runs before each of them, also under `set -eu`, so it must be quick and leave no
   trace. It reads the image's own `BASH_ENV` last (`PARASOL_BASH_ENV`), and does not replace a `module` that is there. The work is done in `module.sh`,
   a process of its own, whose stdout the function runs and whose messages go to stderr.
+- An interactive shell does not read `BASH_ENV`, and has the functions from its environment. `salloc` starts its shell through `/bin/sh`, and dash drops them there.
+  So `InteractiveStepOptions` in `slurm.conf` starts a bash in the pod first, which reads `BASH_ENV` and then becomes the user's shell.
 - It is at `/tmp/slurm/modules` in the shell and in the jobs, because a job gets the shell's functions and `PATH`: `node-entry.sh` copies it there, and in the
   shell `head.json` and `shell.sh` make a link to `/run/slurmctld/modules`, where `head.py` puts it (`modules`). `client/slurm-mio` reads `shell.sh` for each session, if there is one.
 - In a terminal over SSH, and in `ssh HOST COMMAND`, bash does not read `BASH_ENV`. There `module` is the program in `bin`, which says the same but sets no `LOADEDMODULES`.
@@ -264,7 +271,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words
