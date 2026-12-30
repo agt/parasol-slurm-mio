@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (321), a minute
+test/run.sh                                                             # all unit tests (322), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -116,7 +116,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,
-   and hides the pod's GPUs from CUDA in a step that has none. It sets `OMP_NUM_THREADS` to the CPUs of the task, unless the user or the image has set it.
+   and hides the pod's GPUs from CUDA in a step that has none. It sets `OMP_NUM_THREADS`, `PYTHON_CPU_COUNT`,
+   `NUMBA_NUM_THREADS` and `TF_NUM_INTRAOP_THREADS` to the CPUs of the task, each unless the user or the image has set it.
    `BASH_ENV` leads to `job/modules/bash-env.sh`, which defines `module`, `ml` and `conda` for the script (see "module" below).
 7. In a batch job `srun` talks to a step manager in the job's first pod, so steps go on without the head. The steps of a
    typed srun or salloc go through `slurmctld`. The other commands in a job wait up to a minute for a new head.

@@ -116,8 +116,10 @@ class Prolog(unittest.TestCase):
         env = self.job({**SHELL, "PATH": "/set/by/script:/usr/bin:/bin", "NVIDIA_VISIBLE_DEVICES": "0", "PARASOL_IN_JOB": "7"})
         self.assertEqual((env["PATH"], env["NVIDIA_VISIBLE_DEVICES"]), ("/set/by/script:/usr/bin:/bin", "0"))
 
-    def threads(self, given=SHELL, pod=POD, **slurm):
-        return self.job(given, pod, **{"SLURM_CPUS_ON_NODE": "8", "SLURM_GTIDS": "0", **slurm}).get("OMP_NUM_THREADS")
+    HINTS = "OMP_NUM_THREADS", "PYTHON_CPU_COUNT", "NUMBA_NUM_THREADS", "TF_NUM_INTRAOP_THREADS"
+
+    def threads(self, given=SHELL, pod=POD, name="OMP_NUM_THREADS", **slurm):
+        return self.job(given, pod, **{"SLURM_CPUS_ON_NODE": "8", "SLURM_GTIDS": "0", **slurm}).get(name)
 
     def test_the_number_of_threads(self):
         """A pod shows all cores of its machine, and a program would start a thread for each."""
@@ -126,6 +128,18 @@ class Prolog(unittest.TestCase):
             for slurm, number in (({}, "8"), ({"SLURM_CPUS_PER_TASK": "2"}, "2"), ({"SLURM_GTIDS": "4,5,6,7"}, "2"), ({"SLURM_GTIDS": "0,1,2"}, "2"), ({"SLURM_GTIDS": ",".join(map(str, range(20)))}, "1")):
                 with self.subTest(given=given, slurm=slurm):
                     self.assertEqual(self.threads(given, **slurm), number)
+
+    def test_the_others_that_say_how_many_threads(self):
+        """Each goes by itself: one that is set by the user or the image stays, and the others have our number."""
+        for name in self.HINTS:
+            for given, pod in ({**SHELL, name: "3"}, POD), (SHELL, {**POD, "PARASOL_IMAGE": "other", name: "3"}), ({}, {**POD, name: "3"}):
+                with self.subTest(name=name, given=given):
+                    self.assertEqual([self.threads(given, pod, n) for n in self.HINTS], ["3" if n == name else "8" for n in self.HINTS])
+        script = {**self.job(SHELL, SLURM_CPUS_ON_NODE="8", SLURM_GTIDS="0"), "PYTHON_CPU_COUNT": "5", "pod": "mine"}
+        self.assertEqual([self.threads(script, name=n, SLURM_GTIDS="0,1,2,3") for n in self.HINTS], ["2", "5", "2", "2"])
+        for v in self.HINTS:                                # Python does not start with anything but a number
+            self.assertRegex(self.threads({}, name=v, SLURM_CPUS_PER_TASK="x"), r"^\d+$")
+            self.assertNotIn(v, self.job(SHELL))            # Slurm has not said how many CPUs there are
 
     def test_a_number_of_threads_that_is_set(self):
         """By the user in the shell or the script, or by the image."""

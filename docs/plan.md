@@ -297,6 +297,8 @@ It has been tried with the files of the new default image, and since 29 December
 | A job with `--requeue` | It runs once more. If it runs out of memory again, it ends, with a message that says so. Losses of another kind in between do not count. The mark `oom` in the job's Extra field names the gang that ran out first, so a new head knows it, too |
 | How many threads a program starts (D16) | `OMP_NUM_THREADS` is the number of CPUs of the task: what `-c` says. Without `-c` a job's script has all CPUs of its pod, and each task of a step an equal part of the step's. Before, a program saw all cores of the machine and started a thread for each |
 | Who has set it already | The user, in the shell or the script, or the image: that stays. `PARASOL_THREADS` has our number, so that a step can tell it from theirs. Only a script that sets by hand the very number that we had set is not told apart |
+| Programs that do not read `OMP_NUM_THREADS` | By the same rules, and each by itself: `PYTHON_CPU_COUNT`, from which Python 3.13 and newer take the size of a `Pool()`, `NUMBA_NUM_THREADS` and `TF_NUM_INTRAOP_THREADS`. Python 3.12 and older read no variable, so there a script has to give `Pool()` a number |
+| A hint like that for memory | None is set. There is no common one, and most programs that care read the limit of the container |
 | `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and the like | Not set. These libraries read `OMP_NUM_THREADS`, too, and their own variable would go before it when a script changes it |
 
 A script with `-n 8` that calls `mpirun` and not `srun` has 8 threads for each of its 8 processes, if these use OpenMP. `-c 1`, or

@@ -167,8 +167,22 @@ A job that runs cannot get more time, so ask for enough with
 A pod shows all cores of its machine, not only those of the job.
 So that programs do not start a thread for each of them,
 .B OMP_NUM_THREADS
-is set to the number of CPUs that a task has.
-Set it yourself, in the shell or in the script, if you want another number.
+is set to the number of CPUs that a task has, and so are
+.BR PYTHON_CPU_COUNT ,
+.B NUMBA_NUM_THREADS
+and
+.BR TF_NUM_INTRAOP_THREADS .
+Set them yourself, in the shell or in the script, if you want another number.
+.PP
+Python 3.12 and older do not read any of them for
+.BR multiprocessing .
+Give the number there yourself:
+.PP
+.in +4n
+.EX
+Pool(int(os.environ["OMP_NUM_THREADS"]))
+.EE
+.in
 .SH MODULES
 Scripts from other clusters often have lines such as
 .BR "module load cuda/11.8" .
