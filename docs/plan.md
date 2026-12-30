@@ -294,6 +294,7 @@ It has been tried with the files of the new default image, and since 29 December
 | Question | Decision |
 |---|---|
 | Whose fault it is when a pod ends as `OOMKilled` | Nobody can tell: Kubernetes says the same when the job goes over its limit and when the whole machine has no memory left. The message names both, and `--mem` only for the first |
+| A pod that ends as `Error` with exit code 137 | It counts as out of memory, too, and the message says "probably". Once in 96 times on PARASOL Kubernetes did not say `OOMKilled`, and the job had a third run. Nothing in a container can kill its first process, so the kernel did it. A pod that somebody has deleted does not count: it ends in the same way when its grace period is over |
 | A job with `--requeue` | It runs once more. If it runs out of memory again, it ends, with a message that says so. Losses of another kind in between do not count. The mark `oom` in the job's Extra field names the gang that ran out first, so a new head knows it, too |
 | How many threads a program starts (D16) | `OMP_NUM_THREADS` is the number of CPUs of the task: what `-c` says. Without `-c` a job's script has all CPUs of its pod, and each task of a step an equal part of the step's. Before, a program saw all cores of the machine and started a thread for each |
 | Who has set it already | The user, in the shell or the script, or the image: that stays. `PARASOL_THREADS` has our number, so that a step can tell it from theirs. Only a script that sets by hand the very number that we had set is not told apart |
@@ -304,7 +305,7 @@ It has been tried with the files of the new default image, and since 29 December
 A script with `-n 8` that calls `mpirun` and not `srun` has 8 threads for each of its 8 processes, if these use OpenMP. `-c 1`, or
 `OMP_NUM_THREADS=1` in the script, cures it. The other way round, a plain `python` in a job with `-n 8` would have had one thread.
 Adam agreed to this on 30 December: the settings for `mpirun` are left to the user, and the manual page says so.
-Both changes have unit tests, and the cases `memory_requeue` and `threads` in `test/live/check.sh`, which have not been run on PARASOL yet.
+Both changes have unit tests, and the cases `memory_requeue`, `memory_dependency` and `threads` in `test/live/check.sh`.
 
 **A dependency that can never be met** (decided by Adam): such a job is cancelled at once (`DependencyParameters=kill_invalid_depend`). An age
 limit of seven days was proposed instead (D14). Until then the job would have waited for nothing, and kept the head open.
