@@ -15,6 +15,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ SHARED = "/run/slurmctld"               # both containers of the pod have it: th
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 JOB_SCRIPTS = os.environ.get("SLURM_MIO_JOB_SCRIPTS", os.path.join(PACKAGE, "../../job"))
 AGAIN = 75
+MOST_JOBS = 0x03ff0000  # Slurm begins again before this number (MaxJobId)
 SURE = 8                # seconds after its start in which slurmctld may give a wrong answer
 STATE = ("job_state", "node_state", "part_state", "resv_state", "trigger_state", "last_tres", "assoc_mgr_state", "assoc_usage", "qos_usage", "fed_mgr_state")
 
@@ -99,7 +101,7 @@ class Head:
         """The last head may have been taken away before its jobs had ended. They know only their own workspace."""
         theirs, ours = self.read("workspace"), self.cluster["workspace"]
         if theirs and theirs != ours:
-            return f"your Slurm still has jobs in the workspace {theirs}. Start it there: slurm-mio --workspace {theirs}"
+            return f"your Slurm still has jobs in the workspace {theirs}. Start it there: slurm-mio --workspace {theirs}. Or give them up: slurm-mio --reset"
         return ""
 
     def job_scripts(self):
@@ -123,6 +125,39 @@ class Head:
                     shutil.copy2(other, path)
                     log("state:", name, "was missing, took", other)
                     break
+
+    def reset(self):
+        """slurm-mio --reset: begin with an empty queue. The client leaves a number at the Service, and the manifest brings it here. It is
+        still there when this container starts again, so the last one that was obeyed is kept with the data. A lower one is that of an old
+        pod, which a lost machine has brought back. Only with the lock: the last head may still be writing."""
+        wanted, done = int(os.environ.get("SLURM_MIO_RESET") or 0), int(self.read("reset") or 0)
+        if wanted <= done:
+            return
+        self.whole_state()
+        conf.write(self.data + "/first-job", f"{self.next_job()}\n")
+        state, old = self.data + "/state", self.data + "/state.before-reset"
+        if os.path.isdir(state):                        # not if the last try got this far
+            if os.path.isdir(old):
+                shutil.rmtree(old)
+            os.rename(state, old)
+        conf.write(self.data + "/workspace", "")
+        conf.write(self.data + "/reset", f"{wanted}\n")
+        log("reset: the queue is empty. The old one is in", old)
+
+    def next_job(self):
+        """The number for the next job. After a reset they go on: with old numbers new jobs would write over the output of old ones, slurm-1000.out,
+        and their gangs would have the names of some whose pods are perhaps still ending. slurmctld keeps it at the beginning of
+        job_state, after a text and the version and time of the file. That may be unreadable, so look also at what else has the numbers of jobs."""
+        found = [conf.FIRST_JOB, int(self.read("first-job") or 0)]
+        found += [int(n) + 1 for n in re.findall(r"/job\.(\d+)$", "\n".join(glob.glob(self.data + "/state/hash.*/job.*")), re.M)]
+        with contextlib.suppress(OSError), open(self.data + "/jobcomp.txt", errors="replace") as f:
+            found += [int(n) + 1 for n in re.findall(r"^JobId=(\d+)", f.read(), re.M)]
+        found.append(records.last_job(self.data + "/jobs.db") + 1)
+        with contextlib.suppress(OSError, struct.error), open(self.data + "/state/job_state", "rb") as f:
+            begin, name = f.read(64), b"PROTOCOL_VERSION\0"
+            if begin[4:4 + len(name)] == name:
+                found.append(struct.unpack_from(">HQI", begin, 4 + len(name))[2])
+        return max(n for n in found if n < MOST_JOBS)
 
     def one_name(self):
         """Some machines put a line for the pod's uid into /etc/passwd, with the group 0, and initenv-createhomedir.sh keeps it before
@@ -281,6 +316,8 @@ class Head:
         os.makedirs(self.data, mode=0o700, exist_ok=True)
         self.lock()
         self.one_name()
+        self.reset()
+        self.cluster["first_job"] = int(self.read("first-job") or conf.FIRST_JOB)
         if trouble := self.other_workspace():
             return give_up(trouble)
         conf.write(self.data + "/owner", f"{os.environ['POD_NAME']} {time.strftime('%FT%TZ', time.gmtime())}\n")

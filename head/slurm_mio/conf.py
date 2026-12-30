@@ -5,6 +5,7 @@ import secrets
 
 # Directories that each pod has for itself
 POD_ONLY = ("/tmp", "/var/tmp", "/dev/shm", "/run", "/scratch")
+FIRST_JOB = 1000        # the number of the first job, until slurm-mio --reset
 
 
 def slurm_conf(cluster, settings):
@@ -57,7 +58,7 @@ def slurm_conf(cluster, settings):
         # A job ends when its srun or salloc has not answered for about one and a half to two times as long: its pod is gone, or Ctrl-Z has stopped it
         f"InactiveLimit={settings['inactive_seconds']}",
         "MinJobAge=14400",
-        "FirstJobId=1000",
+        f"FirstJobId={cluster.get('first_job', FIRST_JOB)}",
         "MaxNodeCount=500",
         "SlurmctldDebug=info",
         "SlurmdDebug=info",

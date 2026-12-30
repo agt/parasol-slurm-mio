@@ -241,6 +241,10 @@
               {
                 "name": "SLURM_MIO_OVERRIDES",
                 "value": "@SETTINGS@"
+              },
+              {
+                "name": "SLURM_MIO_RESET",
+                "value": "@RESET@"
               }
             ],
             "resources": {

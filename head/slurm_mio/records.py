@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 import time
+import urllib.parse
 
 from . import conf, slurm
 from .shape import number
@@ -57,6 +58,16 @@ def minutes(limit):
 
 def exit_status(code):
     return number(code["return_code"]) << 8 | number(code["signal"]["id"])
+
+
+def last_job(path):
+    """The highest number of a job in the file, for a head that begins with an empty queue. 0 if there is none, or if the file cannot be read."""
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{urllib.parse.quote(path)}?immutable=1", uri=True)) as db:
+            names = [n for n, in db.execute("select name from sqlite_master where type = 'table'") if n.endswith("_job_table")]
+            return max([db.execute(f'select max(id_job) from "{n}"').fetchone()[0] or 0 for n in names], default=0)
+    except sqlite3.Error:
+        return 0
 
 
 class Records:

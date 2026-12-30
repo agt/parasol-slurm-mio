@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import sqlite3
+import struct
 import tempfile
 import time
 import unittest
@@ -143,7 +145,7 @@ class Start(Base):
     def test_jobs_in_another_workspace(self):
         self.slurm()
         os.makedirs(self.data)
-        for theirs, told in ("ORG_B\n", ["your Slurm still has jobs in the workspace ORG_B. Start it there: slurm-mio --workspace ORG_B"]), ("ORG_A\n", []), ("", []):
+        for theirs, told in ("ORG_B\n", ["your Slurm still has jobs in the workspace ORG_B. Start it there: slurm-mio --workspace ORG_B. Or give them up: slurm-mio --reset"]), ("ORG_A\n", []), ("", []):
             with self.subTest(theirs):
                 self.told.clear()
                 with open(self.data + "/workspace", "w") as f:
@@ -152,6 +154,81 @@ class Start(Base):
                 self.head.lock_file.close()
                 self.assertEqual(self.told, told)
                 self.assertEqual(self.read("workspace"), theirs if told else "ORG_A\n")
+
+
+class Reset(Base):
+    """slurm-mio --reset, as the next head finds it."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.data + "/state/hash.4/job.1004")
+        self.write("workspace", "ORG_B\n")
+
+    def write(self, name, text):
+        with open(f"{self.data}/{name}", "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode())
+
+    def job_state(self, number):
+        """The beginning of a real one."""
+        return struct.pack(">I17sHQI", 17, b"PROTOCOL_VERSION\0", 11776, 1798068456, number) + b"jobs"
+
+    def reset(self, number):
+        with mock.patch.dict(os.environ, SLURM_MIO_RESET=number):
+            self.head.reset()
+
+    def test_the_queue_is_empty_once(self):
+        self.write("state/job_state", self.job_state(1008))
+        self.reset("7")
+        self.assertFalse(os.path.exists(self.data + "/state"))
+        self.assertTrue(os.path.exists(self.data + "/state.before-reset/hash.4/job.1004"))
+        self.assertEqual((self.read("workspace"), self.read("first-job")), ("", "1008\n"))       # any workspace may be next
+        for number in "7", "6", "0", "":                            # the container starts again, an old pod comes back, or there was none
+            os.makedirs(self.data + "/state", exist_ok=True)
+            self.reset(number)
+            self.assertTrue(os.path.exists(self.data + "/state"), number)
+        self.write("state/job_state", self.job_state(1010))
+        self.reset("8")
+        self.assertEqual((self.read("first-job"), os.listdir(self.data + "/state.before-reset")), ("1010\n", ["job_state"]))
+
+    def test_the_last_try_did_not_get_through(self):
+        """What it has put away stays, and so does the number of the next job."""
+        self.write("state/job_state", self.job_state(1008))
+        with mock.patch.object(head, "log", side_effect=OSError), contextlib.suppress(OSError):
+            self.reset("7")
+        os.remove(self.data + "/reset")
+        self.reset("7")
+        self.assertTrue(os.path.exists(self.data + "/state.before-reset/job_state"))
+        self.assertEqual(self.read("first-job"), "1008\n")
+
+    def test_the_numbers_of_jobs_go_on(self):
+        self.assertEqual(self.head.next_job(), 1005)                # nothing but a script
+        for text in b"", b"\0\0\0\x11PROTOCOL", os.urandom(64), self.job_state(2**32 - 1):
+            self.write("state/job_state", text)
+            self.assertEqual(self.head.next_job(), 1005, text)
+        self.write("jobcomp.txt", "JobId=1005 UserId=u\nJobId=1006 Name=JobId=9999\n")
+        self.assertEqual(self.head.next_job(), 1007)
+        self.write("jobs.db", "no database")
+        self.assertEqual(self.head.next_job(), 1007)
+        os.remove(self.data + "/jobs.db")
+        with contextlib.closing(sqlite3.connect(self.data + "/jobs.db")) as db:
+            db.executescript('create table "c_job_table" (id_job); insert into c_job_table values (1006), (1007)')
+        self.assertEqual(self.head.next_job(), 1008)
+        os.remove(self.data + "/jobs.db")
+        self.write("state/job_state", self.job_state(1008))         # an srun that has no script, and had not ended
+        self.assertEqual(self.head.next_job(), 1008)
+        self.write("first-job", "2000\n")
+        self.assertEqual(self.head.next_job(), 2000)
+
+    def test_the_whole_start(self):
+        """The workspace of the lost jobs is gone, and the head starts in another one."""
+        self.write("state/job_state.old", self.job_state(1008))
+        with mock.patch.object(self.head, "right_place", lambda: ""), mock.patch.object(self.head, "start", lambda: False), mock.patch.object(head.signal, "signal"), \
+                mock.patch.object(head.subprocess, "run") as run, mock.patch.dict(os.environ, SLURM_MIO_RESET="7"):
+            run.return_value.stdout = "slurm 26.11.1"
+            self.head.run()
+        self.head.lock_file.close()
+        self.assertEqual((self.told, self.read("workspace"), os.listdir(self.data + "/state")), ([], "ORG_A\n", []))
+        self.assertIn("\nFirstJobId=1008\n", self.read("slurm.conf"))
 
 
 class End(Base):

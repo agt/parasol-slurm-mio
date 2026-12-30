@@ -40,14 +40,14 @@ add-on scheduler or controller.
 Adam decided this before there were two containers. Here is what still counts. Where the
 words had to change because of the two containers, it says so.
 
-**To be built.** All belongs to C1, except the NetworkPolicy. The two cures in `TaskProlog` are built since 29 December, and nothing else in this table yet.
+**To be built.** All belongs to C1, except the NetworkPolicy. The two cures in `TaskProlog` and `slurm-mio --reset` are built since 29 December, and nothing else in this table yet.
 
 | Question | Decision |
 |---|---|
 | A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead |
 | A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
 | `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers a `salloc` without a command, whose shell is a step in the job's pod. *New:* it does not cover `salloc COMMAND`, which runs in the shell of the head. To be looked at again with each new Slurm. *Added on 29 December:* if `--gpus-per-task` names the model, too, nothing is taken out, because all fits together as it is. And now a script that says `srun --gpus-per-task=MODEL:1` after `--gpus=MODEL:n` is refused, as in any Slurm after `--gpus=n` |
-| A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them |
+| A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them. *Built on 29 December,* see "The workspace" below. It does not cancel the jobs one by one, but puts the whole state away, because the state may be what is wrong |
 | Ports 6817 and 6818 are open to the whole cluster | A NetworkPolicy that lets in only the user's own namespace, before C2 |
 
 **Nothing to build:**
@@ -413,7 +413,19 @@ program was left there with `nohup` or `tmux`. Else it stops, and says what is i
 The same goes for another image, `slurm-mio --image`, because both containers are in one
 pod. The head then stays in its workspace, unless the user says another one, too.
 `slurm-mio --stop` closes the head also when a shell is open, but not when there are jobs.
-A head that was lost while it had jobs can only start again in the same workspace.
+A head that was lost while it had jobs can only start again in the same workspace, or after
+`slurm-mio --reset`.
+
+**`slurm-mio --reset`** is for when nothing else helps. It asks nobody: it ends the head, deletes
+the Jobs of all gangs, and the next head starts with an empty queue, in any workspace. The
+queue is in files that the login node does not see, and the head may not answer. So the
+command leaves a number at the Service `svc-slurm-mio`, and the next head puts Slurm's state
+away when it finds a number that it does not know yet. The last state stays in
+`state.before-reset`. The numbers of the jobs go on. On PARASOL on 29 December, with a job that
+ran, one that waited and an `srun`, and once more after the head was lost: the command took 3 s
+and 1 s, the pods were gone 18 s later at the most, and a new start of the container or four lost heads did
+not empty the queue again. Not tried there: a machine that does not answer, and another workspace after the reset.
+It needs a head's image from this version on. An older one does not know the number, and keeps the queue.
 
 To see whether somebody is in the shell, `slurm-mio` looks for processes of another
 session than the container's own. The file that the head uses for closing would be up to
@@ -741,7 +753,7 @@ From a check of 21 December with Guaranteed pods, without GPUs
   with `#SBATCH` lines none names the model in a step.
 - PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
-  one. Cure chosen: `slurm-mio --reset`.
+  one. Cured: `slurm-mio --reset`.
 - A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
   pod dies, because a batch job has a step manager. Only a change in Slurm could cure it.
 - A job that got its number less than 10 ms before `slurmctld` was killed is lost: it was
@@ -871,6 +883,7 @@ The broker does. It sees each job in every round, and Slurm keeps a job for four
   After an upgrade of Slurm it makes the new tables and copies the columns that both have. A file that SQLite cannot read is put aside, and a new one begun.
 - If the file cannot be written, the broker says so in its log and tries again. Nothing else waits for it: pods are deleted as before.
 - **30 days** (D18): when a head starts, and once a day, older rows go.
+- After `slurm-mio --reset` the record stays. A job that was lost by it becomes `NODE_FAIL` some minutes later. The next head takes the highest number of a job from here, too.
 - `jobcomp.txt` is no longer written. It has less, nobody shortens it, and it has the fault with names.
 - A pod that Kubernetes ended for lack of memory makes the job `NODE_FAIL` in Slurm. The row says `OUT_OF_MEMORY`, because Snakemake
   takes the first for a bad machine and avoids it from then on, and the second tells the user to look at the memory. So `sacct` and `squeue` differ there.
