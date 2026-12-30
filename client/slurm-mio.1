@@ -163,6 +163,21 @@ If such a job has to wait for more than some seconds, the terminal says what for
 It also says when the time of the job is nearly up.
 A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
+.SH JOBS THAT WAIT FOR OTHERS
+With
+.B \-\-dependency=afterok:ID
+a job waits until another one has succeeded.
+If that one fails, the job could never start, so it is cancelled.
+.B squeue \-t all
+shows it as cancelled, with the reason
+.IR DependencyNeverSatisfied .
+A job with
+.B \-\-kill\-on\-invalid\-dep=no
+stays in the queue instead, until you cancel it.
+.PP
+To run the other job again, submit it anew, and those that wait for it, too.
+.B scontrol requeue
+does not bring back what has been cancelled.
 .SH SEVERAL GPUS
 In the GPU classes
 .B xsmall

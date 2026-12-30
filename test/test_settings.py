@@ -60,6 +60,9 @@ class Config(unittest.TestCase):
         self.assertNotIn("enable_stepmgr", text)
         self.assertIn("PrologFlags=Contain\n", text)
 
+    def test_a_dependency_that_cannot_be_met_ends_the_job(self):
+        self.assertIn("DependencyParameters=kill_invalid_depend\n", conf.slurm_conf(self.CLUSTER, settings.load()))
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

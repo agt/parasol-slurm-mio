@@ -306,6 +306,21 @@ A script with `-n 8` that calls `mpirun` and not `srun` has 8 threads for each o
 Adam agreed to this on 30 December: the settings for `mpirun` are left to the user, and the manual page says so.
 Both changes have unit tests, and the cases `memory_requeue` and `threads` in `test/live/check.sh`, which have not been run on PARASOL yet.
 
+**A dependency that can never be met** (decided by Adam): such a job is cancelled at once (`DependencyParameters=kill_invalid_depend`). An age
+limit of seven days was proposed instead (D14). Until then the job would have waited for nothing, and kept the head open.
+
+| Question | What happens |
+|---|---|
+| Who wants the job to stay | `--kill-on-invalid-dep=no`, for that job |
+| The other job runs out of memory and has `--requeue` | What depends on it waits for the second run, whether with `afterok`, `afternotok` or `afterany`. Only the end of that run counts |
+| The other job is held, because its pods could not start | It has not ended, so what depends on it goes on waiting |
+| The user requeues a failed job by hand (`scontrol requeue`) | Too late: what waited for its success is cancelled already |
+| What the user sees | The reason `DependencyNeverSatisfied` in `squeue -t all`. A typed `srun` says only that the job has been cancelled, and not why |
+
+The second row and the cancelling were tried on 30 December with the real Slurm 26.11.1 and the real broker on one machine, with a stand-in for Kubernetes, and
+pods that were killed as for a lack of memory. The rows about held and requeued jobs come from reading Slurm's source. The cases
+`dependency_fails` and `memory_dependency` in `test/live/check.sh` have not been run on PARASOL yet.
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -806,7 +821,7 @@ Slurm does not know these, so the rules or the broker keep them.
 | Requeue after a loss only with `--requeue` (D8) | `slurm.conf`, broker |
 | At preemption the job's own signal first, `SIGTERM` later (D9). Also one from `SBATCH_SIGNAL`, `SALLOC_SIGNAL` or `SLURM_SIGNAL` | Rules, broker |
 | The pod's deadline is the job's limit plus two minutes (D13) | Broker |
-| A dependency that can never be met stays, until an age limit (D14) | Head |
+| A job whose dependency can never be met is cancelled. There was to be an age limit (D14); see 2026-12-30 | `slurm.conf` |
 | Thread counts are set to the number of CPUs, unless set (D16) | `TaskProlog` |
 | A GPU array above the user's quota is refused, with a hint (D17) | Rules, broker |
 | Records 30 days, at most 1000 array elements, a default `%N` (D18) | Head, `slurm.conf` |
