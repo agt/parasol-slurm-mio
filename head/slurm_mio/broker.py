@@ -75,9 +75,12 @@ def last_words(pod):
             message = " ".join((failed.get("message") or "").split())[-300:]
             return f"Pod {index_of(pod)} could not be made ready: {c['name']} ended with {failed.get('reason')}, exit code {failed['exitCode']}{message and ': ' + message}"
     why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
-    if why == "OOMKilled":
+    # Now and then Kubernetes misses why the kernel killed a container, and says only "Error". Nothing in a container can kill its first
+    # process, so it was still the kernel, unless somebody has deleted the pod: that ends in the same way when the grace period is over
+    unsaid = why == "Error" and ended.get("exitCode") == 137 and not pod["metadata"].get("deletionTimestamp")
+    if why == "OOMKilled" or unsaid:
         # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart
-        return f"{OOM}: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}, or its machine had none left. If it was the job, ask for more with --mem"
+        return f"{OOM}{', probably (exit code 137)' if unsaid else ''}: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}, or its machine had none left. If it was the job, ask for more with --mem"
     message = " ".join((pod["status"].get("message") or ended.get("message") or "").split())[-300:]
     return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')}{message and ': ' + message}"
 

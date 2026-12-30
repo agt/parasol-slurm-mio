@@ -427,8 +427,8 @@ class Life(World):
         self.rounds(3)
         self.assertIn("Pod 0 could not be made ready: slurm ended with Error, exit code 1: cp: No space left on device", "\n".join(self.messages))
 
-    def out_of_memory(self):
-        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}
+    def out_of_memory(self, reason="OOMKilled"):
+        self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": reason, "exitCode": 137}}}]}
 
     def runs_again(self, serial):
         """Slurm has requeued the job. Its new pods come, and it runs."""
@@ -467,6 +467,29 @@ class Life(World):
         self.rounds()
         self.assertIn("This was the second time", job["admin_comment"])
         self.assertFalse(job["requeue"])
+
+    def test_out_of_memory_that_kubernetes_calls_an_error(self):
+        """Seen on PARASOL, once in about a hundred times: the second run was not counted, and there was a third."""
+        self.start(requeue=True)
+        self.out_of_memory()
+        self.rounds()
+        self.runs_again(2)
+        self.out_of_memory("Error")
+        self.rounds()
+        job = self.slurm.jobs["1000"]
+        self.assertRegex(job["admin_comment"], r"^Out of memory, probably \(exit code 137\): the job used more than its \d+Mi, or .* --mem\. This was the second time")
+        self.assertFalse(job["requeue"])
+
+    def test_a_deleted_pod_that_is_killed_did_not_run_out_of_memory(self):
+        """When the grace period is over it ends with 137, too."""
+        self.start(requeue=True)
+        self.out_of_memory("Error")
+        self.kube.pods[0]["metadata"]["deletionTimestamp"] = "2026-12-30T00:00:00Z"
+        self.rounds()
+        job = self.slurm.jobs["1000"]
+        self.assertEqual(job["admin_comment"], "Pod 0 ended: Error, exit code 137")
+        self.assertTrue(job["requeue"])
+        self.assertNotIn("oom", broker.marks_of(job))
 
     def test_another_loss_does_not_count_as_out_of_memory(self):
         self.start(requeue=True)
