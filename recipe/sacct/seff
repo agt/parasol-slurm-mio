@@ -53,14 +53,16 @@ show() {
     [[ $state != OUT_OF_ME* ]] || echo "NOTE: The job ran out of memory. The memory was looked at every 5 seconds, so its last peak is probably missing above."
     [[ $state != RUNNING* ]] || echo "WARNING: The job still runs, so these numbers are not the last ones."
 }
-# The first row of a job is the whole of it, and the one after it has the memory
+# The first row of a job is the whole of it. The memory of its pods is in the row "batch" or "interactive", or in "0" of a typed srun. Other rows are parts of it
 flush() { [[ -z ${id:-} ]] || { (( found++ )) && echo; show; }; }
 while IFS=$tab read -r a b c d e f g h i j k l m n o p; do
     if [[ $a == *.* ]]; then
+        [[ $a == *.@(batch|interactive) ]] || { [[ $a == *.0 && -z $main ]] || continue; }
+        [[ $a == *.0 ]] || main=1
         used=$(grep -oE '(^|,)mem=[^,]*' <<< "$p"); used=${used#*mem=}; [[ -z $used ]] || used=$(bytes "$used")
     else
         flush
-        id=$a raw=$b cluster=$c user=$d group=$e state=$f code=$g nodes=$h cpus=$i wall=$j core=$k time=$l tres=$o used=""
+        id=$a raw=$b cluster=$c user=$d group=$e state=$f code=$g nodes=$h cpus=$i wall=$j core=$k time=$l tres=$o used="" main=""
     fi
 done <<< "$rows"
 flush

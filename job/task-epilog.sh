@@ -1,11 +1,11 @@
 #!/bin/bash -p
 # Slurm's TaskEpilog. It runs when the job's script has ended, before that is
-# reported. First it tells the head what the job has used, so that sacct has it as
+# reported. First it tells the head what the job has used, and its steps, so that sacct has it as
 # soon as the job has ended. Then: are all pods of the job still there? mpirun returns 0 when it loses
 # one, and a ruined run would count as completed. Here the node goes down first.
 [[ -z ${SLURM_STEP_ID:-} ]] || exit 0       # srun's own steps notice by themselves
 source "$(dirname "$0")/common.sh"
-tell_use > /dev/null 2>&1
+{ tell_use; tell_steps; } > /dev/null 2>&1
 [[ ${SLURM_NNODES:-1} -gt 1 && -n ${SLURM_JOB_NODELIST:-} ]] || exit 0
 find_slurm                                  # Slurm gives this program another PATH than the job's
 dead=()

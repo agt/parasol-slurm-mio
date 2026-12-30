@@ -937,12 +937,12 @@ An earlier plugin with some 60 lines, which read a text file and did the filteri
 
 How it is put in:
 
-- **`slurmctld`, `slurmd` and the step managers never load the plugin**, so a fault in it can break `sacct` and nothing else. `bin/sacct` is a script of a few
+- **Only `sacct` loads this plugin**, so a fault in it can break `sacct` and nothing else (for the steps there is another one, see below). `bin/sacct` is a script of a few
   lines that starts the real one with another file, `sacct.conf`, beside `slurm.conf`. It has the same lines and `AccountingStorageType=accounting_storage/sqlite`.
 - SQLite is built into the plugin, in a fixed version, so the user's image needs nothing. The plugin had 1.7 MB.
 - `-N`, `--env-vars` and `-B` end with an error, because we do not keep what they need. `-N` would be of little use: each job has nodes of its own.
 - `Reason` is always `None`. For a job that waits, `squeue` says it.
-- A batch job has the rows `N` and `N.batch`, a typed `srun` `N.0`, and a `salloc` `N.interactive`. `MaxRSS` is in the second row, where Slurm has it and where scripts look for it.
+- A batch job has the rows `N` and `N.batch`, a typed `srun` `N.0`, and a `salloc` `N.interactive`. Each `srun` in them has one more (next section). `MaxRSS` is in the second row, where Slurm has it and where scripts look for it.
   The numbers are those of the whole job.
 - It is built with Slurm, in the same tree, and is under Slurm's licence like the patches. SQLite is in the public domain.
 
@@ -966,8 +966,6 @@ The database `slurmdbd` with MariaDB stays out. It would be one more server in e
 
 ### Left out at first
 
-- **A row for each `srun` in a script.** `slurmctld` does not know these steps: the step manager in the pod does. Snakemake's report on efficiency, which has to be asked for, uses only these rows and will be
-  empty. It can come later: in the container `sstat`, called in the pod, gave the memory of each step while it ran, and `TaskEpilog` could read its CPU time.
 - What the GPUs did. Slurm shows that only with NVIDIA's library, which the tree does not have.
 - Jobs that ended before the head with this was started, unless Slurm still has them.
 
@@ -982,11 +980,29 @@ The database `slurmdbd` with MariaDB stays out. It would be one more server in e
 6. `sacct` with 30 days of 1,000 jobs each: how long does it take over NFS, and how long does the head need to put such a file there?
 7. How long after a job has ended does `sacct` say so in a pod on another machine? NFS may show the old file for a while. And does a reader get over it when the file is replaced again and again?
 
+### The steps
+
+On 30 December Adam asked for a row for each `srun`, too, as other clusters have it. In a batch job `slurmctld` does not know these steps, because the step manager in the job's first pod does its work. But Slurm tells
+its plugin for the accounting of each step at its beginning and at its end, with all numbers, also in the step manager. So there is a second plugin, `accounting_storage/steps` (`recipe/sacct/steps.c`):
+
+- It writes a line for each beginning and each end to a file on the pod's own disk, and does nothing else. So no `srun` waits for NFS. `node-entry.sh` copies the file to `$DATA/usage/POD.steps` every five seconds when it has grown,
+  and `TaskEpilog` does so when the script has ended.
+- The broker reads the new lines, finds the job by its number and its time of submission, and writes the rows (`read_steps` to `change_srun` in `records.py`).
+- `slurmctld` loads it, too, for the steps in the shell of a `salloc` and in a typed `srun bash`. Its file is in the controller's container. **So unlike the plugin of `sacct` this one is in the process that matters most.** That is why it is
+  so small: a fault in writing is only logged.
+- CPU time and memory of a step are Slurm's own (`jobacct_gather/linux`). `sacct` adds up the CPU time of all rows, so in the row `batch` stands only what the pod has used beside its steps. The memory there stays
+  that of the whole pod, which `seff` needs.
+- A step that is cut off by the end of its pod gets the end and the state of its job. `DerivedExitCode` is the highest exit code of the steps, as in Slurm.
+- When a pod is killed at once, what its steps did in the last five seconds is missing.
+
+Tried in a container with a real `slurmctld`, `slurmd` and step manager: steps that succeed, fail and are cancelled, two tasks, an array, a job that was started again, a `salloc` and an `srun` in a typed `srun`. Not tried on PARASOL.
+
 ### What is left
 
 1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three.
 2. submitit and Snakemake as they are (5 above), before everyone gets it.
-3. The rows for each `srun` in a script, if somebody misses them.
+3. The rows for each `srun`: `sacct_steps`, `sacct_steps_lost` and `sacct_steps_salloc` in `test/live/check.sh`.
+4. The use of the GPUs. Slurm's own way needs NVIDIA's library in the build, and it has no numbers for MIG slices. `nvidia-smi` in the pod is the other way.
 
 ## Later: jobs in other workspaces
 

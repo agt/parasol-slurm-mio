@@ -1,6 +1,7 @@
 """slurm.conf and the other files of a user's private Slurm."""
 import json
 import os
+import re
 import secrets
 
 # Directories that each pod has for itself
@@ -81,8 +82,16 @@ def slurm_conf(cluster, settings):
     return "\n".join(lines) + "\n"
 
 
+def steps_conf(prefix, path):
+    """slurmctld, and in a batch job the step manager, write the steps of jobs into this file, for records.py. The commands of Slurm do not load the plugin."""
+    if not os.path.exists(prefix + "/lib/slurm/accounting_storage_steps.so"):       # an older Slurm
+        return ""
+    return f"AccountingStorageType=accounting_storage/steps\nAccountingStorageParameters=steps={path}\n"
+
+
 def sacct_conf(text, cluster):
     """What Slurm's sacct reads in the place of slurm.conf: the same, with the plugin that reads the record of the jobs (records.py). Nothing else loads it."""
+    text = re.sub(r"^AccountingStorage.*\n", "", text, flags=re.M)
     return f"{text}AccountingStorageType=accounting_storage/sqlite\nAccountingStorageParameters=jobs={cluster['data']}/jobs.db\n"
 
 

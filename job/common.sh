@@ -73,6 +73,15 @@ look_at_use() {
     (( used[2] > ${most:-0} )) && echo "${used[2]}" > "$USED.most"
     return 0
 }
+STEPS=${SLURM_MIO_STEPS:-/tmp/slurm/steps}
+# The steps that srun has started in the script. In the first pod of a batch job Slurm's step manager writes them there (recipe/sacct/steps.c), on
+# the pod's own disk, so that no srun waits for the network. Copied whole, and only if there is something new
+steps_told=0
+tell_steps() {
+    local size new=$DATA/usage/$me.steps.$BASHPID.new
+    [[ -s $STEPS ]] && size=$(wc -c < "$STEPS") && (( size > steps_told )) || return 0
+    cp "$STEPS" "$new" 2>/dev/null && mv -f "$new" "$DATA/usage/$me.steps" && steps_told=$size
+}
 # Tell the head (head/slurm_mio/records.py). What was told last counts, also when this pod is killed
 tell_use() {
     local user system most new=$DATA/usage/$me.$BASHPID.new

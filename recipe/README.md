@@ -64,6 +64,7 @@ There is no database server. The head keeps the user's jobs in an SQLite file (`
 - `sacct/build.sh` compiles `as_mysql_jobacct_process.c`, the file of Slurm's MySQL plugin that reads jobs, unchanged, with `jobs.c`, which gives it SQLite in the place of MySQL, and `plugin.c`.
 - `sacct/tables.sh` takes the tables from the source of Slurm, for the head: `share/sacct/tables.sql`.
 - `bin/sacct` is a script that starts the real one, in `lib/slurm`, with `sacct.conf`, which lies beside `slurm.conf`. Only that file names the plugin.
+- `sacct/steps.c` is another plugin, a small one, for `slurmctld` and the step managers. It writes a line for each beginning and end of a step, from which the head makes the rows of each `srun`.
 
 `SLURM_TREE=TREE test/run.sh test_sacct` tries each option of `sacct` on such a file. The build of the image does the same.
 

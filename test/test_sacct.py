@@ -56,6 +56,12 @@ JOBS = [
 ]
 
 
+STEPS = "".join("\x1f".join(f"{k}={v}" for k, v in {"job": 1000, "submitted": NOW - 1000, "step_het_comp": records.NO_VAL, **said}.items()) + "\n" for said in (
+    {"id_step": 0, "time_start": NOW - 990, "time_end": 0, "state": 1, "timelimit": records.INFINITE, "task_cnt": 2, "nodes_alloc": 1, "nodelist": "slurm-1000-t1-0", "step_name": "train", "tres": "cpu=1,mem=2G,node=1",
+     "submit_line": "srun -n2 train"},
+    {"id_step": 0, "time_end": NOW - 950, "state": 5, "exit_code": 768, "user_sec": 1, "user_usec": 0, "sys_sec": 0, "sys_usec": 0, "tres_usage_in_max": "1=600,2=4194304", "tres_usage_in_ave": "1=500,2=3145728", "tres_usage_in_tot": "1=1000,2=6291456"}))
+
+
 @unittest.skipUnless(os.path.exists(TREE + "/lib/slurm/accounting_storage_sqlite.so"), "SLURM_TREE names no Slurm with the plugin for sacct")
 class Sacct(unittest.TestCase):
     @classmethod
@@ -64,7 +70,8 @@ class Sacct(unittest.TestCase):
         cls.addClassCleanup(d.cleanup)
         cls.d = d.name
         os.mkdir(cls.d + "/usage")
-        for name, text in {"slurm-1000-t1-0": "1500000 500000 1073741824", "slurm-1008-t1-0": "1000000 0 1000000", "slurm-1008-t1-1": "3000000 0 3000000"}.items():
+        for name, text in {"slurm-1000-t1-0": "1500000 500000 1073741824", "slurm-1008-t1-0": "1000000 0 1000000", "slurm-1008-t1-1": "3000000 0 3000000",
+                           "slurm-1000-t1-0.steps": STEPS}.items():
             conf.write(f"{cls.d}/usage/{name}", text)
         cluster = {"name": "slurm-mio", "data": cls.d, "user": "u"}
         said = []
@@ -133,7 +140,9 @@ class Sacct(unittest.TestCase):
 
     def test_steps_and_what_they_used(self):
         self.assertEqual(self.lines("-n", "-P", "-j", "1000", "-o", "JobID,State,MaxRSS,TotalCPU,UserCPU,SystemCPU,NTasks"),
-                         ["1000|COMPLETED||00:00:02|00:01.500|00:00.500|", "1000.batch|COMPLETED|1G|00:00:02|00:01.500|00:00.500|1"])
+                         ["1000|COMPLETED||00:00:02|00:01.500|00:00.500|", "1000.batch|COMPLETED|1G|00:00:01|00:00.500|00:00.500|1", "1000.0|FAILED|4M|00:00:01|00:00:01|00:00:00|2"])
+        self.assertEqual(self.lines("-n", "-P", "-j", "1000.0", "-o", "JobID,JobName,ExitCode,Elapsed,AveRSS,ReqTRES,AllocTRES,SubmitLine"), ["1000.0|train|3:0|00:00:40|3M||cpu=1,mem=2G,node=1|srun -n2 train"])
+        self.assertEqual(self.lines("-n", "-P", "-X", "-j", "1000", "-o", "ExitCode,DerivedExitCode"), ["0:0|3:0"])
         self.assertEqual(self.lines("-n", "-P", "-j", "1000.batch", "-o", "JobID"), ["1000.batch"])
         self.assertEqual(self.lines("-n", "-P", "-j", "1008", "-o", "JobID,JobName,TotalCPU,TRESUsageInMax,TRESUsageInTot%80,NTasks")[1],
                          "1008.0|hostname|00:00:04|cpu=00:00:03,mem=3000000|cpu=00:00:04,mem=4000000|4")
@@ -147,7 +156,7 @@ class Sacct(unittest.TestCase):
         since = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(NOW - 2000))
         self.assertEqual(self.lines("-X", "--parsable2", "--clusters", "all", "--noheader", "--format=JobIdRaw,State", "--starttime", since, "--endtime", "now", "--name", "other"), ["1007|COMPLETED"])   # Snakemake
         self.assertEqual(self.lines("-o", "JobID,State,NodeList", "--parsable2", "-j", "1000", "-j", "1005_2")[1:],
-                         ["1000|COMPLETED|slurm-1000-t1-0", "1000.batch|COMPLETED|slurm-1000-t1-0", "1005_2|COMPLETED|slurm-1007-t1-0", "1005_2.batch|COMPLETED|slurm-1007-t1-0"])       # submitit
+                         ["1000|COMPLETED|slurm-1000-t1-0", "1000.batch|COMPLETED|slurm-1000-t1-0", "1000.0|FAILED|slurm-1000-t1-0", "1005_2|COMPLETED|slurm-1007-t1-0", "1005_2.batch|COMPLETED|slurm-1007-t1-0"])       # submitit
         answer = json.loads("\n".join(self.lines("--json", "-j", "1002")))["jobs"]
         self.assertEqual([(j["job_id"], j["state"]["current"]) for j in answer], [(1002, ["TIMEOUT"])])
         self.assertTrue(self.lines("-j", "1000", "--long"))

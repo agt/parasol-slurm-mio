@@ -33,10 +33,12 @@ STATES = {"PENDING": 0, "RUNNING": 1, "SUSPENDED": 2, "COMPLETED": 3, "CANCELLED
 REQUEUED = 0x400
 NO_VAL, INFINITE = 0xfffffffe, 0xffffffff
 BATCH, INTERACTIVE = -5, -6                                     # the steps "batch" and "interactive"
-TRES = {"cpu": 1, "mem": 2, "energy": 3, "node": 4, "billing": 5, "fs/disk": 6, "vmem": 7, "pages": 8}
+TRES = {"cpu": 1, "mem": 2, "energy": 3, "node": 4, "billing": 5, "fs/disk": 6, "vmem": 7, "pages": 8, "pids": 9}
 OUR_TRES = 1001                                                 # and up: the GPUs
 QOS = {"normal": 1, "low": 2}                                   # and in recipe/sacct/plugin.c
 MEMORY = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1 << 20, "P": 1 << 30}
+STEP_NUMBERS = {"time_start", "time_end", "state", "exit_code", "timelimit", "task_cnt", "task_dist", "nodes_alloc", "user_sec", "user_usec", "sys_sec", "sys_usec"}
+STEP_TEXTS = {"nodelist", "step_name", "cwd", "std_err", "std_in", "std_out", "submit_line"}
 OUT_OF_MEMORY = 125                                             # what Slurm shows for it: 0:125
 
 
@@ -71,12 +73,16 @@ def last_job(path):
 
 
 class Records:
-    def __init__(self, cluster, log, local, now=time.time):
+    def __init__(self, cluster, log, local, now=time.time, steps=None):
         self.cluster, self.log, self.now, self.local, self.path = cluster, log, now, local, cluster["data"] + "/jobs.db"
         self.usage = cluster["data"] + "/usage"
+        self.own_steps = steps                                  # the file of slurmctld in this container
         self.db = None
         self.rows, self.steps = {}, {}                          # what the file has of the jobs that Slurm still knows: by job and run
         self.open, self.gangs = {}, {}                          # the row of each job that has not ended, and of each gang
+        self.sruns, self.running = {}, {}                       # the steps that srun has started, by row, and the rows in which some have not ended
+        self.derived = {}                                       # the highest exit code of them, by row
+        self.read, self.waiting = {}, []                        # how far each file of steps was read, and lines whose job is not known yet
         self.ended = {}                                         # what Slurm said last of jobs that have ended
         self.missing = {}                                       # jobs that Slurm does not know, since when
         self.dirty, self.published, self.cost = False, 0, 0
@@ -122,7 +128,7 @@ class Records:
         self.db.execute("pragma synchronous=off")
         self.db.executescript(text.replace("@", self.prefix))
         self.db.executescript(f"""create unique index one_row on {self.table('job')} (job_db_inx); create index by_job on {self.table('job')} (id_job);
-            create index by_array on {self.table('job')} (id_array_job); create unique index one_step on {self.table('step')} (job_db_inx, id_step)""")
+            create index by_array on {self.table('job')} (id_array_job); create unique index one_step on {self.table('step')} (job_db_inx, id_step, step_het_comp)""")
         self.insert("assoc", id_assoc=1, user=self.cluster["user"], acct=self.cluster["user"], lineage=f"/{self.cluster['user']}/0-{self.cluster['user']}/")
         for kind, n in TRES.items():
             self.db.execute("insert into tres_table (id, type, name) values (?, ?, ?)", (n, *(kind.split("/") + [""])[:2]))
@@ -151,9 +157,12 @@ class Records:
     def index(self):
         """What the file has, for the comparison with what Slurm says."""
         self.db.row_factory = sqlite3.Row
-        self.rows, self.open, self.gangs, self.steps = {}, {}, {}, {}
+        self.rows, self.open, self.gangs, self.steps, self.sruns = {}, {}, {}, {}, {}
+        self.derived = dict(map(tuple, self.db.execute(f"select job_db_inx, max(exit_code) from {self.table('step')} where id_step >= 0 and exit_code > 0 group by job_db_inx")))
         for row in self.db.execute(f"select * from {self.table('job')} where time_end = 0 or time_end > ?", (self.now() - 2 * 86400,)):
             self.know(dict(row))
+        unfinished = {n for n, in self.db.execute(f"select distinct job_db_inx from {self.table('step')} where id_step >= 0 and time_end = 0")}
+        self.running = {r["job_db_inx"]: r for r in self.rows.values() if r["job_db_inx"] in unfinished}
         self.tres = {(f"{t}/{n}" if n else t): i for i, t, n in self.db.execute("select id, type, name from tres_table")}
         self.resv = {n: i for i, n in self.db.execute(f"select id_resv, resv_name from {self.table('resv')}")}
 
@@ -200,7 +209,7 @@ class Records:
             self.forgotten(known, now)
             if now - self.looked >= USAGE_EVERY:
                 self.looked = now
-                self.look_at_usage(going, now)
+                self.look_at_pods(going, now)
             if now - self.pruned >= PRUNE_EVERY:
                 self.prune()
             if self.dirty and now - self.published >= max(PUBLISH_EVERY, 20 * self.cost):
@@ -241,7 +250,7 @@ class Records:
         self.gangs = {g: r for g, r in self.gangs.items() if (r["id_job"], r["time_submit"]) in self.rows}
         self.ended = {k: v for k, v in self.ended.items() if k in self.rows}
         kept = {r["job_db_inx"] for r in self.rows.values()}
-        self.steps = {k: s for k, s in self.steps.items() if k in kept}
+        self.steps, self.sruns, self.derived = [{k: s for k, s in d.items() if k in kept} for d in (self.steps, self.sruns, self.derived)]
 
     # ------------------------------------------------------------ a job
     def job(self, job):
@@ -256,7 +265,9 @@ class Records:
             row = {}
         if row.get("time_end") and not number(job["end_time"]):
             return
-        self.write_job(row, self.values(job, key[1]))
+        new = self.values(job, key[1])
+        new["derived_ec"] = max(new["derived_ec"], self.derived.get(row.get("job_db_inx"), 0))      # slurmctld does not know the steps in a script
+        self.write_job(row, new)
         if row["time_end"]:
             self.ended[key] = can_change
         if row["time_start"] and job["nodes"]:                  # one that was cancelled before has a start, too
@@ -346,13 +357,13 @@ class Records:
 
     # ------------------------------------------------------------ the step of a job, with what it has used
     def step(self, row, job=None):
-        """One row for the whole job. The steps in a script are known only to the step manager in its pod."""
+        """One row for the whole job: "batch", "interactive" or, of a typed srun, 0. Those that srun starts in it have rows of their own (srun)."""
         kept = self.steps.get(row["job_db_inx"])
         if not kept:
             batch = job["batch_flag"] if job else True
             interactive = re.match(r"(\S*/)?salloc(\s|$)", (job or {}).get("submit_line") or "")
             n, name = (BATCH, "batch") if batch else (INTERACTIVE, "interactive") if interactive else (0, row["job_name"])
-            found = self.db.execute(f"select * from {self.table('step')} where job_db_inx = ?", (row["job_db_inx"],)).fetchone()
+            found = self.db.execute(f"select * from {self.table('step')} where job_db_inx = ? order by id_step", (row["job_db_inx"],)).fetchone()
             kept = self.steps[row["job_db_inx"]] = {(found["id_step"] if found else n): dict(found) if found else {"id_step": n, "step_name": name, "new": True}}
         n, = kept
         # Slurm says how many tasks a job may have, and of a batch script it is always one that is started
@@ -365,43 +376,137 @@ class Records:
         if step.pop("new", None):
             self.insert("step", job_db_inx=row["job_db_inx"], id_step=n, step_name=step["step_name"], step_het_comp=NO_VAL, **new)
         elif changed:
-            self.db.execute(f"update {self.table('step')} set {', '.join(k + ' = ?' for k in changed)} where job_db_inx = ? and id_step = ?", [*changed.values(), row["job_db_inx"], n])
-            self.dirty = True
+            self.change_step(row, n, NO_VAL, changed)
         step.update(new)
 
-    def look_at_usage(self, going, now):
-        """Each pod writes how much CPU time and memory its job has used (job/common.sh): "USER SYSTEM MEMORY", in microseconds and bytes.
-        The last word may come some seconds after the end of the job."""
+    def change_step(self, row, n, part, changed):
+        self.db.execute(f"update {self.table('step')} set {', '.join(k + ' = ?' for k in changed)} where job_db_inx = ? and id_step = ? and step_het_comp = ?", [*changed.values(), row["job_db_inx"], n, part])
+        self.dirty = True
+
+    # ------------------------------------------------------------ the steps that srun starts in a script or in the shell of a salloc
+    def read_steps(self, path):
+        """What Slurm's plugin has written there (recipe/sacct/steps.c): a line when a step begins, and one when it ends. The file only grows. A pod
+        replaces its copy whole, but two of its programs may do so in the wrong order, and then it is shorter for a moment."""
+        try:
+            with open(path, "rb") as f:
+                f.seek(self.read.get(path, 0))
+                data = f.read()
+        except OSError:                                         # not there yet, or replaced just now
+            return
+        data = data[:data.rfind(b"\n") + 1]                     # the last line may not be complete
+        self.read[path] = self.read.get(path, 0) + len(data)
+        for line in data.decode(errors="replace").split("\n")[:-1]:
+            self.waiting.append((self.now(), dict(part.partition("=")[::2] for part in line.split("\x1f"))))
+
+    def take_steps(self, going, now):
+        lines, self.waiting = self.waiting, []
+        for since, said in lines:
+            try:
+                row = self.rows.get((int(said["job"]), int(said["submitted"])))
+                if row and row.get("job_db_inx") in self.steps:
+                    self.srun(row, int(said["id_step"]), int(said["step_het_comp"]), said)
+                elif now - since < GONE:                        # the head has not heard of the job yet
+                    self.waiting.append((since, said))
+            except (KeyError, ValueError):                      # a line that is damaged. The others still count
+                self.log("a step for sacct cannot be read:", said)
+        for n, row in list(self.running.items()):               # what the end of the job has cut off, with nobody left to say so
+            if row["time_end"] and now - row["time_end"] > 15 and not (set(re.findall(r"\bgang=(\S+)", row["extra"] or "")) & set(going)):
+                state = STATES["CANCELLED"] if row["state"] in (STATES["COMPLETED"], STATES["FAILED"]) else row["state"]
+                for (step, part), kept in self.sruns_of(row).items():
+                    if not kept["time_end"]:
+                        self.change_srun(row, step, part, {"state": state, "time_end": max(row["time_end"], kept["time_start"])})
+                self.running.pop(n, None)
+
+    def sruns_of(self, row):
+        n = row["job_db_inx"]
+        if n not in self.sruns:
+            main, = self.steps.get(n) or (None,)
+            self.sruns[n] = {(s["id_step"], s["step_het_comp"]): dict(s) for s in self.db.execute(f"select * from {self.table('step')} where job_db_inx = ? and id_step >= 0", (n,)) if s["id_step"] != main}
+        return self.sruns[n]
+
+    def srun(self, row, n, part, said):
+        main, = self.steps[row["job_db_inx"]]
+        if n == main:                                           # a typed srun: its row is that of the job
+            return
+        new = {k: int(v) for k, v in said.items() if k in STEP_NUMBERS} | {k: v for k, v in said.items() if k in STEP_TEXTS or k.startswith("tres_usage_")}
+        if "step_name" in new:
+            new["step_name"] = clean(new["step_name"])
+        if "tres" in said:
+            new["tres_alloc"] = self.tres_text(said["tres"])
+        steps = self.sruns_of(row)
+        if (n, part) not in steps:
+            if "time_start" not in new:                         # Slurm, too, forgets the end of a step that has not begun
+                return
+            steps[n, part] = {}
+            self.insert("step", job_db_inx=row["job_db_inx"], id_step=n, step_het_comp=part, **new)
+            steps[n, part].update(new)
+        else:
+            if "time_start" in new and steps[n, part]["time_end"]:      # a new head reads the file from the beginning
+                return
+            self.change_srun(row, n, part, new)
+        if not steps[n, part]["time_end"]:
+            self.running[row["job_db_inx"]] = row
+        elif not any(not s["time_end"] for s in steps.values()):
+            self.running.pop(row["job_db_inx"], None)
+        code = new.get("exit_code", 0)
+        if code > row["derived_ec"]:
+            self.derived[row["job_db_inx"]] = code
+            self.write_job(row, {"derived_ec": code})
+
+    def change_srun(self, row, n, part, new):
+        kept = self.sruns_of(row)[n, part]
+        if changed := {k: v for k, v in new.items() if kept.get(k) != v}:
+            self.change_step(row, n, part, changed)
+            kept.update(changed)
+
+    # ------------------------------------------------------------ what the pods say
+    def look_at_pods(self, going, now):
+        """Each pod writes how much CPU time and memory its job has used (job/common.sh): "USER SYSTEM MEMORY", in microseconds and bytes. The first one of a
+        batch job also has a file POD.steps, for the steps in the script. The last word may come some seconds after the end of the job."""
         try:
             names = os.listdir(self.usage)                      # this also makes NFS look for new files
         except FileNotFoundError:
-            return
+            names = []
+        for path in [f"{self.usage}/{name}" for name in names if name.endswith(".steps")] + [self.own_steps] * bool(self.own_steps):
+            self.read_steps(path)
+        self.take_steps(going, now)
         by_gang = {}
         for name in names:
             by_gang.setdefault(name.rpartition("-")[0], []).append(f"{self.usage}/{name}")
         for gang, paths in by_gang.items():                     # all pods of a job together: their numbers are added
             row, pods, age = self.gangs.get(gang), [], 0
+            says = [p for p in paths if not p.endswith((".new", ".steps"))]
             for path in paths:
                 with contextlib.suppress(OSError):              # replaced just now: the next look sees it
                     age = max(age, now - os.stat(path).st_mtime)
+                    if path not in says:
+                        continue
                     with open(path) as f:
                         words = f.read().split()
                     if len(words) == 3 and all(w.isdigit() for w in words):
                         pods.append([int(w) for w in words])
-            if row and len(pods) == len([p for p in paths if not p.endswith(".new")]) > 0 and row["job_db_inx"] in self.steps:
+            if row and len(pods) == len(says) > 0 and row["job_db_inx"] in self.steps:
                 self.write_usage(row, pods)
             if row and row["time_end"] and gang not in going and now - row["time_end"] > 60 or not row and age > STALE:
                 for path in paths:
                     with contextlib.suppress(OSError):
                         os.remove(path)
+                    self.read.pop(path, None)
 
     def write_usage(self, row, pods):
-        cpu, memory = [(u + s) // 1000 for u, s, _ in pods], [m for *_, m in pods]
+        """In the row of the whole job. sacct adds up the CPU time of all rows, so what the steps have used, which Slurm itself has measured, is taken away here.
+        The memory stays that of the whole pod."""
+        n, = self.steps[row["job_db_inx"]]
         user, system = sum(u for u, *_ in pods), sum(s for _, s, _ in pods)
+        total = user + system
+        for step in self.sruns_of(row).values():
+            user -= (step.get("user_sec") or 0) * 10**6 + (step.get("user_usec") or 0)
+            system -= (step.get("sys_sec") or 0) * 10**6 + (step.get("sys_usec") or 0)
+        user, system = max(0, user), max(0, system)
+        cpu, memory = [(u + s) * (user + system) // max(1, total) // 1000 for u, s, _ in pods], [m for *_, m in pods]
 
         def text(of):
             return f"1={of(cpu)},2={of(memory)}"
-        n, = self.steps[row["job_db_inx"]]
         most, average = text(max), text(lambda v: sum(v) // len(v))
         self.write_step(row, n, user_sec=user // 10**6, user_usec=user % 10**6, sys_sec=system // 10**6, sys_usec=system % 10**6,
                         tres_usage_in_max=most, tres_usage_in_min=text(min), tres_usage_in_ave=average, tres_usage_in_tot=text(sum))
