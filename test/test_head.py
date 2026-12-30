@@ -54,7 +54,7 @@ class Files(Base):
         self.assertIn("JobSubmitPlugins=lua\n", text)
         with open(head.SHARED + "/conf/job_submit.lua") as f:
             first = f.readline()
-        self.assertRegex(first, r'^PARASOL = \{classes = \{"small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')
+        self.assertRegex(first, r'^PARASOL = \{classes = \{"xsmall", "small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')
         self.assertIn(f'home = "{self.home}"}}\n', first)
         self.assertEqual(os.stat(head.SHARED + "/conf").st_mode & 0o777, 0o700)         # it has the key
 

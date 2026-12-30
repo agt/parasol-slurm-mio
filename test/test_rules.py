@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from slurm_mio import broker, conf
+from slurm_mio import broker, conf, settings
 
 LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
-SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"], "gpu_type_class": {"a5000": "medium"},
+SETTINGS = {"gpu_classes": settings.load()["gpu_classes"], "gpu_types": ["1080", "1080ti", "a5000"], "gpu_type_class": {"a5000": "medium"},
             "default_gpu_class": "small", "galends_classes": [], "default_minutes": 360, "default_lease_minutes": 60}
 NO_VAL = 0xfffffffe           # Slurm's number for "not given"
 # Slurm's own functions, and the job as text afterwards. Slurm gives all numbers as floats
@@ -89,10 +89,17 @@ class Marks(Rules):
         self.assertEqual((job["partition"], job["extra"], said), ("batch", "image=ghcr.io/x/y:z class=medium prio=low", []))
         self.assertEqual((job["container"], job["qos"]), ("", ""))         # or Slurm would look for a directory of that name, and for an account
 
+    def test_every_class(self):
+        """A class that is missing in settings.json passes for a partition of another cluster. The job then goes to "small", which may cost more."""
+        for name in "xsmall", "small", "medium", "large", "xlarge":
+            with self.subTest(name):
+                job, said = self.accepted(partition=name, tres_per_job="gres/gpu:1")
+                self.assertEqual((job["partition"], job["extra"], said), ("batch", "class=" + name, []))
+
     def test_foreign_partition(self):
         job, said = self.accepted(partition="gpu-a100,long")
         self.assertEqual((job["partition"], job["extra"]), ("batch", ""))
-        self.assertEqual(said, ["note: ignoring --partition=gpu-a100,long: PARASOL has no partition of that name, only GPU classes: small medium large xlarge"])
+        self.assertEqual(said, ["note: ignoring --partition=gpu-a100,long: PARASOL has no partition of that name, only GPU classes: xsmall small medium large xlarge"])
         job, said = self.accepted(partition="long,large,small", tres_per_job="gres/gpu:1")
         self.assertEqual((job["extra"], len(said)), ("class=large", 1))
         self.assertFalse(self.accepted(partition="large,large", tres_per_job="gres/gpu:1")[1])
