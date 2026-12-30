@@ -625,13 +625,15 @@ Not tried: `dsmlp-login`, another user, and an editor.
 
 **On PARASOL, on 29 December**, from a pod of `agt`, for the two pull requests on `salloc`. Slurm came from the image
 26.11.1-mio1.1, and the head's own code, the job scripts and the client from the branches. The first branch has only the cures
-of 22 December, and the second also what was decided on 29 December.
+of 22 December, and the second also what was decided on 29 December. What the first three rows say was tried
+twice: before the change for the quota of the namespace came in, and with it.
 
 | What | Result |
 |---|---|
-| The everyday cases without GPUs, with pods of two | First branch: 64 of 66. Second branch: 71 of 72, with six new ones: the shell of a `salloc` on a terminal, in the pod and in an image of its own; `--no-shell`; a pod that dies; the end of its time; the reason why it waits. `no_directory` fails as before. On the first branch `cancel_running` met a quota on the number of Jobs, and passed when repeated |
-| The faults of `test/live/faults.sh` | First branch, 30 times each: all pass but one submission. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, 10 times each: all pass |
+| The everyday cases without GPUs, with pods of two | First branch: 65 of 66. Second branch: 71 of 72, with six new ones: the shell of a `salloc` on a terminal, in the pod and in an image of its own; `--no-shell`; a pod that dies; the end of its time; the reason why it waits. `no_directory` fails as before |
+| The faults of `test/live/faults.sh` | First branch, 30 times each and then 10: all pass but one submission of the 30. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, 10 times each, twice: all pass |
 | GPUs in class medium, second branch | All 8 cases pass. New are a step with `--gres=none`, which finds no GPU now, and `srun --gpus-per-task=1` in the shell of a `salloc`, without and with a model. With the old job scripts the first of them shows the fault |
+| A typed `srun` and a `salloc` of 127 CPUs, while 4.5 of the 128 in the quota are in use | After 25 seconds the terminal says which quota is full, and says it only once. `squeue` shows the reason all the time, also while the broker tries again. An `srun` of 128 CPUs ends at once, because that can never fit |
 
 **A way to try it on PARASOL without the image** is `test/live/install.sh`. It puts the code and
 a Slurm into the user's workspace, and the head and the jobs take both from there. It has only been
