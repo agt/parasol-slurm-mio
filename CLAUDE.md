@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (283), a minute
+test/run.sh                                                             # all unit tests (286), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -79,7 +79,7 @@ and `recipe/build-client.sh` for the Debian package and the zip file). The relea
 | Where | What | May use |
 |---|---|---|
 | Login node | `client/slurm-mio`, with `client.conf` and the manifest `head.json`; and `client/slurm-mio-survey` | bash, the usual small tools and kubectl |
-| Head pod, container `shell` | Slurm's own commands; nothing of ours but the small loop in `head.json` that says whether anybody is there | the image that the user names, which may lack `ps`, `pgrep` and `pkill`, with `/opt/slurm-mio/slurm` from the init container: Slurm, and `kubectl` in its `bin` |
+| Head pod, container `shell` | Slurm's own commands; nothing of ours but the container's command in `head.json`: the environment for sessions over SSH, and a small loop that says whether anybody is there | the image that the user names, which may lack `ps`, `pgrep` and `pkill`, with `/opt/slurm-mio/slurm` from the init container: Slurm, and `kubectl` in its `bin` |
 | Head pod, container `slurmctld` | `head/slurm_mio/`, and the `slurmctld` of `/opt/slurm-mio/slurm`, both in the image, which runs `job_submit.lua` | the Python standard library (python3 of Ubuntu 24.04 in the image). `kube.py` calls the API with the pod's service account, without kubectl |
 | Job pods: one Kubernetes Job, a *gang*, per Slurm job | `job/*.sh`, and `job/modules/`, which the shell has, too | any image that the user names: bash and the usual small tools, but not `ps`, `pgrep`, `pkill`, `hostname` and `env --default-signal`, which some images lack. Slurm comes from the init container `slurm`, at the same place as in the head (`SLURM_MIO_PREFIX`) |
 
@@ -166,6 +166,11 @@ found is fixed together with the test that shows it.
 - **The rules see only the controller's container.** It has the user's directories, but not the image of the shell or the
   job. So `job_submit.lua` can say that a directory is missing only for the home directory.
 - **The shell has no variable `SLURM_MIO_*`.** Jobs get its environment, and there these names are the job pod's own.
+- **The first process of the shell's container has the environment of a session.** `launch.sh -H -N pod/CLUSTER-head`, in the repository `launch-sh`, gives
+  it to sessions over SSH (`/proc/1/environ`), and a job gets the environment in which it is submitted: without Slurm in that `PATH` the job
+  finds no `srun`, either. So the command in `head.json` sets what `run` in the client and `shell.sh` set for a session of `slurm-mio`. A change in one place
+  needs the same in the other. Its shells have `-p`, because `launch.sh` takes the environment line by line, and a function from
+  the image's `BASH_ENV` has several. `initenv-createhomedir.sh` stays the third word, where `kubesh` looks for it.
 - **Files are written whole or not at all**: a new file, then a rename (`conf.write`).
 - `slurmctld` and the shell use the pod's host name (`local_conf`). All other pods reach the head by the Service, an
   ordinary one with an address of its own; a headless one was slower when a head was replaced. A waiting srun is called
@@ -200,7 +205,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
   trace. It reads the image's own `BASH_ENV` last (`PARASOL_BASH_ENV`), and does not replace a `module` that is there. The work is done in `module.sh`,
   a process of its own, whose stdout the function runs and whose messages go to stderr.
 - It is at `/tmp/slurm/modules` in the shell and in the jobs, because a job gets the shell's functions and `PATH`: `node-entry.sh` copies it there, and in the
-  shell `shell.sh` makes a link to `/run/slurmctld/modules`, where `head.py` puts it (`modules`). `client/slurm-mio` reads `shell.sh` for each session, if there is one.
+  shell `head.json` and `shell.sh` make a link to `/run/slurmctld/modules`, where `head.py` puts it (`modules`). `client/slurm-mio` reads `shell.sh` for each session, if there is one.
+- In a terminal over SSH, and in `ssh HOST COMMAND`, bash does not read `BASH_ENV`. There `module` is the program in `bin`, which says the same but sets no `LOADEDMODULES`.
 - What an image has, only `probe.sh` says, in the pod itself (`/tmp/slurm/image`). Never write into the repository what an image has. `$DATA/images` has what the user's
   jobs have found, a file for each image, and `.site`, the site's `site.names` and `site.images`, which the client sends when it has made a head. Those are only for hints.
 - What names mean is in `~/private/.slurm-mio-names`, `site.names` and `job/modules/names`, in this order. The first line that fits counts. A line that is wrong is left out, and the user hears it.

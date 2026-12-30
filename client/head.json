@@ -106,11 +106,17 @@
             "image": "@IMAGE@",
             "imagePullPolicy": "IfNotPresent",
             "command": [
-              "/opt/k8s-support/bin/tini",
-              "--",
+              "/bin/bash",
+              "-p",
               "/opt/k8s-support/bin/initenv-createhomedir.sh",
               "/bin/bash",
-              "-c",
+              "-pc",
+              "mkdir -p /tmp/slurm; ln -sfn /run/slurmctld/modules /tmp/slurm/modules; export PATH=$0/bin:$PATH:/tmp/slurm/modules/bin PARASOL_BASH_ENV=$BASH_ENV BASH_ENV=/tmp/slurm/modules/bash-env.sh; exec \"$@\"",
+              "@SLURM@",
+              "/opt/k8s-support/bin/tini",
+              "--",
+              "/bin/bash",
+              "-pc",
               "p=(/proc/[0-9]*); n=${#p[@]}; while sleep 10; do p=(/proc/[0-9]*); (( ${#p[@]} <= n )) || : > /run/slurmctld/in-use; done"
             ],
             "env": [

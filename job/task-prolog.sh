@@ -35,7 +35,8 @@ done
 [[ -z $missing ]] || { hosts=/tmp/slurm/hosts; echo "print DNS does not know the pod $missing. Names outside the job may not be found with gethostbyname"; }
 [[ -n $hosts ]] && echo "export NSS_WRAPPER_HOSTS=$hosts" || echo "unset NSS_WRAPPER_HOSTS"
 
-for v in SLURM_SACK_SOCKET SLURM_JWT SLURM_CONTAINER SLURM_GET_USER_ENV SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME; do echo "unset $v"; done
+# IMPORT_TINI_ENV is from "launch.sh -H": a login shell would take the PATH of this pod's first process, which has no Slurm
+for v in SLURM_SACK_SOCKET SLURM_JWT SLURM_CONTAINER SLURM_GET_USER_ENV SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME IMPORT_TINI_ENV; do echo "unset $v"; done
 echo "export SLURM_CONF=/tmp/slurm/conf/slurm.conf"                     # the shell has another
 [[ -z ${SLURM_EXPORT_ENV:-} ]] || echo "export SLURM_EXPORT_ENV=ALL"    # or every srun in the script would start with a nearly empty environment
 

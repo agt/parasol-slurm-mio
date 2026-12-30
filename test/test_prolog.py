@@ -52,6 +52,11 @@ class Prolog(unittest.TestCase):
             self.assertNotIn(name, env)
         self.assertFalse([n for n in env if n.startswith("SLURM_MIO_")])
 
+    def test_a_job_that_came_over_ssh(self):
+        """launch.sh -H sets this variable. With it the ~/.bash_profile of many users takes the environment of the first process,
+        where a job's pod has no Slurm in its PATH. A script that starts with "#!/bin/bash -l" would not find srun."""
+        self.assertNotIn("IMPORT_TINI_ENV", self.job({**SHELL, "IMPORT_TINI_ENV": "yes"}))
+
     def test_another_image(self):
         """Its programs are in other places."""
         env = self.job(SHELL, {**POD, "PARASOL_IMAGE": "other"})

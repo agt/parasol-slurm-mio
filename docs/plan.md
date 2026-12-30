@@ -365,6 +365,15 @@ says every 20 seconds that this side is still there. If only the first stream br
 the session ends, too, because nobody can get back to it. Who wants to come back to
 something uses `tmux`, as elsewhere.
 
+**Over SSH** the same shell can be reached from the user's own computer, for an editor or to
+copy files. The `ProxyCommand` for that is `launch.sh -H -N pod/slurm-mio-head` on `dsmlp-login`,
+as soon as the branch `feature/ssh-running-pod` of `launch-sh` is there. The keys are those
+in the user's `~/.ssh`, as with other pods. It starts no head, so `slurm-mio` has to be called
+before. Such a session has the environment of one of `slurm-mio`, so jobs can be
+submitted from it, and it counts as somebody in the shell. Two things are different. Without a
+terminal a program goes on when the connection is gone, as with any SSH, and so does an `srun`
+with its job. And in a terminal `module` is only a program, which says the same but changes nothing.
+
 **The first start on a machine** fetches the image of the shell, which can take many
 minutes. `slurm-mio` says so, and waits up to half an hour for it. For all else it waits
 five minutes.
@@ -538,6 +547,16 @@ them tried once a minute, and any could be the first. A Job that Kubernetes itse
 Tried on PARASOL with a job of 127 CPUs, which waited 10, 20, 40, 80 and 160 seconds while a small one overtook it.
 `slurm-mio --quota` shows the quota and the most that a job can get.
 
+**SSH into the shell** (29 December). A session through `launch.sh` had no Slurm in its `PATH`. A job that was submitted there with the full
+name of `sbatch` did not find `srun`, because it got that `PATH`, and with some images it had no `module`. Now the
+container's first process has the right environment, from which such a session takes its own. The prolog takes out the variable
+`IMPORT_TINI_ENV`, with which the `~/.bash_profile` that older versions of `launch.sh` have left to many users would take
+Slurm away again from a script that begins with `#!/bin/bash -l`.
+Tried on PARASOL from a pod of `agt`, with the current and the coming default image. Of the 63 everyday cases, all typed over SSH, 58
+pass with each. `no_directory` fails as before. The others show what is different over SSH: `srun_killed` and `srun_interrupt` (the program goes on when
+the `ssh` on the other side is killed), `module_shell` (`module` is only a program), and `pty` (`launch.sh` takes `TERM` from the pod, too, where it is `xterm`).
+Not tried: `dsmlp-login`, another user, and an editor.
+
 **`default_gpu_class` did not reach the pods.** A job with `--gpus=1` and no class got no label, and so the webhook's own default,
 `small`, whatever our setting said. Nobody saw it, because our default is `small` too.
 
@@ -652,6 +671,7 @@ tried from another namespace.
 | What | For | When |
 |---|---|---|
 | Push `fix/small-pod-requests` in `launch-sh` and open the pull request | The small-pod fix; nothing here depends on it | Any time |
+| The branch `feature/ssh-running-pod` of `launch-sh`, merged and on `dsmlp-login` | SSH into the shell | Any time |
 | A repository for this code, on a server | Review | Any time |
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
 | `client/` on `dsmlp-login`, in a directory that is not on the default `PATH`: the Debian package of the same build as the image, which puts it into `/opt/slurm-mio/client` | Volunteers, and only they | The same |

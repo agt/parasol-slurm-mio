@@ -179,6 +179,10 @@ class Manifest(unittest.TestCase):
         """That is where kubectl exec goes if nobody names a container."""
         self.assertEqual(list(self.containers())[0], "shell")
 
+    def test_where_others_look_for_initenv(self):
+        """The kubesh of launch.sh starts what is asked for with the third word of the pod's command. That gives the user their name."""
+        self.assertEqual(self.containers()["shell"]["command"][2], "/opt/k8s-support/bin/initenv-createhomedir.sh")
+
 
 if __name__ == "__main__":
     unittest.main()
