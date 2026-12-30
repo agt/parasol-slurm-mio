@@ -68,6 +68,17 @@ if given.get("kind") == "List":
         else:
             write("head", json.dumps(item))
     sys.exit(failed)
+elif args[:2] == ["get", "service"]:
+    if args[2] in read("services").split():
+        print(args[2] + "|" + read("reset"), end="")
+elif args[0] == "annotate":
+    assert args[1:4] == ["service", "svc-c", "--overwrite"], args
+    if refusal := take("refusal"):
+        sys.exit("Error from server (Forbidden): " + refusal)
+    write("reset", args[4].removeprefix("slurm-mio/reset="))
+elif args[:2] == ["delete", "jobs"]:
+    assert args[2:4] == ["-l", "slurm-mio/cluster=c,slurm-mio/role=job"], args
+    assert not head, "the head would take its jobs for lost, and make new ones"
 elif args[0] == "delete" and "-l" in args:
     assert "--field-selector=status.phase=Failed" in args, args
     if phase == "Failed":

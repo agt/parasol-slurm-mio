@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (323), a minute
+test/run.sh                                                             # all unit tests (334), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -60,7 +60,7 @@ test/live/remove.sh TRACK
 A track's objects are named `probe-TRACK-...` and labelled `slurm-probe=TRACK`; its data is in
 `~/private/slurm-probes/TRACK/data`, and the code that it runs beside it, in `code`: after a change call `cluster.sh`
 again. The fault `open` (ten first commands at once, closing when idle, and changing the image) runs only when named, and needs `IDLE=20` for
-`cluster.sh`.
+`cluster.sh`. `reset` (`slurm-mio --reset`) runs only when named, too, because it loses all jobs of the track.
 
 Slurm itself (`recipe/README.md`, which also has the steps for a new Slurm version):
 
@@ -167,6 +167,14 @@ found is fixed together with the test that shows it.
   long as that serves only the first container, `slurmctld` has to mount the webhook's volumes by their names, and Kubernetes
   allows that only in a bare pod. The manifest gives it a `HOME` and a deadline, too. `create`, not `apply`, makes it, so of
   several clients at once one wins. The name is always the same, so `make_room` first sees to it that the old pod is gone.
+- **`slurm-mio --reset` empties the queue once, and only the next head can do it.** The login node does not see `$DATA`, and the head of now may not
+  answer. So `start_over` writes a number to the Service (annotation `slurm-mio/reset`), which stays when the pod goes, then ends the pod, and
+  then deletes the gangs: a broker that still runs would take them for lost and make new ones. `create` gives the number to each new head
+  (`SLURM_MIO_RESET`). `reset` in `head.py` obeys it only with the lock, and only if it is higher than the one in `$DATA/reset`, because the container may start again
+  and an old pod may come back. If the head becomes a Deployment, `start_over` has to delete that in the place of the pod.
+- **The numbers of jobs never begin again.** A new job 1000 would write over the old `slurm-1000.out`, and its gang would have the name of one whose
+  pods are perhaps still ending. So `reset` reads the next number from the old state, and `FirstJobId` gets it from `$DATA/first-job`. A new Slurm version may change
+  the beginning of `job_state` (`next_job`).
 - **No job is accepted by a head that closes.** Nobody would make another head for it. So `close` sets partition `batch` to `DRAIN`
   before it looks for the last time, and Slurm refuses the job with a message. After an answer that did not come it stays so,
   because the pod may be deleted all the same.
@@ -235,7 +243,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
   `/dsmlp/FS/WORKSPACE/home/USER` (`WORKSPACES` in the client).
 - `$DATA` is `$HOME/private/.slurm-mio`, in the personal home, which every workspace shows at that place. It has
   `slurm.key`, `slurm.conf`, `state/`, `log/` (`slurmctld.log`, `broker.log`, `pods.log`, `slurmd.NODE.log`),
-  `job/VERSION/`, and `workspace`, the name of the one that the head uses, or nothing when it has ended without jobs. While a
+  `job/VERSION/`, and `workspace`, the name of the one that the head uses, or nothing when it has ended without jobs. After a `--reset` there are also
+  `reset`, `first-job`, and `state.before-reset/`, the state that the last one has put away. While a
   file `broker-off` is there, the broker does nothing (for tests and repairs).
 - `/run/slurmctld` in the head pod has the socket, `conf/` with what `slurmctld` and the shell read, and `in-use`, whose time
   says when somebody was last in the shell.
@@ -256,7 +265,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_client.py` runs the real client with a kubectl that knows only the head's Services and its pod
   (`test/fake/kubectl`). What is typed "in the shell" runs here, and `proc` in the test's
   directory stands for its `/proc`. What goes wrong is ordered with files in `$FAKE`: `pods`
-  (what it says of them, one line for each question), `refusal`, `other`, `closes`, `stays`, `trouble`, `away`, `jobs`.
+  (what it says of them, one line for each question), `refusal`, `other`, `closes`, `stays`, `trouble`, `away`, `jobs`, `reset`.
 - `test_rules.py` runs `job_submit.lua` in a plain Lua, with the job as a table. The fields were taken from what Slurm
   26.11.1 gives to the plugin; look at them again with a new version (`src/plugins/job_submit/lua/job_submit_lua.c`).
 - `test_install.py` runs `test/live/install.sh` on a copy of the repository in a made-up workspace, with a stand-in for `build-slurm.sh`. The fake

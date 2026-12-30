@@ -389,6 +389,77 @@ class Stop(World):
         self.assertEqual(self.mio("--stop"), (0, "", "slurm-mio: your Slurm does not run\n"))
 
 
+class Reset(World):
+    """The head and its jobs end, whatever they do. The queue is emptied by the next head: test_head.Reset."""
+
+    def number(self):
+        containers = self.pod()["spec"]["containers"]
+        return int(next(e["value"] for c in containers for e in c["env"] if e["name"] == "SLURM_MIO_RESET"))
+
+    def reset(self, **env):
+        rc, out, err = self.mio("--reset", **env)
+        self.assertEqual((rc, out, self.pod()), (0, "", None), err)
+        self.assertIn("The next one starts with an empty queue", err)
+        return err
+
+    def test_it_asks_nobody(self):
+        """There are jobs, somebody is in the shell, and the head does not answer."""
+        self.mio("true")
+        self.assertEqual(self.number(), 0)
+        self.order("jobs", "1000\n1001\n")
+        self.process(0, "bash", 40)
+        self.order("pods", "head-1||False\n" * 9)
+        self.reset()
+        self.assertEqual(len([c for c in self.calls("delete") if c[1] == "jobs"]), 1)
+        self.order("pods", "")
+        self.assertEqual(self.mio("true"), (0, "", ""))
+        self.assertAlmostEqual(self.number(), time.time(), delta=60)
+
+    def test_each_one_has_a_higher_number(self):
+        """The head obeys only a higher one, and the clock of another machine may be ahead."""
+        self.mio("true")
+        ahead = int(time.time()) + 9999
+        self.order("reset", str(ahead))
+        self.reset()
+        self.mio("true")
+        self.assertEqual(self.number(), ahead + 1)
+        self.mio("--stop")
+        self.mio("true")
+        self.assertEqual(self.number(), ahead + 1)                  # the same again, which the head knows
+
+    def test_without_a_head(self):
+        """It was lost, or has closed. Its jobs may still be there."""
+        self.mio("true")
+        self.mio("--stop")
+        self.reset()
+        self.mio("true")
+        self.assertGreater(self.number(), 0)
+
+    def test_a_machine_that_does_not_answer(self):
+        self.mio("true")
+        self.order("stays", "x")
+        self.assertIn("the machine of your Slurm does not answer. Going on without it\n", self.reset(END_LIMIT="1"))
+
+    def test_nothing_there_yet(self):
+        self.assertEqual(self.mio("--reset"), (0, "", "slurm-mio: you have no Slurm yet, so there is nothing to reset\n"))
+
+    def test_a_refusal(self):
+        """Without the number the old queue would come back. So nothing is closed."""
+        self.mio("true")
+        self.order("refusal", "no\n")
+        rc, _, err = self.mio("--reset")
+        self.assertEqual((rc, self.pod() is None), (1, False))
+        self.assertIn("Nothing has changed", err)
+
+    def test_what_is_no_number(self):
+        self.mio("true")
+        self.mio("--stop")
+        self.order("reset", 'x[$(touch hit)]"')
+        self.mio("true")
+        self.assertEqual(self.number(), 0)
+        self.reset()
+
+
 class Session(World):
     def test_help(self):
         lines = self.mio("--help")[1].splitlines()
