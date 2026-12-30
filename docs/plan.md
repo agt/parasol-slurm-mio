@@ -831,8 +831,8 @@ Slurm does not know these, so the rules or the broker keep them.
 
 A design of 30 December, for C2. Adam agreed to records that the head writes, one for each job, kept for 30 days, with
 `sacct` and `seff` reading them, and then asked for SQLite as the place for them, with Slurm's own queries for MySQL. That was tried and works (see
-"Who reads them"). No code of it is in the repository. One part differs from what he agreed to first, and is his to
-decide: `sacct` stays Slurm's own program and gets a plugin, instead of a script of ours that imitates it.
+"Who reads them"). On the same day he chose this: `sacct` stays Slurm's own program and gets a plugin
+that reads SQLite with Slurm's queries, instead of a script of ours that imitates it. No code of it is in the repository.
 
 **What happens now.** Slurm 26.11.1 was built with our four patches in a container and run there with one `slurmctld` and one
 `slurmd`:
