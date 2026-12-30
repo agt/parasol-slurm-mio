@@ -815,9 +815,14 @@ decide: `sacct` stays Slurm's own program and gets a small plugin, instead of a 
 | submitit 1.5.4 | It takes the error for "state unknown". A job that fails without a result file is never seen to end |
 | The Snakemake plugin 2.8.0 | It prefers `sacct` if that is in the `PATH`. After the error it reports no job as ended. Without `sacct` it uses `squeue`, and our `MinJobAge` of four hours is long enough for that |
 | Nextflow | It asks only `squeue`, and does not need any of this |
+| Parsl 2026.12.14 | It tries `sacct -X` first, and takes `squeue` after an error. Then a job that `squeue` no longer shows counts as completed, also if it failed |
+| Toil 9.6.0 | It asks `scontrol` first, which knows a job for four hours here, and `sacct` only for the rest |
+| pysqa 1.2.0 and executorlib 1.11.2 | The other way round: `squeue` first, and `sacct` when a job has left it. After an error executorlib calls the job unknown |
+| TorchX 0.7.0, NeMo Run 0.13.0, reportseff 3.0.0 | They have only `sacct`. TorchX and reportseff stop with an error, and NeMo Run cancels the job after some failures |
 
-The last three rows are from the source of these programs (Nextflow's as of 30 December); none of them was run. **Until this is built, `sacct` should be taken out of
-the tree** (`finish` in `build-slurm.sh`). For Snakemake that is better than one that fails, and for submitit it changes nothing.
+All rows but the first two are from the source of these programs (Nextflow's as of 30 December); none of them was run. **Until this is built, `sacct` should be taken out of
+the tree** (`finish` in `build-slurm.sh`). For Snakemake that is better than one that fails, and for most of the others it changes nothing.
+The price: executorlib expects a `sacct` that fails, not one that is missing, and seems to stop with an error then.
 
 ### Who writes the records
 
