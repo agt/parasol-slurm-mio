@@ -13,10 +13,8 @@ $CC $CFLAGS "${flags[@]}" -c "$slurm/src/plugins/accounting_storage/mysql/as_mys
 # Nothing of SQLite is to be seen from outside. But slurm_conf has to be, or the plugin has an empty one of its own instead of sacct's
 echo '{ global: plugin_*; init; fini; *_storage_p_*; slurm_conf; local: *; };' > "$work/names"
 $CC -shared -pthread -Wl,--version-script="$work/names" "$work"/*.o "$sqlite/sqlite3.o" -lm -o "$tree/lib/slurm/accounting_storage_sqlite.so"
-# What is still missing in it has to be in sacct itself or in its library. Without this check only a user would see it
-missing=$(comm -23 <(nm -D --undefined-only "$tree/lib/slurm/accounting_storage_sqlite.so" | awk '$1 == "U" && $2 !~ /@/ {print $2}' | sort -u) \
-                   <(nm -D --defined-only "$tree/lib/slurm/libslurmfull.so" | awk '{print $3}' | sort -u))
-[[ -z $missing ]] || { echo "nobody has what the plugin for sacct wants: $missing" >&2; exit 1; }
+# What is still missing in it has to be in Slurm's library, or in the system's. Without this check only a user would see it
+$CC -shared -pthread -Wl,--no-undefined "$work"/*.o "$sqlite/sqlite3.o" -L"$tree/lib/slurm" -lslurmfull -lm -o "$work/check" || { echo "nobody has something that the plugin for sacct wants" >&2; exit 1; }
 # The program itself goes out of the PATH, and in its place comes the script that tells it where the jobs are
 [[ $(head -c 2 "$tree/bin/sacct") == "#!" ]] || mv "$tree/bin/sacct" "$tree/lib/slurm/sacct"
 install -m 755 "$here/sacct" "$here/seff" "$tree/bin/"

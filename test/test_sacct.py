@@ -82,8 +82,8 @@ class Sacct(unittest.TestCase):
         conf.write(cls.d + "/sacct.conf", conf.sacct_conf(text, cluster))
         conf.write(cls.d + "/slurm.key", b"x" * 1024)
 
-    def run_it(self, *words, tool="sacct"):
-        return subprocess.run([f"{TREE}/bin/{tool}", *words], env={"PATH": "/usr/bin:/bin", "SLURM_CONF": self.d + "/slurm.conf", "TZ": "UTC"}, capture_output=True, text=True, timeout=30)
+    def run_it(self, *words, tool="sacct", zone="UTC"):
+        return subprocess.run([f"{TREE}/bin/{tool}", *words], env={"PATH": "/usr/bin:/bin", "SLURM_CONF": self.d + "/slurm.conf", "TZ": zone}, capture_output=True, text=True, timeout=30)
 
     def lines(self, *words):
         r = self.run_it(*words)
@@ -95,6 +95,11 @@ class Sacct(unittest.TestCase):
 
     def test_all(self):
         self.assertCountEqual(self.found().split(), [*(str(i) for i in (1000, 1001, 1002, 1003, 1004, 1008, 1009, 1010, 1011)), "1005_1", "1005_2", "1005_[3-5%2]"])
+
+    def test_an_image_without_time_zones(self):
+        """The C library leaves an errno when it looks for a file that is not there, and sacct asks for errno after the connection."""
+        r = self.run_it("-n", "-P", "-X", "-S", "2025-01-01", "-E", "2039-01-01", "--name=two words", "-o", "JobID", zone=":Nowhere/Never")
+        self.assertEqual((r.stdout, r.stderr), ("1000\n", ""))
 
     def test_which_jobs(self):
         def when(t):

@@ -928,7 +928,10 @@ It found a fault of Slurm's own, too: with GPUs `-I` counted the GPUs instead of
 It was tried in a container with a real `slurmctld` and `slurmd`: a batch job, an array, a typed `srun`, a `salloc`, a job that was started again, and one that was cancelled. With 30,000 jobs, which is 30 days of 1,000 each, the file has
 13 MB on a local disk. `sacct -X` takes 0.3 seconds for all of them, `sacct` with the rows of steps 2.5, and one job 0.02. A new head reads it in 0.2 seconds.
 
-Not tried: anything over NFS, a pod of PARASOL, and the build on Ubuntu 20.04 itself.
+The image was also built as `Dockerfile.head` says, with Slurm made on Ubuntu 20.04, and `sacct` and `seff` ran from it as an ordinary user in plain Ubuntu 20.04 and 24.04. That showed that `sacct` stopped in an image without
+time zone files, which is cured.
+
+Not tried: anything over NFS, and a pod of PARASOL.
 
 An earlier plugin with some 60 lines, which read a text file and did the filtering itself, gave the right answers to the calls of submitit and Snakemake. It knew four filters, and each further one would have been ours to write.
 

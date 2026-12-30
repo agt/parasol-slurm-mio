@@ -2,13 +2,14 @@
  * accounting_storage/sqlite: for sacct, and for nothing else. It reads the file of jobs that the head of the user's Slurm writes
  * (head/slurm_mio/records.py). bin/sacct names it in a slurm.conf of its own, so slurmctld, slurmd and srun never load it.
  *
- * A plugin has about eighty functions, and sacct needs three of them. The others come from Slurm's own ctld_relay, which does nothing in them.
+ * A plugin has about eighty functions, and sacct needs four of them. The others come from Slurm's own ctld_relay, which does nothing in them.
  * Like Slurm, this file is under the GNU General Public License, version 2 or later.
  */
 #define plugin_name relay_name
 #define plugin_type relay_type
 #define init relay_init
 #define fini relay_fini
+#define acct_storage_p_get_connection relay_get_connection
 #define acct_storage_p_get_tres relay_get_tres
 #define acct_storage_p_get_qos relay_get_qos
 #define jobacct_storage_p_get_jobs_cond relay_get_jobs_cond
@@ -17,6 +18,7 @@
 #undef plugin_type
 #undef init
 #undef fini
+#undef acct_storage_p_get_connection
 #undef acct_storage_p_get_tres
 #undef acct_storage_p_get_qos
 #undef jobacct_storage_p_get_jobs_cond
@@ -35,6 +37,13 @@ extern int init(void)
 
 extern void fini(void)
 {
+}
+
+/* sacct looks at errno after it, and not at the answer. Something may have left one there: an image without time zones does */
+extern void *acct_storage_p_get_connection(int conn_num, uint16_t *persist_conn_flags, bool rollback, char *cluster_name)
+{
+	errno = 0;
+	return NULL;
 }
 
 extern list_t *acct_storage_p_get_tres(void *db_conn, slurmdb_tres_cond_t *tres_cond)
@@ -64,6 +73,7 @@ extern list_t *jobacct_storage_p_get_jobs_cond(void *db_conn, slurmdb_job_cond_t
 }
 
 /* sacct calls them without knowing their arguments. If a new version has others than ours, the compiler stops here (build.sh) */
+static __typeof__(relay_get_connection) *same_connection __attribute__((unused)) = acct_storage_p_get_connection;
 static __typeof__(relay_get_tres) *same_tres __attribute__((unused)) = acct_storage_p_get_tres;
 static __typeof__(relay_get_qos) *same_qos __attribute__((unused)) = acct_storage_p_get_qos;
 static __typeof__(relay_get_jobs_cond) *same_jobs __attribute__((unused)) = jobacct_storage_p_get_jobs_cond;
