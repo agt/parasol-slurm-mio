@@ -108,7 +108,8 @@ This is a reading by an engineer, not legal advice.
 2. The patches go on with `--fuzz=0`. If one stops, look at the place by hand. Ask each time whether they are still needed:
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
    `_slurm_rpc_kill_jobs` in `proc_req.c`)? Is there a `warn_signal` in `src/plugins/job_submit/lua/job_submit_lua.c`?
-3. The change log: anything about dynamic nodes, stepmgr, requeue, state.
+3. The change log: anything about dynamic nodes, stepmgr, requeue, state. In 27.05 every job is to get a step manager by default. Then a typed srun
+   whose pod dies waits for ever again, unless it is switched off for those: `test/live/check.sh DIR/run srun_memory salloc_memory` shows it.
 4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
    with the old one: slurmctld may be newer than slurmd (three releases back), never older.
 5. The libraries: raise them when there is a security fix. OpenSSL is used here only for HMAC signatures of Slurm's own tokens.

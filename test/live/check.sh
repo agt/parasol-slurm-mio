@@ -51,7 +51,7 @@ t_time_limit() { j=$(L sbatch --mem=256M -t 1 --wait -o tl.out --wrap 'sleep 400
 t_srun_code() { L srun $small bash -c 'exit 9' 2> /dev/null; same $? 9; }
 t_srun_streams() { L srun $small bash -c 'echo out; echo err >&2' > o 2> e; grep -qx out o && ! grep -q err o && grep -qx err e && ok || no "$(cat o) / $(cat e)"; }
 t_srun_binary() { head -c 30000000 /dev/urandom > bin.in; L srun $small cat < bin.in > bin.out 2> bin.err; cmp -s bin.in bin.out && ok || no "$(ls -l bin.in bin.out; tail -3 bin.err)"; }
-t_srun_interrupt() { ( exec timeout -s INT 25 env --default-signal=INT "$run" srun $small bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n bash) ]] && ok || no "$(L squeue)"; }
+t_srun_interrupt() { ( exec timeout -s INT 25 env --default-signal=INT "$run" srun $small -J interrupt bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n interrupt) ]] && ok || no "$(L squeue)"; }
 t_srun_killed() { "$run" srun $small -J killme sleep 300 > /dev/null 2>&1 & p=$!; for i in {1..40}; do [[ -n $(L squeue -h -t R -n killme) ]] && break; sleep 1; done; kill -KILL $p; for i in {1..90}; do [[ -z $(L squeue -h -n killme) ]] && { ok; return; }; sleep 1; done; no "$(L squeue)"; }
 t_pty() { out=$(TERM=vt220 T=90 script -qec "stty rows 33 cols 99; $run srun $small --pty bash -c 'tty; stty size; echo \$TERM'" /dev/null < /dev/null | tr -d '\r'); [[ $out == *"/dev/pts/"* && $out == *"33 99"* && $out == *vt220* ]] && ok || no "$out"; }
 t_salloc() { out=$(L salloc $small srun hostname 2> sal.err); [[ $out == *-0 ]] && ok || no "$out $(cat sal.err)"; }
@@ -75,6 +75,7 @@ t_typed_gives_up() { L srun $small -J "$case$$" hostname > gu.out 2>&1 & p=$!; f
 t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /dev/null; same "$(cat ab.out)" /tmp; }
 t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
+t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ $? == 1 && $out == *"--output=/scratch/oo.out: each pod has a /scratch of its own"* ]] && ok || no "$out"; }
 t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
 
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
@@ -88,6 +89,28 @@ t_pod_killed() { j=$(L sbatch $small -o pk.out --wrap 'echo up; sleep 300' | job
 t_pod_killed_requeue() { j=$(L sbatch $small --requeue --open-mode=append -o pr.out --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 300' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --grace-period=0 --force > /dev/null 2>&1; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep ^run pr.out | tr '\n' '|')" "COMPLETED run 0|run 1|"; }
 t_pod_deleted_gently() { j=$(L sbatch $small --requeue --open-mode=append -o pg.out --wrap 'trap "echo warned; exit 1" TERM; echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || { sleep 300 & wait; }' | job); until_state "$j" RUNNING; sleep 2; kubectl delete "$(pod_of "$j")" --wait=false > /dev/null; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(state "$j") $(grep -E '^(run|warned)' pg.out | tr '\n' '|')" "COMPLETED run 0|warned|run 1|"; }
 t_one_of_two_pods_killed() { j=$(L sbatch $small -N 2 -o p2.out --wrap 'srun sh -c "echo up; sleep 300"; echo after' | job); until_state "$j" RUNNING; sleep 5; kubectl delete "$(kubectl get pods -l "slurm-mio/job=$j,batch.kubernetes.io/job-completion-index=1,slurm-probe=$track" -o name)" --grace-period=0 --force > /dev/null 2>&1; for i in {1..40}; do s=$(state "$j"); [[ $s != RUNNING && $s != COMPLETING ]] && break; sleep 1; done; sleep 8; [[ $s == NODE_FAIL && -z $(pod_of "$j") ]] && ok || no "$s $(pod_of "$j") $(cat p2.out)"; }
+
+# The pod of a typed command is lost, here because its program takes too much memory. The command has to come back, and with an error. 124: it did not
+big='python3 -c "x=bytearray(900000000); print(len(x))"'
+came_back() { (( $1 != 0 && $1 != 124 )) && ok || no "status $1: $(tail -n 3 big.out)"; }
+t_srun_memory() { L srun $small bash -c "$big" > big.out 2>&1; came_back $?; }
+t_srun_pty_memory() { timeout 120 script -qec "$run srun $small --pty bash -c '$big'" /dev/null < /dev/null > big.out 2>&1; came_back $?; }
+t_srun_two_pods_memory() { L srun $small -N 2 bash -c "[ \$SLURM_PROCID = 0 ] && $big; sleep 100" > big.out 2>&1; came_back $?; }
+t_salloc_memory() { L salloc $small srun bash -c "$big" > big.out 2>&1; came_back $?; }
+t_salloc_shell_memory() { L salloc $small <<< "$big" > big.out 2>&1; came_back $?; }
+# Kubernetes ends the pod with a grace period, as when it needs the room. The command says so, and still shows the last words of its program and its status
+t_srun_deleted_gently() { L srun $small -J "dg$$" bash -c 'trap "sleep 3; echo last words; exit 7" TERM; echo up; while :; do sleep .2; done' > dg.out 2>&1 & p=$!; for i in {1..60}; do grep -q '^up' dg.out && break; sleep 1; done; kubectl delete "$(pod_of "$(L squeue -h -n "dg$$" -o %i)")" --wait=false > /dev/null; wait $p; rc=$?; [[ $rc == 7 && $(cat dg.out) == *"srun: Kubernetes ends pod 0: it was deleted"*"last words"* ]] && ok || no "status $rc: $(cat dg.out)"; }
+
+# Cancelled by name while the pods start, which here never ends: then Slurm's record of the array no longer says which element was the last
+t_array_cancelled() {
+    j=$(L sbatch $small -a 1-3 -J "ac$$" --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag --wrap true | job)
+    for i in {1..100}; do [[ -n $(pod_of "$j-3") ]] && break; sleep 0.5; done
+    [[ -n $(pod_of "$j-3") ]] || { no "its pods never came"; return; }
+    L scancel -n "ac$$"
+    # Until they are gone Kubernetes may need more than 30 seconds. What counts is that somebody has deleted them
+    for i in {1..30}; do left=$(kubectl get pods -l "slurm-probe=$track" -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | grep -- "-$j-"); [[ -z $left ]] && break; sleep 1; done
+    [[ -z $left ]] && ok || no "still there: $left"
+}
 
 # With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class
 g="--mem=4G -t 5"

@@ -41,6 +41,7 @@ MUTE = 60               # for running pods to register
 REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
 GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
+LAST_WORDS = 15         # that a pod must have left for the tasks of a typed command to end: KillWait and a little more. If they are cut off, srun says 0
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
 REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
 LIMITS_EVERY = 300      # between two looks at the user's quota and limits. Before a job is refused for them they are read again
@@ -159,7 +160,7 @@ class Broker:
         self.log(f"job {sid}: {text}")
 
     def tell(self, job, sid, text):
-        """On the terminal of a typed srun or salloc."""
+        """On the terminal of a typed srun or salloc. Of a pod that is lost, Slurm itself says only "Node failure" there."""
         if not job["batch_flag"]:
             self.slurm.command("notify", sid, text)
 
@@ -327,6 +328,7 @@ class Broker:
             hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
             self.log(f"job {sid}: {text}")
             self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
+            self.tell(job, sid, text)
             for node, t in down:
                 self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
         elif leaving and "RUNNING" in job["job_state"]:
@@ -368,11 +370,15 @@ class Broker:
             self.lasting("leaving " + gang, True)
             self.log(f"job {sid}: {text}; {left:.0f} s left; its own signal: {own}")
             self.update(f"jobid={sid}", f"admincomment={text}")
+            self.tell(job, sid, text)
             if own:
                 self.slurm.command(*own, sid, tool="scancel")
         if own and left > self.settings["notice_seconds"]:
             return
-        if job["requeue"]:
+        if not job["batch_flag"] and left > LAST_WORDS:
+            # Not its node: when that is down, a typed srun or salloc comes back at once, without the last words of its tasks
+            self.slurm.command(sid, tool="scancel")
+        elif job["requeue"]:
             self.slurm.command("requeue", sid)
         else:                   # Slurm sends the kill order to a node that is down, too, so the tasks there have their KillWait as well
             self.update(f"jobid={sid}", "requeue=0")
@@ -634,19 +640,18 @@ class Broker:
         a while, so it says itself that it has ended, or that it has other pods
         now. A job that is missing from its answer says nothing: perhaps
         slurmctld was just starting."""
-        ended, array_known = {}, set()
-        for job in everything:
-            ended[name_of(job)] = job
-            array_known.add(number(job["array_job_id"]))
+        jobs = {name_of(j): j for j in everything}
+        # By its mark, too: when an array is cancelled while its last pods start, its own record no longer says which element was the last
+        ended = {marks_of(j).get("gang") for j in everything if not set(j["job_state"]) & LIVE}
         for gang, manifest in list(self.going.items()):
             sid = manifest["metadata"]["labels"]["slurm-mio/job"].replace("-", "_")
-            known = gang in self.live or sid in ended
+            known = gang in self.live or gang in ended or sid in jobs
             unknown_for = self.lasting("unknown " + gang, not known)
             if gang in self.live:
                 continue
             if known:
                 self.backoff.freed(quota.size(manifest)[-1])
-                self.drop(gang, f"job {sid} has ended" if not set(ended[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
+                self.drop(gang, f"job {sid} has ended" if gang in ended or not set(jobs[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
             elif unknown_for > UNKNOWN_WAIT and everything_is_well(self.slurm, sid):
                 self.drop(gang, f"Slurm has not known job {sid} for {unknown_for:.0f} s")
             else:
@@ -660,5 +665,6 @@ class Broker:
 
 
 def everything_is_well(slurm_, sid):
-    """Slurm answers for this one job, and says itself that there is none."""
-    return "Invalid job id" in slurm_.command("show", "job", sid)
+    """Slurm answers for this one job, and says itself that there is none. It has other words if it still knows others of the same array."""
+    answer = slurm_.command("show", "job", sid)
+    return "Invalid job id" in answer or f"Job {sid} not found" in answer

@@ -54,6 +54,12 @@ class Config(unittest.TestCase):
         for kind in settings.load()["gpu_types"]:
             self.assertRegex(text, rf"(?m)^NodeName=template-{kind}-1 .*Gres=gpu:{kind}:8 State=FUTURE$")
 
+    def test_not_every_job_gets_a_step_manager(self):
+        """job_submit.lua gives it to batch jobs only. That needs Contain."""
+        text = conf.slurm_conf(self.CLUSTER, settings.load())
+        self.assertNotIn("enable_stepmgr", text)
+        self.assertIn("PrologFlags=Contain\n", text)
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

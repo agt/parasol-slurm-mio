@@ -15,9 +15,9 @@ LUA = next(filter(None, map(shutil.which, ("lua5.4", "lua5.3", "lua"))), None)
 SETTINGS = {"gpu_classes": ["small", "medium", "large", "xlarge"], "gpu_types": ["1080", "1080ti", "a5000"], "gpu_type_class": {"a5000": "medium"},
             "default_gpu_class": "small", "galends_classes": [], "default_minutes": 360, "default_lease_minutes": 60}
 NO_VAL = 0xfffffffe           # Slurm's number for "not given"
-# Slurm's own functions, and the job as text afterwards
+# Slurm's own functions, and the job as text afterwards. Slurm gives all numbers as floats
 AROUND = """
-slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe}
+slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe, STEPMGR_ENABLED = 2.0^41}
 function slurm.log_user(...) print("say " .. string.format(...)) end
 %s
 local job = %s
@@ -51,7 +51,7 @@ class Rules(unittest.TestCase):
     def submit(self, script="#!/bin/bash\n", record=None, **job):
         """Returns whether it is accepted, the job, and what the user is told. Without a script it is an srun or salloc. With a record it is a change of that job."""
         job = {"time_limit": NO_VAL, "time_min": NO_VAL, **job}
-        job = job if record else {"work_dir": self.home, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
+        job = job if record else {"work_dir": self.home, "bitflags": 0.0, **job, **({"script": script, "environment": job.get("environment", {"A": "1"})} if script else {})}
         r = subprocess.run([LUA, "-"], input=AROUND % (conf.submit_rules({**SETTINGS, "galends_classes": self.galends}, self.home), lua(job), lua(record)), capture_output=True, text=True)
         self.assertEqual(r.stderr, "")
         said, after, env, rc = [], {}, {}, None
@@ -277,6 +277,36 @@ class Reservation(Rules):
         self.assertIn("say res-42", self.refused(record=before, reservation="maint"))
         self.assertIn("has its pods already", self.refused(record={**before, "partition": "pods"}, reservation="res-42"))
         self.assertNotIn("extra", self.accepted(record=before, time_limit=5)[0])                    # what the broker does all the time
+
+
+class Output(Rules):
+    """What only the job's pod has is gone with it, and the job is COMPLETED all the same."""
+
+    def test_a_file_of_the_pod_alone(self):
+        for file, directory in ("/scratch/o", "/scratch"), ("/pod-tmp/%u/%x-%j.out", "/pod-tmp"):
+            for option, field in ("--output", "std_out"), ("--error", "std_err"):
+                with self.subTest(file, option=option):
+                    said = self.refused(**{"std_out": self.home + "/o", field: file})
+                    self.assertEqual(said, f"{option}={file}: each pod has a {directory} of its own, and the file would be lost with the job's pod. Name a file in your home")
+
+    def test_any_other(self):
+        for file in self.home + "/o", self.home + "/%x/%j.out", "/home/%u/o", "/dev/null", "/scratchy/o":
+            with self.subTest(file):
+                self.assertEqual(self.accepted(std_out=file, std_err=file)[1], [])
+
+
+class Steps(Rules):
+    """Only batch jobs get a step manager. A typed srun or salloc would wait for ever if its pod dies, because slurmctld tells nobody but the step manager in that pod."""
+
+    def test_a_batch_job(self):
+        for flags in 0, 8, 1 << 41:
+            job, _ = self.accepted(bitflags=float(flags))
+            self.assertEqual(int(float(job["bitflags"])), flags | 1 << 41)
+
+    def test_a_typed_command(self):
+        """With --stepmgr it asks for one itself: srun --async needs that."""
+        for flags in 8, 1 << 41:
+            self.assertEqual(int(float(self.accepted(script=None, bitflags=float(flags))[0]["bitflags"])), flags)
 
 
 class Export(Rules):

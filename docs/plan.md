@@ -342,7 +342,8 @@ shell and in the jobs. `slurm-mio` starts the shell in the directory where it wa
 typed, if that is in the workspace. A job from a directory that each pod has for
 itself, such as `/tmp`, is refused, unless its output goes elsewhere. So is one from a
 directory that is not the user's, because perhaps only the image of the shell has it.
-The rules cannot look there: they run in the controller's container.
+The rules cannot look there: they run in the controller's container. A batch job that
+names a file in `/tmp` or the like with `--output` or `--error` is refused from anywhere.
 
 **The workspace** is the one that `--workspace` names, else the one of the directory
 where `slurm-mio` was typed, else the user's default. The head keeps it until it closes.
@@ -418,12 +419,19 @@ crash loses what was submitted or cancelled in the last seconds.
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
 never need the address of a pod. The manifest also gives the head the Service's name,
 in `SLURM_MIO_SERVICE`. It is an ordinary Service with an address of its own. With a
-headless one, commands failed for some seconds when a head was replaced. A job's own
-steps do not need the head at all.
+headless one, commands failed for some seconds when a head was replaced.
 
 The Service leads to the head only while both containers are ready. When the shell
 runs out of memory, jobs cannot reach `slurmctld` for the seconds until it is back.
 They wait.
+
+**Steps.** Those of a batch job do not need the head at all: a step manager in the
+job's first pod starts them. A typed `srun` or `salloc` has none, and `slurmctld` starts
+its steps. Of a job with a step manager, `slurmctld` tells nobody else that a pod is
+lost, and if the step manager is in that pod, the command would never come back. Without
+one it comes back as soon as its node is down. So when Kubernetes ends a pod and gives it
+some time, the broker cancels the job of a typed command, and sets the node down only for
+a batch job. In this way the last words of the program still come, and its status.
 
 `slurmctld` and the shell do not go through the Service. Their `slurm.conf` has the
 host name of the pod. A waiting `srun` is called back at the address of the head's
@@ -464,7 +472,7 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 ## Where the building stands
 
-There are two kinds of results, and they are not worth the same.
+There are three kinds of results, and they are not worth the same.
 
 **On the production cluster, on 20 and 21 December**, as a student, with Slurm
 26.11.1 and with the commands still going through a script for the login node (it
@@ -510,6 +518,34 @@ The rest:
 | The head closes when idle, not under a shell that is in use, and opens again with its history | Passes |
 | A workspace that the user is not in; an image that does not exist; a webhook that serves only one of the two containers; a head in another workspace while there are jobs | Each stops with a message that names the reason |
 | From nothing to the end of a first `srun`, images already there | 4 to 6 seconds |
+
+**On PARASOL, on 22 December**, as a student, with the head of two containers, as a pod made
+by hand. Of the faults that a review of use cases found there, the first three are cured, and
+each has tests that failed before:
+
+| Fault | Why | Cure |
+|---|---|---|
+| A typed `srun` or `salloc` never came back when its pod died. It was enough that its program took too much memory | `slurmctld` told only the job's step manager, and that was in the same pod | Only batch jobs have a step manager. Now the command says why and ends with an error, about 2 seconds after the pod |
+| `sbatch --output=/scratch/x` was taken, the file was lost with the pod, and the job was `COMPLETED` | The rules looked at the file only if the job's directory was not in the home | It is refused, with the reason |
+| `scancel -u` or `-n` for an array whose pods were starting left a pod that no job owned, once with a GPU | Slurm's record of the array no longer said which element was the last one | The broker goes by the mark `gang` on that record, too |
+
+What the first cure costs: the steps of a typed `srun` or `salloc` need `slurmctld` when
+they start, and `srun --async`, new in 26.11, needs `salloc --stepmgr`. It also makes
+something quicker: in a `salloc COMMAND`, steps that wait for a CPU now start at once.
+Twelve steps of one second on four CPUs took 130 seconds before, and take 3.5 now.
+
+Everything was tried again with these cures on that day:
+
+| What | Result |
+|---|---|
+| 64 everyday cases (`test/live/check.sh`) | 63 pass. `no_directory` fails as before: the note comes and the job runs in `/tmp`, but the case does not expect the errors that Slurm writes to its output |
+| GPUs in class medium: one; two, one for each task; two pods with one each; none; a class; PyTorch computing on one | All pass, but four cases had to be changed for this class: `nvidia-smi -L` has two lines for each MIG slice, and the PyTorch of the default image does not run on its cards |
+| `slurmctld` killed 100 times during one job of two pods | The job ended `COMPLETED`; no pod lost, no gap in its output |
+| `slurmctld` stopped for 20 seconds under a batch job that starts 40 steps | At most 1 second from one step to the next |
+| 120 submissions of a 3 MB script, `slurmctld` killed 67 times | None wrong |
+| 200 typed `srun`, `slurmctld` killed 62 times | 199 ran once and to the end. One waited for ever, because `slurmctld` was killed when it had just given the job its number (see "Still open") |
+| The pod of a typed `srun`, `srun --pty` or `salloc` deleted while its program ran. PARASOL gives a pod 600 seconds to end | The command says why, still shows what the program writes, and ends with its status. When the pod got only 3 seconds, it ended at once with status 1 |
+| The shell out of memory; `srun` gone, its connection gone, the pod of the head gone | As in the table above |
 
 **On PARASOL, on 23 December**, from a pod of `agt`, with the head as a bare pod. Slurm came from the
 published image 26.11.1-rc1, and the head's own code from the branch, because the code in that image is older.
@@ -566,7 +602,6 @@ run with a stand-in for Kubernetes.
 
 **Not tried yet:** `slurm-mio` on `dsmlp-login` itself; the client taking a pod off the list whose machine does not
 answer, but for a unit test; a head that gives way to another workspace on a real cluster (another image was tried);
-GPUs since the change to two containers;
 submitit and Snakemake since the change; a second user; a course that `agt` is not in;
 jobs and waits of hours; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
 since Lua came in, on PARASOL. The
@@ -628,6 +663,18 @@ From a check of 21 December with Guaranteed pods, without GPUs
 - PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cure chosen: `slurm-mio --reset`.
+- A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
+  pod dies, because a batch job has a step manager. Only a change in Slurm could cure it.
+- A job that got its number less than 10 ms before `slurmctld` was killed is lost: it was
+  not saved yet. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
+- The same for a step of a `salloc` that ended in such a moment: the next `srun` there says
+  only "queued" and waits for ever. `srun --overlap` works, and so does a new `salloc`.
+- The check of `--output` only compares names. It does not see a link that leads to `/tmp`,
+  other spellings such as `//tmp/x`, or what `scontrol update StdOut=` sets later. Nor does
+  it see the files of a typed `srun`. With `%t`, `%n` or `%N` in the name they are written in
+  the pods, so `srun -o /tmp/x-%t` loses them.
+- `sbcast` and `srun --bcast` fail with "Operation not permitted": `slurmd` runs as the user,
+  and may not call `setgroups`. That takes a patch.
 - A job that takes less can overtake one that waits for the quota of the namespace, and so a large job can wait for long.
   To let it wait at the head of the queue would be worse: what fills the quota may be a notebook that stays for days.
 - The user's quota of GPUs is known only to the webhook. So a job that asks for more is refused only when it is tried, and
@@ -724,8 +771,9 @@ there and not under `private/`.
   cgroups.
 - **A listening daemon in each pod.** Until C2 the key, readable only by the user, is the
   only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted.
-- **The head is one more thing that can fail.** Steps go on without it, and jobs are not
-  lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod does.
+- **The head is one more thing that can fail.** The steps of batch jobs go on without it, and
+  jobs are not lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod
+  does.
 - **The shell invites work that belongs into a job.** Its limits are small, and it has
   no GPU.
 - **The API server carries what is typed and shown in the shell**, as it does today for

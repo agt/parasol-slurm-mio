@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (286), a minute
+test/run.sh                                                             # all unit tests (298), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -53,7 +53,7 @@ or `/etc/podinfo/labels` present.
 SETTINGS='.job_limit.pods=2' test/live/cluster.sh TRACK DIR   # a private Slurm from this working copy; prints DIR/run
 DIR/run sbatch ...                                           # any command, as it is typed in the shell of the head
 OTHER_IMAGE=... test/live/check.sh DIR/run [CASE ...]        # everyday cases; gpu_* cases only when named
-test/live/faults.sh DIR TRACK [FAULT ...]                    # export restart headloss sbatch srun gone memory, COUNT (100) times
+test/live/faults.sh DIR TRACK [FAULT ...]                    # export restart steps headloss sbatch srun gone memory, COUNT (100) times
 test/live/remove.sh TRACK
 ```
 
@@ -116,8 +116,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job.
    `BASH_ENV` leads to `job/modules/bash-env.sh`, which defines `module`, `ml` and `conda` for the script (see "module" below).
-7. In a job, and in the shell of a salloc, `srun` talks to the step manager in the job's first pod (`enable_stepmgr`), so
-   steps go on without the head. The other commands wait up to a minute for a new head.
+7. In a batch job `srun` talks to a step manager in the job's first pod, so steps go on without the head. The steps of a
+   typed srun or salloc go through `slurmctld`. The other commands in a job wait up to a minute for a new head.
 8. `head.py` holds the lock `$DATA/lock` (Kubernetes alone cannot ensure one head), puts back missing state files from
    their `.new` or `.old` copies (without `job_state`, slurmctld would delete every batch script), writes `slurm.conf` and
    the rules, copies the job scripts to `$DATA/job/VERSION/`, runs `slurmctld` and restarts it. When nothing has been going
@@ -143,8 +143,9 @@ found is fixed together with the test that shows it.
   calculates nothing itself.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
-  only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
-  decides nothing.
+  only if `scontrol show job ID` says "Invalid job id", or "Job ID_N not found" for one element of an array. A round with
+  a missing answer raises `Away` or `Trouble` and decides nothing. A record that has ended says with its mark `gang` which
+  pods were its own: the record of an array that was cancelled while it waited has no element number any more.
 - **A watch only says that something has changed.** The broker then asks for the Jobs and after them the pods, and decides everything on these two
   whole answers: when a pod dies Kubernetes deletes the others of its gang, and two streams could tell it in the wrong order. After it has written something itself
   it asks again, too (`seen = None`), so every new request that writes needs this. While a watch does not run, it asks in each round. Events may be listed in
@@ -177,6 +178,11 @@ found is fixed together with the test that shows it.
   back by slurmctld, so pods must reach each other directly, and under their own addresses.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
   GPUs until its time is up.
+- **Only batch jobs have a step manager** (`job_submit.lua`; not `enable_stepmgr` in `slurm.conf`, which gives one to every
+  job). If a job has one, `slurmctld` tells nobody else that a pod is lost. If that is the pod of the step manager itself, a
+  typed srun or salloc would wait for ever, and it is enough that its program takes too much memory. Without one the command
+  comes back as soon as its node is down. So when Kubernetes ends a pod and there is time, the broker does not set the node
+  down but cancels the job (`notice`): then the last words of the program still come, and its status.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
   twice. `SAVE_MAX_WAIT=0` and two of the four patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
