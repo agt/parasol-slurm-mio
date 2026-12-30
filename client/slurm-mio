@@ -6,6 +6,7 @@
 #   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
 #   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
 #                                 the last job has ended and the last shell was left
+#   slurm-mio --quota             show your quota, and the most that a job can get
 #   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
 #   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
 #                                 If your Slurm runs with another workspace or image, it closes and starts again,
@@ -40,12 +41,13 @@ say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
 k() { kubectl -n "$NAMESPACE" "$@"; }
 
-workspace="" image="" stop="" chosen=""
+workspace="" image="" stop="" quota="" chosen=""
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -w|--workspace) workspace=${2:?a name has to follow $1} chosen=1; shift ;;
         -i|--image)     image=${2:?a name has to follow $1}; shift ;;
         --stop)         stop=1 ;;
+        --quota)        quota=1 ;;
         --)             shift; break ;;
         -h|--help)      sed -n '5,/^#$/s/^#   //p' "$0"; exit ;;
         *)              die "there is no option $1. See $name --help" ;;
@@ -264,4 +266,17 @@ if [[ -n $stop ]]; then
 fi
 
 start
+if [[ -n $quota ]]; then
+    # The controller knows how it is calculated. Its environment has the settings, so this runs with the same. An older image has no such module
+    k exec -c slurmctld "$pod" -- /bin/bash -c '
+        for p in "$1"/[0-9]*; do
+            { mapfile -d "" -t words < "$p/cmdline" && [[ "${words[*]}" == *"-m slurm_mio.head" ]] && mapfile -d "" -t env < "$p/environ"; } 2> /dev/null || continue
+            env -i "${env[@]}" python3 -c "import slurm_mio.limits" 2> /dev/null || break
+            exec env -i "${env[@]}" python3 -m slurm_mio.limits
+        done
+        exit 75' quota "$PROC"
+    rc=$?
+    (( rc != 75 )) || die "your Slurm is older than this command, and does not know --quota. Close it with: $name --stop. Then try again"
+    exit $rc
+fi
 run_while_here "${@:-bash}"

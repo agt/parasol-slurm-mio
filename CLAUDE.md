@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (208), a minute
+test/run.sh                                                             # all unit tests (230), a minute
 test/run.sh test_rules test_prolog test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -102,7 +102,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    (`conf.py`).
 5. The broker is a thread in `head.py` and makes one `round()` every one or two seconds. It asks Kubernetes for its lists only when
    the watches of Jobs and pods (`kube.Watch`) have heard of a change, or after `LOOK_EVERY`, and one list of Events says for all gangs why they have no pods (`refused`). It takes eligible jobs in strict
-   order of priority (a smaller job does not overtake one that waits for room), sizes each with `shape.py`, and creates a
+   order of priority (a smaller job does not overtake one that waits for room within `user_limit`), sizes each with `shape.py`, refuses what can never fit (`quota.py`), and creates a
    gang from `pods.py`, named `slurm-SID-tSERIAL`. Each pod runs `node-entry.sh`: a dynamic slurmd named `GANG-INDEX`,
    with the gang's name as a feature. When all pods have registered, the broker moves the job to partition `pods`, with
    that feature as its constraint. When the job has ended, the gang and its nodes are deleted. The pods are Guaranteed
@@ -134,6 +134,12 @@ found is fixed together with the test that shows it.
   where the old one stopped.
 - **A job that cannot start is held only if nobody waits for it.** A typed `srun` or `salloc` (`batch_flag` is false) prints nothing about a hold and would wait
   for ever, so `hold()` in `broker.py` sends it the reason (`scontrol notify`) and cancels the job.
+- **A quota that is used up is never the job's fault.** The gang is given back without counting as a failure, and `quota.Backoff` says when to try again: later each
+  time, and soon after a job of ours has ended. One job tries for all that take as much of everything; one that takes less of something may overtake, because what
+  fills the quota may be a pod that is not ours and stays. Only a gang with a reservation stays, or it would lose its lease. All this is only in memory: a new head just tries.
+- **A job is refused for the quota only if it could not fit beside the head alone** (`never_fits()`), by the ResourceQuotas (requests and limits) and the
+  LimitRanges, and only on an answer that is fresh. If they cannot be read, Kubernetes decides. `limits.py` shows the same to the user (`slurm-mio --quota`); it asks these functions and
+  calculates nothing itself.
 - **Pods are deleted only on evidence that their job has ended**, never because a job is missing from an answer: a
   `slurmctld` that is starting can answer "no jobs" without an error. A missing job counts only after `UNKNOWN_WAIT`, and
   only if `scontrol show job ID` says "Invalid job id". A round with a missing answer raises `Away` or `Trouble` and
@@ -182,7 +188,8 @@ found is fixed together with the test that shows it.
 - `head.py` finds `job/` at `../../` from the package, and `Dockerfile.head` copies the same layout to `/opt/slurm-mio/`.
   Keep the layout.
 - `client/` is installed on its own, and may be older or newer than the controller's image. What they share is the
-  manifest: the names of the variables there, `/run/slurmctld/in-use`, and `/run/slurmctld/conf`.
+  manifest: the names of the variables there, `/run/slurmctld/in-use`, and `/run/slurmctld/conf`. `--quota` also runs `slurm_mio.limits` in the controller's
+  container, with the environment of the process `slurm_mio.head`, and says so if the image does not have it.
 
 ## Paths and files
 
@@ -224,7 +231,7 @@ found is fixed together with the test that shows it.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_kube.py` tests the watches, with a small server in the file.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
-  on a clock of its own: `rounds(count, seconds)`. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
+  on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
   `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.

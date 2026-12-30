@@ -112,7 +112,7 @@ elif args[0] == "wait":
     sys.exit(0 if "--for=delete" in args else 1)
 elif args[0] == "exec":
     at = args.index("--")
-    assert args[at - 3:at] == ["-c", "shell", "head-1"], args
+    assert args[at - 3:at] == ["-c", "slurmctld" if "quota" in args[at:] else "shell", "head-1"], args
     command = args[at + 1:]
     if command[0].endswith("/initenv-createhomedir.sh"):
         command = command[1:] if not read("initenv-stays") else ["/bin/bash", "-c", '"$@"; exit $?', *command]

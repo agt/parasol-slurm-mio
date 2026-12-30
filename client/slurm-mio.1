@@ -14,6 +14,8 @@ slurm-mio \- open a shell in your own small Slurm on PARASOL
 .br
 .B slurm-mio \-\-stop
 .br
+.B slurm-mio \-\-quota
+.br
 .B slurm-mio \-\-help
 .SH DESCRIPTION
 .B slurm-mio
@@ -68,6 +70,12 @@ The container image of the shell, and of the jobs that name no other.
 Close your Slurm.
 This is refused if it has jobs.
 Shells that are open there end.
+.TP
+.B \-\-quota
+Show your quota of CPUs and memory, what all your pods take of it now, and the most that a job can get.
+It starts your Slurm if that does not run.
+A job that asks for more than that is refused.
+One that only has to wait until something else of yours has ended is tried again by itself.
 .TP
 .B \-\-
 End of the options.

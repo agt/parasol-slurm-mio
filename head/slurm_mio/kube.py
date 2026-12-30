@@ -98,6 +98,8 @@ class Kube:
         self.jobs = f"/apis/batch/v1/namespaces/{namespace}/jobs"
         self.pods = f"/api/v1/namespaces/{namespace}/pods"
         self.events = f"/api/v1/namespaces/{namespace}/events"
+        self.quotas = f"/api/v1/namespaces/{namespace}/resourcequotas"
+        self.ranges = f"/api/v1/namespaces/{namespace}/limitranges"
 
     def request(self, method, path, body=None):
         """Returns (HTTP status, answer). Raises Trouble if there is none."""
@@ -137,10 +139,15 @@ class Kube:
         return any([w.changed() for w in self.watches[labels]])         # a list, because each of them has to be asked
 
     def refusals(self):
-        """What Kubernetes last said of each Job whose pods it could not make, by the Job's name."""
+        """What Kubernetes last said of each Job whose pods it could not make, by the Job's uid. Not by its name: an event stays for an hour,
+        and a Slurm that has lost its state gives the same names again."""
         found = self.list(self.events, fieldSelector="involvedObject.kind=Job,reason=FailedCreate")
         found.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")
-        return {e["involvedObject"]["name"]: e.get("message") or "" for e in found}
+        return {e["involvedObject"].get("uid"): e.get("message") or "" for e in found}
+
+    def limits(self, head):
+        """What the user may have, and what the pod with these labels, the head's, takes of it: ResourceQuotas, LimitRanges, pods."""
+        return self.list(self.quotas), self.list(self.ranges), self.list_pods(head)
 
     def notices(self):
         """What the controller of the reservations last said of each Job, by the Job's uid: its short reason, and the text."""
@@ -151,9 +158,9 @@ class Kube:
     def create_job(self, manifest):
         """Returns "" or the reason why Kubernetes refuses it for good."""
         status, answer = self.request("POST", self.jobs, manifest)
-        if status in (201, 409):                                # 409: made before a crash, and used now
+        if status == 201 or status == 409 and answer.get("reason") == "AlreadyExists":          # made before a crash, and used now
             return ""
-        if status == 429 or status >= 500:
+        if status in (409, 429) or status >= 500:               # 409: several at once changed what a quota has counted
             raise Trouble(f"creating {manifest['metadata']['name']}: {status} {answer.get('message')}")
         return answer.get("message") or f"HTTP status {status}"
 
