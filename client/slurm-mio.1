@@ -163,6 +163,74 @@ If such a job has to wait for more than some seconds, the terminal says what for
 It also says when the time of the job is nearly up.
 A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
+.SH JOBS THAT WAIT FOR OTHERS
+With
+.B \-\-dependency=afterok:ID
+a job waits until another one has succeeded.
+If that one fails, the job could never start, so it is cancelled.
+.B squeue \-t all
+shows it as cancelled, with the reason
+.IR DependencyNeverSatisfied .
+A job with
+.B \-\-kill\-on\-invalid\-dep=no
+stays in the queue instead, until you cancel it.
+.PP
+To run the other job again, submit it anew, and those that wait for it, too.
+.B scontrol requeue
+does not bring back what has been cancelled.
+.SH SEVERAL GPUS
+In the GPU classes
+.B xsmall
+and
+.B medium
+a GPU can be a slice of a larger one (NVIDIA calls this MIG).
+A CUDA program uses only one slice, however many the job has, and slices cannot reach each other directly.
+So ask for one GPU there.
+For a program that uses several GPUs, take a class with whole ones:
+.PP
+.in +4n
+.EX
+sbatch \-p large \-\-gpus=2 train.sh
+.EE
+.in
+.SH THREADS
+A pod shows all cores of its machine, not only those of the job.
+So that programs do not start a thread for each of them,
+.B OMP_NUM_THREADS
+is set to the number of CPUs that a task has, and so are
+.BR PYTHON_CPU_COUNT ,
+.B NUMBA_NUM_THREADS
+and
+.BR TF_NUM_INTRAOP_THREADS .
+Set them yourself, in the shell or in the script, if you want another number.
+.PP
+Python 3.12 and older do not read any of them for
+.BR multiprocessing .
+Give the number there yourself:
+.PP
+.in +4n
+.EX
+Pool(int(os.environ["OMP_NUM_THREADS"]))
+.EE
+.in
+.PP
+Without
+.B \-c
+the script of a job may use all CPUs of the job, and each task that
+.B srun
+starts gets its part.
+.B mpirun
+does not divide them.
+If you use it, say yourself how many threads each process may have, with
+.B \-c
+or with
+.BR OMP_NUM_THREADS :
+.PP
+.in +4n
+.EX
+sbatch \-n 8 \-c 1 job.sh
+.EE
+.in
 .SH MODULES
 Scripts from other clusters often have lines such as
 .BR "module load cuda/11.8" .

@@ -33,6 +33,7 @@ LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED", "STOPPED
 BAD_NODE = {"DOWN", "DRAIN", "INVALID_REG", "INVAL"}
 OURS = ("image", "class", "prio", "share", "resv", "untimed", "signal")      # stored by job_submit.lua when the job was submitted; they stay
 
+OOM = "Out of memory"   # how last_words() begins then
 TRIES = 3               # gangs that may fail before the job is held
 ADMISSIONS = 5          # times that the reservation system may let a gang in without all its pods getting a place
 # Seconds
@@ -75,7 +76,8 @@ def last_words(pod):
             return f"Pod {index_of(pod)} could not be made ready: {c['name']} ended with {failed.get('reason')}, exit code {failed['exitCode']}{message and ': ' + message}"
     why = pod["status"].get("reason") or ended.get("reason") or "unknown reason"
     if why == "OOMKilled":
-        return f"Out of memory: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}. Ask for more with --mem"
+        # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart
+        return f"{OOM}: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}, or its machine had none left. If it was the job, ask for more with --mem"
     message = " ".join((pod["status"].get("message") or ended.get("message") or "").split())[-300:]
     return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')}{message and ': ' + message}"
 
@@ -84,10 +86,13 @@ def marks_of(job):
     return dict(re.findall(r"(\w+)=(.*?)(?= \w+=|$)", job["extra"] or ""))
 
 
-def marks_text(job, gang, serial, bad, features):
-    """The Extra field: "rq" is whether it was submitted with --requeue, "user" its own --constraint."""
+def marks_text(job, gang, serial, bad, features, oom=None):
+    """The Extra field: "rq" is whether it was submitted with --requeue, "user" its own --constraint, "oom" the gang that ran out of memory."""
     old = marks_of(job)
+    oom = old.get("oom", "") if oom is None else oom
     new = {k: old[k] for k in OURS if old.get(k)}
+    if oom:
+        new["oom"] = oom
     new.update(gang=gang, serial=serial, bad=bad, restart=job["restart_cnt"], rq=old.get("rq", int(job["requeue"])), user=features)
     return "extra=" + " ".join(f"{k}={v}" for k, v in new.items())
 
@@ -346,12 +351,19 @@ class Broker:
             self.last_call(job, sid)
         leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
-            text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
-            if manifest and galends.asleep(manifest) and not text.startswith("Out of memory"):
+            text = next((t for _, t in down if t.startswith(OOM)), down[0][1])
+            if manifest and galends.asleep(manifest) and not text.startswith(OOM):
                 text = self.stopped(manifest)
-            hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
+            hopeless, more = "DeadlineExceeded" in text, []                         # it would end the same way again and again
+            if text.startswith(OOM) and job["requeue"] and job["batch_flag"]:       # Slurm never runs a typed command again
+                if self.oom_before(job, gang):
+                    hopeless, text = True, text + ". This was the second time, so it does not run again"
+                else:                                       # perhaps it was the machine
+                    marks = marks_of(job)
+                    more = [marks_text(job, gang, marks.get("serial", 0), marks.get("bad", 0), marks.get("user", ""), oom=gang)]
+                    text += ". It runs once more, because of --requeue"
             self.log(f"job {sid}: {text}")
-            self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
+            self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []), *more)
             self.tell(job, sid, text)
             for node, t in down:
                 self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
@@ -359,6 +371,10 @@ class Broker:
             self.notice(job, sid, gang, leaving, manifest)
         elif manifest and galends.mode(manifest) and "RUNNING" in job["job_state"]:
             self.at_risk(job, sid, gang, mine.values())
+
+    def oom_before(self, job, gang):
+        """Whether an earlier run of this job ran out of memory, too. The mark names the gang, so that one run does not count twice."""
+        return marks_of(job).get("oom", gang) != gang
 
     def at_risk(self, job, sid, gang, pods):
         """A job that has run longer than it was promised may be stopped to make room for a booking.
@@ -462,7 +478,7 @@ class Broker:
             mine = {} if asleep else {i: p for i, p in mine.items() if not p["metadata"].get("deletionTimestamp")}
         have = [f"{gang}-{i}" for i in range(shape.pods) if f"{gang}-{i}" in self.nodes and (not ours or i in mine and phase(mine[i]) == "Running")]
         dead = [p for p in mine.values() if phase(p) in ("Failed", "Succeeded")]
-        oom = next((t for t in map(last_words, dead) if t.startswith("Out of memory")), "")
+        oom = next((t for t in map(last_words, dead) if t.startswith(OOM)), "")
         broken = [n for n in have if set(self.nodes[n]["state"]) & BAD_NODE]
         if len(mine) == shape.pods:
             self.backoff.got_its_pods(gang)
@@ -480,7 +496,9 @@ class Broker:
         full = quota.is_full(text)                              # that is never the job's fault, and passes
         no_image = self.lasting("no image " + gang, ours and text.startswith("Waiting for the image"))
         if int(marks.get("restart", job["restart_cnt"])) != job["restart_cnt"]:
-            why, final, text = f"requeued. {job['admin_comment']}".strip(), bool(oom), oom
+            final, text = bool(oom) and self.oom_before(job, gang), oom
+            # Slurm may have seen it before us, and then the comment does not say it yet
+            why = f"requeued. {oom + '. It runs once more' if oom and not job['admin_comment'].startswith(OOM) else job['admin_comment']}".strip()
         elif moved and job["state_reason"] == "BadConstraints":
             why, fault = "the pods do not fit the job", True
         elif job["hold"]:
@@ -535,7 +553,8 @@ class Broker:
         self.log(f"job {sid}: {why}; back to the queue")
         requeue = marks.get("rq", str(int(job["requeue"])))
         if self.update(f"jobid={sid}", "partition=batch", f"features={marks.get('user', '')}", f"requeue={requeue}",
-                       marks_text(job, "-", int(marks.get("serial", 0)), 0 if give_up or final else bad, marks.get("user", "")), f"admincomment={why[0].upper() + why[1:]}"):
+                       marks_text(job, "-", int(marks.get("serial", 0)), 0 if give_up or final else bad, marks.get("user", ""),
+                                  oom="" if give_up or final else gang if oom and why.startswith("requeued") else None), f"admincomment={why[0].upper() + why[1:]}"):
             return                                              # it has started, or is gone: the next round sees it
         self.live.discard(gang)
         if manifest:

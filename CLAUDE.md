@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (315), a minute
+test/run.sh                                                             # all unit tests (323), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -116,7 +116,8 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,
-   and hides the pod's GPUs from CUDA in a step that has none.
+   and hides the pod's GPUs from CUDA in a step that has none. It sets `OMP_NUM_THREADS`, `PYTHON_CPU_COUNT`,
+   `NUMBA_NUM_THREADS` and `TF_NUM_INTRAOP_THREADS` to the CPUs of the task, each unless the user or the image has set it.
    `BASH_ENV` leads to `job/modules/bash-env.sh`, which defines `module`, `ml` and `conda` for the script (see "module" below).
 7. In a batch job `srun` talks to a step manager in the job's first pod, so steps go on without the head. The steps of a
    typed srun or salloc go through `slurmctld`. The other commands in a job wait up to a minute for a new head.
@@ -131,7 +132,7 @@ Much of the design is there to cure the faults in `docs/plan.md`, and these poin
 found is fixed together with the test that shows it.
 
 - **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv untimed signal` from
-  `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later; `signal`: what `--signal` or `SBATCH_SIGNAL` said, as a number, with `B:` before it if only the script gets it), then `gang serial bad restart rq user` from the broker, and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
+  `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later; `signal`: what `--signal` or `SBATCH_SIGNAL` said, as a number, with `B:` before it if only the script gets it), then `gang serial bad restart rq user` from the broker, `oom`, the gang that ran out of memory first (with `--requeue` a job gets one more run after that), and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on
   where the old one stopped.
@@ -278,7 +279,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 
 - PARASOL is the platform. Lower-case `dsmlp` stays where it names the platform's own labels, files, mounts and hosts
   (`dsmlp/course`, `dsmlp/user`, `dsmlp-login`, `~/.dsmlp`). This project's own variables are `SLURM_MIO_*` inside it,
-  and `PARASOL_*` where a job sees them (`PARASOL_IMAGE`, `PARASOL_IN_JOB`).
+  and `PARASOL_*` where a job sees them (`PARASOL_IMAGE`, `PARASOL_IN_JOB`, `PARASOL_THREADS`).
 - No Service with an address may have a name that begins with `slurm`: Kubernetes puts variables named after it into the
   user's other pods, and Slurm takes every variable that begins with `SLURM` into each job, whatever `--export` says.
   So the Service is `svc-CLUSTER` (`SVC_SLURM_MIO_SERVICE_HOST`, ...), and the manifest tells the head that name in

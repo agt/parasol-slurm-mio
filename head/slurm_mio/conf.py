@@ -39,6 +39,8 @@ def slurm_conf(cluster, settings):
         "JobCompType=jobcomp/filetxt",
         f"JobCompLoc={data}/jobcomp.txt",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
+        # A job whose dependency can never be met is cancelled, unless it has --kill-on-invalid-dep=no. It would wait for ever, and the head with it
+        "DependencyParameters=kill_invalid_depend",
         "LaunchParameters=use_interactive_step",
         # The shell of a salloc. salloc starts it through /bin/sh, and dash takes the functions of bash out of the environment. So a bash in the pod
         # reads BASH_ENV first, which gives it "module" and "conda" (job/modules), and then becomes the user's shell
