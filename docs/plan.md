@@ -40,7 +40,7 @@ add-on scheduler or controller.
 Adam decided this before there were two containers. Here is what still counts. Where the
 words had to change because of the two containers, it says so.
 
-**To be built.** All belongs to C1, except the NetworkPolicy. The two cures in `TaskProlog` are built since 29 December, and nothing else yet.
+**To be built.** All belongs to C1, except the NetworkPolicy. The two cures in `TaskProlog` are built since 29 December, and nothing else in this table yet.
 
 | Question | Decision |
 |---|---|
@@ -288,6 +288,20 @@ What follows from it, or was added:
 - `source $(conda info --base)/etc/profile.d/conda.sh` says that there is no such file with `micromamba`, and the script goes on, unless it has `set -e`.
 
 It has been tried with the files of the new default image, and since 29 December its cases of `test/live/check.sh` pass on PARASOL.
+
+**Out of memory, and the number of threads** (asked for by Adam; the details were chosen while building):
+
+| Question | Decision |
+|---|---|
+| Whose fault it is when a pod ends as `OOMKilled` | Nobody can tell: Kubernetes says the same when the job goes over its limit and when the whole machine has no memory left. The message names both, and `--mem` only for the first |
+| A job with `--requeue` | It runs once more. If it runs out of memory again, it ends, with a message that says so. Losses of another kind in between do not count. The mark `oom` in the job's Extra field names the gang that ran out first, so a new head knows it, too |
+| How many threads a program starts (D16) | `OMP_NUM_THREADS` is the number of CPUs of the task: what `-c` says. Without `-c` a job's script has all CPUs of its pod, and each task of a step an equal part of the step's. Before, a program saw all cores of the machine and started a thread for each |
+| Who has set it already | The user, in the shell or the script, or the image: that stays. `PARASOL_THREADS` has our number, so that a step can tell it from theirs. Only a script that sets by hand the very number that we had set is not told apart |
+| `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and the like | Not set. These libraries read `OMP_NUM_THREADS`, too, and their own variable would go before it when a script changes it |
+
+A script with `-n 8` that calls `mpirun` and not `srun` has 8 threads for each of its 8 processes, if these use OpenMP. `-c 1`, or
+`OMP_NUM_THREADS=1` in the script, cures it. The other way round, a plain `python` in a job with `-n 8` would have had one thread.
+Both changes have unit tests, and the cases `memory_requeue` and `threads` in `test/live/check.sh`, which have not been run on PARASOL yet.
 
 ## What this changes
 
@@ -727,10 +741,6 @@ From a check of 21 December with Guaranteed pods, without GPUs
   `slurm-mio --quota` does not show it.
 - At its time limit a typed `srun` also prints "--task-epilog failed status=15", because Slurm ends our
   `TaskEpilog` together with the program. It does no harm.
-- A pod whose machine ran out of memory most likely ends as `OOMKilled`, as when the job
-  goes over its own limit. The broker then tells the user to ask for more `--mem`, and sets
-  `requeue=0`, so a job submitted with `--requeue` is not run again. The message has to
-  allow for both causes, and such a job should get at least one more run.
 
 ## Checks before a release
 

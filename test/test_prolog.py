@@ -116,12 +116,40 @@ class Prolog(unittest.TestCase):
         env = self.job({**SHELL, "PATH": "/set/by/script:/usr/bin:/bin", "NVIDIA_VISIBLE_DEVICES": "0", "PARASOL_IN_JOB": "7"})
         self.assertEqual((env["PATH"], env["NVIDIA_VISIBLE_DEVICES"]), ("/set/by/script:/usr/bin:/bin", "0"))
 
+    def threads(self, given=SHELL, pod=POD, **slurm):
+        return self.job(given, pod, **{"SLURM_CPUS_ON_NODE": "8", "SLURM_GTIDS": "0", **slurm}).get("OMP_NUM_THREADS")
+
+    def test_the_number_of_threads(self):
+        """A pod shows all cores of its machine, and a program would start a thread for each."""
+        inner = {**SHELL, "PARASOL_IN_JOB": "7"}
+        for given in SHELL, {}, inner:
+            for slurm, number in (({}, "8"), ({"SLURM_CPUS_PER_TASK": "2"}, "2"), ({"SLURM_GTIDS": "4,5,6,7"}, "2"), ({"SLURM_GTIDS": "0,1,2"}, "2"), ({"SLURM_GTIDS": ",".join(map(str, range(20)))}, "1")):
+                with self.subTest(given=given, slurm=slurm):
+                    self.assertEqual(self.threads(given, **slurm), number)
+
+    def test_a_number_of_threads_that_is_set(self):
+        """By the user in the shell or the script, or by the image."""
+        self.assertEqual(self.threads({**SHELL, "OMP_NUM_THREADS": "3"}), "3")
+        self.assertEqual(self.threads({"OMP_NUM_THREADS": "3"}), "3")
+        for image in "nb", "other":
+            for given in SHELL, {}:
+                with self.subTest(image=image, given=given):
+                    self.assertEqual(self.threads({**given, **({"OMP_NUM_THREADS": "1"} if given and image == "nb" else {})}, {**POD, "PARASOL_IMAGE": image, "OMP_NUM_THREADS": "1"}), "1")
+
+    def test_the_threads_of_a_step(self):
+        """It has what the script has. If that is ours, each task gets its own part, and if it is the user's, it stays."""
+        script = self.job(SHELL, SLURM_CPUS_ON_NODE="8", SLURM_GTIDS="0")
+        self.assertEqual((script["OMP_NUM_THREADS"], script["PARASOL_THREADS"]), ("8", "8"))
+        self.assertEqual(self.threads(script, SLURM_GTIDS="0,1,2,3"), "2")
+        self.assertEqual(self.threads({**script, "OMP_NUM_THREADS": "5"}, SLURM_GTIDS="0,1,2,3"), "5")
+        self.assertEqual(self.threads(script, SLURM_JOB_ID="8", SLURM_CPUS_ON_NODE="4"), "4")       # another job, submitted by the script
+
     def test_a_job_from_another_job(self):
         env = self.job({**SHELL, "PARASOL_IN_JOB": "6", "NVIDIA_VISIBLE_DEVICES": "0"})
         self.assertEqual((env["PARASOL_IN_JOB"], env["NVIDIA_VISIBLE_DEVICES"]), ("7", "void"))
 
     def test_names_that_the_script_uses_itself(self):
-        mine = {n: "mine" for n in ("v", "x", "i", "all", "same", "pod", "given", "pair", "hosts", "missing", "node", "me")}
+        mine = {n: "mine" for n in ("v", "x", "i", "all", "same", "pod", "given", "pair", "hosts", "missing", "node", "me", "tasks", "cpus")}
         self.assertEqual({k: v for k, v in self.job({**SHELL, **mine}).items() if k in mine}, mine)
 
 

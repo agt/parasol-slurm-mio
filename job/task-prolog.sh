@@ -12,6 +12,8 @@
 #   the rest. PARASOL_IMAGE, which every pod sets, tells whether all have come;
 # - of --gpus=MODEL:2 and the like only the number is left.
 # In a step without GPUs CUDA sees none.
+# OMP_NUM_THREADS is the number of CPUs, unless it is set: a pod shows all cores of
+# its machine, and a program would start a thread for each of them.
 
 # The addresses of the job's nodes, from slurmctld, which has them from their registration
 if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
@@ -25,7 +27,19 @@ fi
 # From a step with --gres=none Slurm only takes CUDA_VISIBLE_DEVICES away, and then CUDA sees all GPUs of the pod. When it is empty CUDA sees none
 no_gpus=""
 [[ -n ${CUDA_VISIBLE_DEVICES+set} || $(< /tmp/slurm/conf/gres.conf) != *Name=gpu* ]] || { no_gpus=1; echo "export CUDA_VISIBLE_DEVICES="; }
-[[ ${PARASOL_IN_JOB:-} != "$SLURM_JOB_ID" ]] || exit 0      # a step of the job's script: leave alone what the script set. Another number has come from the job that submitted this one
+# The CPUs of one task: what -c says, or an equal part of what the step has here. The job's script is one task, so without -c it has them all.
+# PARASOL_THREADS tells our number from one that somebody has set: a step has fewer CPUs for each task than the script, and gets a number of its own.
+# Not MKL_NUM_THREADS and the like as well: MKL, OpenBLAS and NumExpr read this one, too, and their own would go before what the user says here
+threads() {
+    local tasks=${SLURM_GTIDS//[^,]/} cpus=${SLURM_CPUS_PER_TASK:-}       # SLURM_GTIDS: the numbers of the tasks on this node, such as 0,1,2
+    [[ -z ${OMP_NUM_THREADS:-} || $OMP_NUM_THREADS == "${PARASOL_THREADS:-}" ]] || return
+    [[ $cpus == [1-9]*([0-9]) ]] || cpus=$(( ${SLURM_CPUS_ON_NODE:-0} / (${#tasks} + 1) ))
+    [[ -n ${SLURM_CPUS_ON_NODE:-} ]] || return
+    (( cpus > 0 )) || cpus=1
+    echo "export OMP_NUM_THREADS=$cpus"
+    echo "export PARASOL_THREADS=$cpus"
+}
+[[ ${PARASOL_IN_JOB:-} != "$SLURM_JOB_ID" ]] || { threads; exit 0; }      # a step of the job's script: leave alone what the script set. Another number has come from the job that submitted this one
 echo "export PARASOL_IN_JOB=$SLURM_JOB_ID"
 
 # With a hosts file nss_wrapper hides all other names from gethostbyname, which older programs use. So the job gets none, and waits here until
@@ -74,6 +88,7 @@ for v in "${!pod[@]}"; do
         echo "export $v=${pod[$v]}"
     fi
 done
+[[ -n ${pod[OMP_NUM_THREADS]:-} ]] || threads                      # the image may set it, too
 [[ -z $all && -n ${given[TMPDIR]:-} ]] || echo "export TMPDIR=/tmp"
 echo "export PARASOL_IMAGE=${pod[PARASOL_IMAGE]}"
 exit 0
