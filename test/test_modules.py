@@ -1,5 +1,6 @@
 """"module" and "conda" in the shell and in jobs: job/modules, with images that are made up here. Each script runs as slurmd starts it,
 with BASH_ENV."""
+import json
 import os
 import re
 import shutil
@@ -221,6 +222,31 @@ class Shells(Pod):
         self.write("work/x", "module load cmake; echo $LOADEDMODULES")
         r = subprocess.run(["/bin/bash", "-pc", f'. {self.dir}/run/shell.sh; module load gcc; echo "$PATH|$LOADEDMODULES"; exec bash {self.dir}/work/x'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertEqual((r.stdout, r.stderr), (f"/usr/bin:/bin:{self.modules}/bin|gcc\nfrom the image\ngcc:cmake\n", ""))
+
+    def test_the_shell_of_the_head_over_ssh(self):
+        """launch.sh -H gives its sessions the environment of the container's first process, as lines. So that one has all that client/slurm-mio
+        gives to a session: a job gets it, too. What the image wants to be read counts there, but brings no functions, which have several lines."""
+        with open(HERE + "/../client/head.json") as f:
+            pod = next(i for i in json.load(f)["items"] if i["kind"] == "Pod")
+        os.rename(self.modules, self.dir + "/run")
+        os.makedirs(self.dir + "/prefix/bin")
+        self.write("prefix/bin/sbatch", "#!/bin/bash\n", 0o755)
+        self.write("home/image-env", "echo from the image; f() { :; }; export -f f")
+        self.write("bin/initenv", '#!/bin/bash\nexport FROM_INITENV=1\nexec "$@"\n', 0o755)
+        self.write("bin/tini", '#!/bin/bash -p\n[[ $1 == -- ]] && exec env -0\n', 0o755)
+        places = {"/opt/k8s-support/bin/initenv-createhomedir.sh": "/bin/initenv", "/opt/k8s-support/bin/tini": "/bin/tini", "/run/slurmctld/modules": "/run", "/tmp/slurm": "/slurm", "@SLURM@": "/prefix"}
+        command = next(c["command"] for c in pod["spec"]["containers"] if c["name"] == "shell")
+        for place, here in places.items():
+            command = [word.replace(place, self.dir + here) for word in command]
+        image = {"PATH": "/usr/bin:/bin", "HOME": self.dir + "/home", "PARASOL_IMAGE": "this:1", "BASH_ENV": self.dir + "/home/image-env"}
+        r = subprocess.run(command, env=image, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stderr, "")
+        self.assertNotIn("\n", r.stdout)
+        env = dict(pair.split("=", 1) for pair in r.stdout.split("\0") if pair)
+        self.assertEqual((env["PATH"], env.get("FROM_INITENV")), (f"{self.dir}/prefix/bin:/usr/bin:/bin:{self.modules}/bin", "1"))
+        self.write("work/x", "#!/bin/bash\nmodule load gcc; echo $LOADEDMODULES; type -P sbatch", 0o755)
+        r = subprocess.run([self.dir + "/work/x"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.stdout, r.stderr), (f"from the image\ngcc\n{self.dir}/prefix/bin/sbatch\n", ""))
 
 
 class Conda(Pod):

@@ -236,7 +236,8 @@ tell_site() {
 run() {
     local streams=(-i) term=""
     [[ -t 0 && -t 1 ]] && streams=(-i -t) term=${TERM:-dumb}
-    # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew
+    # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew.
+    # head.json gives the same PATH and the same "module" to sessions over SSH
     exec kubectl -n "$NAMESPACE" exec "${streams[@]}" -c shell "$pod" -- /opt/k8s-support/bin/initenv-createhomedir.sh /bin/bash -c \
         'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; [[ ! -r $5/shell.sh ]] || . "$5/shell.sh"; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 5; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$MODULES" "$@"
 }
