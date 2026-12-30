@@ -22,6 +22,7 @@ import time
 
 from . import galends
 from . import pods as podlib
+from . import quota
 from . import shape as shapes
 from . import slurm
 from .kube import Trouble
@@ -40,8 +41,13 @@ MUTE = 60               # for running pods to register
 REFUSED_WAIT = 15       # before a refusal by Kubernetes is final
 GONE_WAIT = 2           # for a pod to be missing before it counts as lost
 UNKNOWN_WAIT = 180      # for a job to be unknown to Slurm before its pods are deleted
+LAST_WORDS = 15         # that a pod must have left for the tasks of a typed command to end: KillWait and a little more. If they are cut off, srun says 0
 NOTICES_EVERY = 15      # between two looks at what the reservation system says
 REFUSALS_EVERY = 10     # between two looks at why Kubernetes makes no pods
+LIMITS_EVERY = 300      # between two looks at the user's quota and limits. Before a job is refused for them they are read again
+PATIENCE = 10           # that a typed srun or salloc has to wait for the same reason before it is told
+PATIENCE_PODS = 30      # the same while its pods just start: mostly they are ready before that
+LAST_CALL = 300         # before its time is up a typed command is told, or when a fifth of a short time is left
 LOOK_EVERY = 60         # between two looks at Kubernetes while nothing changes there
 
 
@@ -124,8 +130,11 @@ class Broker:
         self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
         self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
+        self.reasons = {}                                       # why typed commands wait: the reason of now, since when, and which ones they have been told
         self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
         self.refusals, self.refusals_at = {}, 0                 # why Kubernetes makes no pods, for all gangs
+        self.backoff = quota.Backoff(now)                       # when to ask again after a quota was used up
+        self.limits, self.limits_at, self.limits_trouble = None, 0, ""         # the quota and the limits of the namespace, and the head's pod. None: not known
         self.seen, self.looked_at = None, 0                     # the last answer of Kubernetes, and when it was asked. None: ask again, whatever the watches say
         self.nothing_there = False                              # whether the last round found nothing of ours there
         self.alive = None                                       # for head.py: how much there is besides the jobs. None: not known yet
@@ -155,9 +164,26 @@ class Broker:
         self.log(f"job {sid}: {text}")
 
     def tell(self, job, sid, text):
-        """On the terminal of a typed srun or salloc."""
+        """On the terminal of a typed srun or salloc. Of a pod that is lost, Slurm itself says only "Node failure" there."""
         if not job["batch_flag"]:
-            self.slurm.command("notify", sid, text)
+            # While the shell of a salloc runs, its terminal is in raw mode: a new line alone, which salloc writes, does not go back to the left side
+            raw = re.match(r"(\S*/)?salloc(\s|$)", job["submit_line"] or "")
+            self.slurm.command("notify", sid, text + ("\r" if raw else ""))
+
+    def waits(self, job, sid, text):
+        """Why a job waits. squeue shows it. But whoever has typed srun or salloc sees only that nothing happens, so it comes on the terminal, too:
+        each reason once, whatever its numbers do, and only when it lasts."""
+        self.say(sid, job, text)
+        if job["batch_flag"]:
+            return
+        reason = re.sub(r"\d+", "", text.split(":")[0])
+        last, since, told = self.reasons.get(sid, (None, 0, ()))
+        if reason != last:
+            since = self.now()
+        if reason and reason not in told and self.now() - since >= (PATIENCE_PODS if reason == "Pods starting" else PATIENCE):
+            self.tell(job, sid, re.sub(r"\. Next try at .*", "", text))         # it comes only once, and would soon be out of date
+            told += (reason,)
+        self.reasons[sid] = reason, since, told
 
     def hold(self, job, sid, text):
         """This job does not start as it is. A typed srun or salloc has somebody waiting before it who would see nothing: it ends, and says why."""
@@ -204,12 +230,32 @@ class Broker:
                 self.log("cannot read what the reservation system says:", e)
         return self.heard
 
-    def refused(self, gang, age):
+    def refused(self, uid, age):
         """Why Kubernetes makes no pods for this gang, or nothing. One answer serves all gangs, unless this one is younger than it."""
         if self.now() - self.refusals_at >= REFUSALS_EVERY or self.now() - self.refusals_at > age - 2:
             self.refusals = self.kube.refusals()
             self.refusals_at = self.now()
-        return self.refusals.get(gang, "")
+        return self.refusals.get(uid, "")
+
+    def read_limits(self):
+        self.limits, self.limits_at, trouble = None, self.now(), ""
+        try:
+            self.limits = self.kube.limits(self.labels + ",slurm-mio/role=head")
+        except Trouble as e:
+            trouble = str(e)
+        if trouble and trouble != self.limits_trouble:
+            self.log("cannot read the quota and the limits:", trouble)
+        self.limits_trouble = trouble
+
+    def never_fits(self, manifest):
+        """Why this gang could not get its pods even if the user had nothing else but this head, or "". If nobody can tell, it is tried."""
+        for age in (LIMITS_EVERY, 1):                           # nothing is refused on an old answer: the quota may have grown
+            if self.now() - self.limits_at >= age:
+                self.read_limits()
+            text = quota.never_fits(manifest, self.limits) if self.limits else ""
+            if not text:
+                return ""
+        return text
 
     # ------------------------------------------------------------ one round
     def look(self):
@@ -228,6 +274,7 @@ class Broker:
         """Look at everything once and do what is next. Raises Away or Trouble
         when an answer is missing; then nothing was decided on half a view.
         Returns whether there is anything to wait for."""
+        begun = self.now()
         found, theirs = self.look()                             # Kubernetes first, then Slurm
         self.nothing_there = False                              # until this round is through: it may make a gang, and fail after that
         gangs, pods = {k["metadata"]["name"]: k for k in found}, {}
@@ -261,6 +308,9 @@ class Broker:
                 self.arriving(job, gang)
             elif self.eligible(job):
                 self.ask(job)
+        names = {name_of(j) for j in waiting}
+        self.reasons = {sid: r for sid, r in self.reasons.items() if sid in names}
+        self.backoff.forget(begun, self.live)
         self.sweep(everything)
         self.alive = len(gangs) + len(self.nodes) + len(self.live)
         self.nothing_there = not self.alive and not theirs
@@ -293,6 +343,7 @@ class Broker:
                 down.append((node, last_words(pod)))
         if "RUNNING" in job["job_state"]:
             self.lower_deadline(job, mine.values())
+            self.last_call(job, sid)
         leaving = [p for p in mine.values() if p["metadata"].get("deletionTimestamp") and phase(p) == "Running"]
         if down:                # the job ends as NODE_FAIL, or comes back if it was submitted with --requeue
             text = next((t for _, t in down if t.startswith("Out of memory")), down[0][1])
@@ -301,6 +352,7 @@ class Broker:
             hopeless = text.startswith("Out of memory") or "DeadlineExceeded" in text           # it would end the same way again and again
             self.log(f"job {sid}: {text}")
             self.update(f"jobid={sid}", f"admincomment={text}", *(["requeue=0"] if hopeless else []))
+            self.tell(job, sid, text)
             for node, t in down:
                 self.update(f"nodename={node}", "state=down", "reason=" + t[:200])
         elif leaving and "RUNNING" in job["job_state"]:
@@ -342,11 +394,15 @@ class Broker:
             self.lasting("leaving " + gang, True)
             self.log(f"job {sid}: {text}; {left:.0f} s left; its own signal: {own}")
             self.update(f"jobid={sid}", f"admincomment={text}")
+            self.tell(job, sid, text)
             if own:
                 self.slurm.command(*own, sid, tool="scancel")
         if own and left > self.settings["notice_seconds"]:
             return
-        if job["requeue"]:
+        if not job["batch_flag"] and left > LAST_WORDS:
+            # Not its node: when that is down, a typed srun or salloc comes back at once, without the last words of its tasks
+            self.slurm.command(sid, tool="scancel")
+        elif job["requeue"]:
             self.slurm.command("requeue", sid)
         else:                   # Slurm sends the kill order to a node that is down, too, so the tasks there have their KillWait as well
             self.update(f"jobid={sid}", "requeue=0")
@@ -383,6 +439,17 @@ class Broker:
                 trouble = self.kube.set_deadline(pod["metadata"]["name"], wanted)
                 self.log(f"deadline of {pod['metadata']['name']}: {now} -> {wanted} s {trouble}")
 
+    def last_call(self, job, sid):
+        """Whoever works in a salloc hears nothing from Slurm before its time is up. So they are told, once, while they can still save something."""
+        limit, start = number(job["time_limit"]), number(job["start_time"])
+        end = start + limit * 60
+        left = end - self.now()
+        if job["batch_flag"] or not limit or not start or not 0 < left <= min(LAST_CALL, limit * 12) or "last call " + sid in self.true_since:
+            return
+        self.lasting("last call " + sid, True)
+        words = f"in {left / 60:.0f} minutes" if left >= 90 else f"in {left:.0f} seconds"
+        self.tell(job, sid, f"Your job ends {words}, at {time.strftime('%H:%M', time.localtime(end))}, when its time is up. Save your work now: a job that runs gets no more time")
+
     # ------------------------------------------------------------ a waiting job that has a gang
     def arriving(self, job, gang):
         """Let it go when all its pods are there, or give the pods back. They
@@ -397,6 +464,8 @@ class Broker:
         dead = [p for p in mine.values() if phase(p) in ("Failed", "Succeeded")]
         oom = next((t for t in map(last_words, dead) if t.startswith("Out of memory")), "")
         broken = [n for n in have if set(self.nodes[n]["state"]) & BAD_NODE]
+        if len(mine) == shape.pods:
+            self.backoff.got_its_pods(gang)
         all_run = len(mine) == shape.pods and all(phase(p) == "Running" for p in mine.values())
         changed = manifest and manifest["metadata"]["annotations"]["slurm-mio/request"] != podlib.request(shape, re.findall(r"[\w.-]+", marks.get("user", "")), terms)
         awake = self.lasting("awake " + gang, manifest and not asleep)
@@ -408,6 +477,7 @@ class Broker:
                 self.slurm.command("delete", "nodename=" + node)        # of pods that it has stopped. New ones will have the same names
         elif manifest and not moved:
             text, final = self.explain(manifest, mine, shape.pods, len(have), awake if ours else None)
+        full = quota.is_full(text)                              # that is never the job's fault, and passes
         no_image = self.lasting("no image " + gang, ours and text.startswith("Waiting for the image"))
         if int(marks.get("restart", job["restart_cnt"])) != job["restart_cnt"]:
             why, final, text = f"requeued. {job['admin_comment']}".strip(), bool(oom), oom
@@ -435,14 +505,16 @@ class Broker:
             why = text
         elif self.lasting("changed " + gang, not moved and changed) > 1:
             why = f"the request was changed to {shape}"
+        elif full and not ours:                                 # with a reservation it stays: it would lose its lease
+            why = text
         elif self.lasting("mute " + gang, len(have) < shape.pods and all_run) > MUTE:
             why, fault = "the pods run but did not register with Slurm", True
         elif self.lasting("partial " + gang, 0 < len(have) < shape.pods and not moved) > self.settings["partial_wait_seconds"]:
-            why, fault = f"only {len(have)} of {shape.pods} pods came within {self.settings['partial_wait_seconds']} s of the first. {text}", True
+            why, fault = f"only {len(have)} of {shape.pods} pods came within {self.settings['partial_wait_seconds']} s of the first. {text}", not full
         elif no_image > self.settings["image_wait_seconds"]:     # pods with a reservation are paid for while they wait
             why, fault = text, True
         elif ours and not asleep and not moved and awake > self.settings["admitted_wait_seconds"]:
-            why, fault = f"its pods were not ready {self.settings['admitted_wait_seconds'] // 60} minutes after they got their reservation. {text}", True
+            why, fault = f"its pods were not ready {self.settings['admitted_wait_seconds'] // 60} minutes after they got their reservation. {text}", not full
         elif self.lasting("moved " + gang, moved) > START_WAIT:
             why, fault = f"not started {START_WAIT} s after its pods were ready ({job['state_reason']})", True
         elif not moved and len(have) == shape.pods and all(self.ready(n) for n in have):
@@ -455,7 +527,7 @@ class Broker:
                 return
             why, fault = "Slurm refused the move: " + trouble, True
         if not why:
-            self.say(sid, job, text)
+            self.waits(job, sid, text.startswith("Pods starting") and self.backoff.tried_for(gang) or text)
             return
 
         bad = 0 if why.startswith("requeued") else int(marks.get("bad", 0)) + fault
@@ -468,6 +540,8 @@ class Broker:
         self.live.discard(gang)
         if manifest:
             self.drop(gang, f"job {sid} gave it back")
+            if quota.is_full(text):
+                self.backoff.refused(gang, quota.size(manifest), text)
         if final or give_up:
             self.hold(job, sid, text if final else f"Given up after {bad} tries: {why}")
         elif fault and job["hold"]:
@@ -482,13 +556,13 @@ class Broker:
         if age is None:
             age = self.now() - seconds_of(manifest["metadata"]["creationTimestamp"])
         if len(pods) < wanted and age > 2:
-            if text := self.refused(manifest["metadata"]["name"], age):
-                text = re.sub(r'^Error creating: |pods "[^"]*" is forbidden: ', "", text)
-                if "exceeded quota" in text:
-                    return "Waiting for quota: " + text, False
-                if quota := re.search(r"GPU quota exceeded\. Wanted (\d+) but with (\d+) already in use, the quota of (\d+)", text):     # the webhook's own words
-                    asked, used, most = map(int, quota.groups())
-                    return (f"Refused: one pod asks for {asked} GPUs, and your quota is {most}", True) if asked > most else (f"Waiting for your GPU quota: {used} of {most} in use", False)
+            if text := self.refused(manifest["metadata"].get("uid"), age):
+                if found := quota.read(text):
+                    return found
+                text = quota.plain(text)
+                if outage := re.search(r'failed calling webhook "([^"]*)": (?:failed to call webhook: )?(.*)', text):       # with the whole page of a web server, perhaps
+                    page = re.search(r"<title>(.*?)</title>", outage[2])
+                    return f"Waiting for the check of new pods: {outage[1]} fails ({page[1] if page else outage[2][:200]}). Kubernetes tries again by itself", False
                 return "Kubernetes refuses the pods: " + text, age > REFUSED_WAIT and any(w in text for w in ("denied the request", "forbidden", "Invalid"))
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:
@@ -518,25 +592,39 @@ class Broker:
             return
         serial = int(marks.get("serial", 0)) + 1
         own = marks.get("user", job["features"] or "")
+
+        def gang_of(sid):
+            return podlib.job_manifest(f"{self.cluster['job_prefix']}-{sid.replace('_', '-')}-t{serial}", sid, shape, marks, self.cluster, self.settings,
+                                       re.findall(r"[\w.-]+", own), terms, job["time_limit"])
+        sample = gang_of(names[0])                              # all elements of an array are alike
+        size = quota.size(sample)
+        if text := self.never_fits(sample):
+            self.hold(job, whole, "Refused: " + text)
+            return
         for i, sid in enumerate(names):
             if array and self.in_array.get(array, 0) >= (number(job["array_max_tasks"]) or 10**9):
                 return
             # In strict order: a small job does not overtake. But one that waits for a booking takes nothing from the others, nor they from it
             most = self.settings["user_limit"]["pods"]
             if booked:
-                text = f"your {most} other jobs that wait for a GPU booking" if self.booked >= most else ""
+                text = f"Waiting for your {most} other jobs that wait for a GPU booking" if self.booked >= most else ""
             elif text := f"job {self.ahead}, which comes first" if self.ahead else self.no_room(shape):
                 self.ahead = self.ahead or sid
+                text = "Waiting for " + text
+            else:                                               # a job that takes less of something may overtake here: what fills the quota may be no job of ours, and stay
+                text = self.backoff.waits(size, self.live)
             if text:
                 left = [n.split("_")[1] for n in names[i:]] if len(names) > 1 else []
-                self.say(f"{array}_[{','.join(left)}]" if left else sid, job, "Waiting for " + text)
+                self.waits(job, f"{array}_[{','.join(left)}]" if left else sid, text)
                 return
-            gang = f"{self.cluster['job_prefix']}-{sid.replace('_', '-')}-t{serial}"
+            manifest = gang_of(sid)
+            gang = manifest["metadata"]["name"]
             # First the mark, then the gang. After a crash between them the job has a gang that does not exist, which repairs itself
             if self.update(f"jobid={sid}", marks_text(job, gang, serial, int(marks.get("bad", 0)), own)):
                 continue
-            manifest = podlib.job_manifest(gang, sid, shape, marks, self.cluster, self.settings, re.findall(r"[\w.-]+", own), terms, job["time_limit"])
             self.seen = None
+            if not terms:                                       # one that sleeps until it has a reservation tries nothing now, and nobody waits for it
+                self.backoff.tries(gang, size)
             try:
                 refusal = self.kube.create_job(manifest)
             except Trouble:                                     # not a verdict, and not the job's fault: the next round tries the same name again
@@ -544,8 +632,13 @@ class Broker:
                 raise
             self.log(f"job {sid} [{(job['submit_line'] or '')[:110]}] -> {gang}: {shape} {refusal}")
             if refusal:
-                self.update(f"jobid={sid}", marks_text(job, "-", serial, 0, own))
-                self.hold(job, sid, "Kubernetes refuses the job: " + refusal)
+                text, final = quota.read(refusal) or ("Kubernetes refuses the job: " + refusal, True)
+                self.update(f"jobid={sid}", marks_text(job, "-", serial, 0 if final else int(marks.get("bad", 0)), own))
+                if final:
+                    self.hold(job, sid, text)
+                else:
+                    self.backoff.refused(gang, size, text)
+                    self.waits(job, sid, self.backoff.waits(size, self.live))
                 continue
             self.live.add(gang)
             self.in_array[array] = self.in_array.get(array, 0) + 1
@@ -585,18 +678,18 @@ class Broker:
         a while, so it says itself that it has ended, or that it has other pods
         now. A job that is missing from its answer says nothing: perhaps
         slurmctld was just starting."""
-        ended, array_known = {}, set()
-        for job in everything:
-            ended[name_of(job)] = job
-            array_known.add(number(job["array_job_id"]))
+        jobs = {name_of(j): j for j in everything}
+        # By its mark, too: when an array is cancelled while its last pods start, its own record no longer says which element was the last
+        ended = {marks_of(j).get("gang") for j in everything if not set(j["job_state"]) & LIVE}
         for gang, manifest in list(self.going.items()):
             sid = manifest["metadata"]["labels"]["slurm-mio/job"].replace("-", "_")
-            known = gang in self.live or sid in ended
+            known = gang in self.live or gang in ended or sid in jobs
             unknown_for = self.lasting("unknown " + gang, not known)
             if gang in self.live:
                 continue
             if known:
-                self.drop(gang, f"job {sid} has ended" if not set(ended[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
+                self.backoff.freed(quota.size(manifest)[-1])
+                self.drop(gang, f"job {sid} has ended" if gang in ended or not set(jobs[sid]["job_state"]) & LIVE else f"job {sid} has other pods now")
             elif unknown_for > UNKNOWN_WAIT and everything_is_well(self.slurm, sid):
                 self.drop(gang, f"Slurm has not known job {sid} for {unknown_for:.0f} s")
             else:
@@ -610,5 +703,6 @@ class Broker:
 
 
 def everything_is_well(slurm_, sid):
-    """Slurm answers for this one job, and says itself that there is none."""
-    return "Invalid job id" in slurm_.command("show", "job", sid)
+    """Slurm answers for this one job, and says itself that there is none. It has other words if it still knows others of the same array."""
+    answer = slurm_.command("show", "job", sid)
+    return "Invalid job id" in answer or f"Job {sid} not found" in answer

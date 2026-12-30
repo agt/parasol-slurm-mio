@@ -6,6 +6,7 @@
 #   slurm-mio COMMAND [ARG...]    one command there, such as: slurm-mio sbatch job.sh
 #   slurm-mio --stop              close it, if it has no jobs. It also closes by itself, half an hour after
 #                                 the last job has ended and the last shell was left
+#   slurm-mio --quota             show your quota, and the most that a job can get
 #   -w, --workspace NAME          the workspace to run in: else the one of this directory, else the default
 #   -i, --image IMAGE             the image of the shell, and of the jobs that name no other
 #                                 If your Slurm runs with another workspace or image, it closes and starts again,
@@ -26,12 +27,15 @@
 #                   It counts for each Slurm that this script starts from then on. It is no lock: users can change their own Slurm
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
 #   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
-#   user, NAMESPACE, WORKSPACES and PROC (for tests)
+#   IMAGES          the images that slurm-mio-survey looks into
+#   SITE_IMAGES     the file in which it says what they have (default: site.images beside this script). "module" in the shell and the jobs reads it
+#   SITE_NAMES      what names of modules mean at this site (default: site.names beside this script). See job/modules/names
+#   user, NAMESPACE, WORKSPACES, PROC and MODULES (for tests)
 # At its end it reads site.conf beside it, if there is one: the place for what a site changes, because an upgrade replaces client.conf
 # The manual page is slurm-mio.1
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS=""
+user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS="" SITE_IMAGES=$here/site.images SITE_NAMES=$here/site.names MODULES=/run/slurmctld/modules
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -40,12 +44,13 @@ say() { echo "$name: $*" >&2; }
 die() { say "error: $*"; exit 1; }
 k() { kubectl -n "$NAMESPACE" "$@"; }
 
-workspace="" image="" stop="" chosen=""
+workspace="" image="" stop="" quota="" chosen=""
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -w|--workspace) workspace=${2:?a name has to follow $1} chosen=1; shift ;;
         -i|--image)     image=${2:?a name has to follow $1}; shift ;;
         --stop)         stop=1 ;;
+        --quota)        quota=1 ;;
         --)             shift; break ;;
         -h|--help)      sed -n '5,/^#$/s/^#   //p' "$0"; exit ;;
         *)              die "there is no option $1. See $name --help" ;;
@@ -217,15 +222,24 @@ start() {
         [[ -z $why || $why == "$told" || -n $making && $(( SECONDS - begin )) -lt ${START_QUIET:-20} ]] || { say "waiting: $why"; told=$why; }
         k wait pod -l "$labels" --for=condition=Ready --timeout=3s > /dev/null 2>&1 || sleep 0.5
     done
+    [[ -z $made ]] || tell_site
+}
+
+# What the site knows about names of modules and about images. The head keeps it in the user's directory, where the jobs see it, too.
+# Without the two files it gets an empty one, or what was there would stay. It is only for hints, so nobody hears if this fails
+tell_site() {
+    { [[ ! -r $SITE_NAMES ]] || awk '{ print "names " $0 }' "$SITE_NAMES"; [[ ! -r $SITE_IMAGES ]] || cat "$SITE_IMAGES"; } |
+        k exec -i -c shell "$pod" -- /bin/bash -c 'cd "$1/images" && cat > ".site.$$" && mv -f ".site.$$" .site' slurm-mio "$MODULES" > /dev/null 2>&1
 }
 
 # Become the words after the options, in the shell's container and in the right directory. To be called in a subshell
 run() {
     local streams=(-i) term=""
     [[ -t 0 && -t 1 ]] && streams=(-i -t) term=${TERM:-dumb}
-    # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew
+    # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew.
+    # head.json gives the same PATH and the same "module" to sessions over SSH
     exec kubectl -n "$NAMESPACE" exec "${streams[@]}" -c shell "$pod" -- /opt/k8s-support/bin/initenv-createhomedir.sh /bin/bash -c \
-        'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 4; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$@"
+        'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; [[ ! -r $5/shell.sh ]] || . "$5/shell.sh"; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 5; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$MODULES" "$@"
 }
 
 # The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,
@@ -240,11 +254,14 @@ run_while_here() {
         all=()
         for p in /proc/[0-9]*; do s=""; read -r -d "" s < "$p/stat"; set -- ${s##*) }; [[ ${4:-} != "$sid" ]] || all+=("${p##*/}"); done
         kill -HUP "${all[@]}"' slurm-mio "$session" > /dev/null 2>&1)
-    ( trap '' PIPE; while kill -0 $$ && echo here >&"$beat"; do sleep 20 {beat}>&-; done ) > /dev/null 2>&1 < /dev/null &
-    beater=$!
     # In the background, so that a signal to this script counts at once. It means that this side goes
     ( run "$@" ) <&0 {beat}>&- &
     pid=$!
+    # A stream that has carried nothing for four hours is cut, and somebody may leave a shell alone for longer. So every ten minutes the first one gets
+    # the signal of a window whose size has changed. kubectl then sends the size again. It is the same as before, so the programs there hear nothing of it.
+    # Without a terminal there is no size to send
+    ( trap '' PIPE; n=0; while kill -0 $$ && echo here >&"$beat"; do sleep "${BEAT:-20}" {beat}>&-; (( ++n % 30 )) || kill -WINCH $pid; done ) > /dev/null 2>&1 < /dev/null &
+    beater=$!
     trap 'left=130; kill $pid' INT; trap 'left=143; kill $pid' TERM; trap 'left=129; kill $pid' HUP
     while :; do wait $pid; rc=$?; kill -0 $pid 2> /dev/null || break; done
     kill $beater 2> /dev/null
@@ -264,4 +281,17 @@ if [[ -n $stop ]]; then
 fi
 
 start
+if [[ -n $quota ]]; then
+    # The controller knows how it is calculated. Its environment has the settings, so this runs with the same. An older image has no such module
+    k exec -c slurmctld "$pod" -- /bin/bash -c '
+        for p in "$1"/[0-9]*; do
+            { mapfile -d "" -t words < "$p/cmdline" && [[ "${words[*]}" == *"-m slurm_mio.head" ]] && mapfile -d "" -t env < "$p/environ"; } 2> /dev/null || continue
+            env -i "${env[@]}" python3 -c "import slurm_mio.limits" 2> /dev/null || break
+            exec env -i "${env[@]}" python3 -m slurm_mio.limits
+        done
+        exit 75' quota "$PROC"
+    rc=$?
+    (( rc != 75 )) || die "your Slurm is older than this command, and does not know --quota. Close it with: $name --stop. Then try again"
+    exit $rc
+fi
 run_while_here "${@:-bash}"

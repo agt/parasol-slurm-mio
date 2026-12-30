@@ -1,0 +1,2 @@
+# "source deactivate", the old way to say "conda deactivate"
+conda deactivate

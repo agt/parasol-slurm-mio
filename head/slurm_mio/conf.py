@@ -40,8 +40,10 @@ def slurm_conf(cluster, settings):
         f"JobCompLoc={data}/jobcomp.txt",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
         "LaunchParameters=use_interactive_step",
-        # srun in a job needs no head: a step manager in the job's first pod answers it
-        "SlurmctldParameters=enable_stepmgr",
+        # The shell of a salloc. salloc starts it through /bin/sh, and dash takes the functions of bash out of the environment. So a bash in the pod
+        # reads BASH_ENV first, which gives it "module" and "conda" (job/modules), and then becomes the user's shell
+        """InteractiveStepOptions="--interactive --preserve-env --pty /bin/bash -c 'exec $SHELL'\"""",
+        # For the step managers. Not SlurmctldParameters=enable_stepmgr, which gives one to every job: job_submit.lua says which jobs get one, and why
         "PrologFlags=Contain",
         # Not backfill: it does not save a job's start at once, so the job runs twice if slurmctld crashes. Each job has nodes of its own, so there is nothing to fill
         "SchedulerType=sched/builtin",
@@ -108,7 +110,7 @@ def write(path, text, mode=0o600):
 def prepare(cluster, settings):
     """Make the directory of a private Slurm, or bring it up to date."""
     data = cluster["data"]
-    for d in ("", "/state", "/log", "/job"):
+    for d in ("", "/state", "/log", "/job", "/images"):
         os.makedirs(data + d, mode=0o700, exist_ok=True)
     os.chmod(data, 0o700)
     if not os.path.exists(data + "/slurm.key") or os.path.getsize(data + "/slurm.key") < 1024:

@@ -54,6 +54,12 @@ class Config(unittest.TestCase):
         for kind in settings.load()["gpu_types"]:
             self.assertRegex(text, rf"(?m)^NodeName=template-{kind}-1 .*Gres=gpu:{kind}:8 State=FUTURE$")
 
+    def test_not_every_job_gets_a_step_manager(self):
+        """job_submit.lua gives it to batch jobs only. That needs Contain."""
+        text = conf.slurm_conf(self.CLUSTER, settings.load())
+        self.assertNotIn("enable_stepmgr", text)
+        self.assertIn("PrologFlags=Contain\n", text)
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
@@ -178,6 +184,10 @@ class Manifest(unittest.TestCase):
     def test_the_shell_comes_first(self):
         """That is where kubectl exec goes if nobody names a container."""
         self.assertEqual(list(self.containers())[0], "shell")
+
+    def test_where_others_look_for_initenv(self):
+        """The kubesh of launch.sh starts what is asked for with the third word of the pod's command. That gives the user their name."""
+        self.assertEqual(self.containers()["shell"]["command"][2], "/opt/k8s-support/bin/initenv-createhomedir.sh")
 
 
 if __name__ == "__main__":

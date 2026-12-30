@@ -1,3 +1,5 @@
 .nfs*
 __pycache__/
 dist/
+# What a site makes beside the client (client/slurm-mio-survey)
+/client/site.*

@@ -4,12 +4,14 @@
 # As with any Slurm, a job gets the environment of the shell that it was typed
 # in. So a conda or venv environment that is active there is active in the job:
 # the home directory is the same, and so is the image, if the job names no other.
-# Three things are different here:
+# Four things are different here:
 # - what describes the machine comes from the job's pod;
 # - when the job has another image than the shell, that image's PATH and the like
 #   count, and not those of the shell;
 # - with --export=NAME only the named variables have come, and the pod fills in
-#   the rest. PARASOL_IMAGE, which every pod sets, tells whether all have come.
+#   the rest. PARASOL_IMAGE, which every pod sets, tells whether all have come;
+# - of --gpus=MODEL:2 and the like only the number is left.
+# In a step without GPUs CUDA sees none.
 
 # The addresses of the job's nodes, from slurmctld, which has them from their registration
 if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
@@ -20,6 +22,9 @@ if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
     [[ -s /tmp/slurm/hosts.$$ ]] && mv /tmp/slurm/hosts.$$ /tmp/slurm/hosts
     touch /tmp/slurm/hosts.all
 fi
+# From a step with --gres=none Slurm only takes CUDA_VISIBLE_DEVICES away, and then CUDA sees all GPUs of the pod. When it is empty CUDA sees none
+no_gpus=""
+[[ -n ${CUDA_VISIBLE_DEVICES+set} || $(< /tmp/slurm/conf/gres.conf) != *Name=gpu* ]] || { no_gpus=1; echo "export CUDA_VISIBLE_DEVICES="; }
 [[ ${PARASOL_IN_JOB:-} != "$SLURM_JOB_ID" ]] || exit 0      # a step of the job's script: leave alone what the script set. Another number has come from the job that submitted this one
 echo "export PARASOL_IN_JOB=$SLURM_JOB_ID"
 
@@ -35,13 +40,26 @@ done
 [[ -z $missing ]] || { hosts=/tmp/slurm/hosts; echo "print DNS does not know the pod $missing. Names outside the job may not be found with gethostbyname"; }
 [[ -n $hosts ]] && echo "export NSS_WRAPPER_HOSTS=$hosts" || echo "unset NSS_WRAPPER_HOSTS"
 
-for v in SLURM_SACK_SOCKET SLURM_JWT SLURM_CONTAINER SLURM_GET_USER_ENV SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME; do echo "unset $v"; done
+# IMPORT_TINI_ENV is from "launch.sh -H": a login shell would take the PATH of this pod's first process, which has no Slurm
+for v in SLURM_SACK_SOCKET SLURM_JWT SLURM_CONTAINER SLURM_GET_USER_ENV SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME IMPORT_TINI_ENV; do echo "unset $v"; done
 echo "export SLURM_CONF=/tmp/slurm/conf/slurm.conf"                     # the shell has another
 [[ -z ${SLURM_EXPORT_ENV:-} ]] || echo "export SLURM_EXPORT_ENV=ALL"    # or every srun in the script would start with a nearly empty environment
+# Every srun in the script takes these for its own options. Slurm refuses a step that names a model in one place and not in another, such as with
+# --gpus-per-task=1. The job has its model already, so here the number is enough. But when --gpus-per-task named the model, too, all fits together as it is
+if [[ ${SLURM_TRES_PER_TASK:-} != *gres/gpu:* ]]; then
+    for v in SLURM_GPUS SLURM_GPUS_PER_NODE SLURM_GPUS_PER_SOCKET; do
+        case ${!v:-} in
+            *,*) ;;                             # several models
+            *:*) echo "export $v=${!v##*:}" ;;
+            *[!0-9]*) echo "export $v=1" ;;     # a model alone
+        esac
+    done
+fi
 
 is_machine() { [[ $1 == @(KUBERNETES_*|NSS_WRAPPER_*|LD_PRELOAD|HOSTNAME|NVIDIA_*|CUDA_*) ]]; }
 declare -A given=() pod=()
 while IFS= read -r -d '' pair; do given[${pair%%=*}]=1; done < /proc/$$/environ
+[[ -z $no_gpus ]] || given[CUDA_VISIBLE_DEVICES]=1          # as if it had come: the pod's own does not count
 while IFS= read -r -d '' pair; do
     v=${pair%%=*} x=${pair#*=}
     [[ $x == *$'\n'* || $v == *[^A-Za-z0-9_]* || $v == @(SLURM_CONF|PWD|OLDPWD|SHLVL|_|PARASOL_IN_JOB|SLURM_MIO_*|NSS_WRAPPER_HOSTS) ]] || pod[$v]=$x
