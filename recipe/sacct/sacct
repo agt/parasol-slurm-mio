@@ -1,0 +1,7 @@
+#!/bin/bash -p
+# Slurm's own sacct, with the jobs from the file that the head of your Slurm writes. sacct.conf names that file. It is beside slurm.conf, and the same but for that.
+conf=${SLURM_CONF:-/etc/slurm/slurm.conf}
+[[ $conf == */* ]] || conf=./$conf
+conf=${conf%/*}/sacct.conf
+[[ -r $conf ]] || { echo "sacct: error: there is no $conf. The head of your Slurm may be older than this sacct: slurm-mio --stop, and start it again" >&2; exit 1; }
+SLURM_CONF=$conf exec -a sacct "${BASH_SOURCE[0]%/*}/../lib/slurm/sacct" "$@"

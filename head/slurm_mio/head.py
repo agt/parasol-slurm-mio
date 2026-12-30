@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import conf, kube, pods, settings, slurm
+from . import conf, kube, pods, records, settings, slurm
 from .broker import LIVE, Broker, Slurm
 
 LOCAL = "/tmp/slurm"
@@ -146,7 +146,9 @@ class Head:
         conf.write(SHARED + "/conf/job_submit.lua", conf.submit_rules(self.settings, self.home))
         # This pod's own name, not the Service's, which leads nowhere until Kubernetes has seen that slurmctld answers
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
-        conf.write(SHARED + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
+        text += conf.plugin_dir(slurm.PREFIX)
+        conf.write(SHARED + "/conf/slurm.conf", text)
+        conf.write(SHARED + "/conf/sacct.conf", conf.sacct_conf(text, self.cluster))
         os.environ["SLURM_CONF"] = SHARED + "/conf/slurm.conf"
         self.modules()
 
@@ -251,12 +253,14 @@ class Head:
         def tell(*words):
             log(*words, file=out)
         broker = Broker(self.cluster, self.settings, Slurm(), kube.Kube(self.cluster["namespace"], tell), tell)
+        record = records.Records(self.cluster, tell, LOCAL + "/jobs.db")
         tell("broker start")
         while not self.stopping.is_set():
             waits = True
             try:
                 if not os.path.exists(self.data + "/broker-off"):       # for tests and repairs
                     waits = broker.round()
+                    record.round(broker.everything, broker.going)
                     if waits or broker.alive:
                         self.busy = time.time()
                     self.seen = time.time()
@@ -265,6 +269,7 @@ class Head:
             except Exception as e:                      # one strange job must not stop the others' pods
                 tell("ERROR", type(e).__name__, e, "line", e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else "?")
             self.stopping.wait(1 if waits else 2)
+        record.finish()
 
     # ------------------------------------------------------------
     def run(self):
@@ -286,7 +291,8 @@ class Head:
         self.local_conf()
         if not self.start():
             return AGAIN
-        threading.Thread(target=self.broke, daemon=True).start()
+        broker = threading.Thread(target=self.broke, daemon=True)
+        broker.start()
         while not self.stopping.wait(1):
             if self.ctld.poll() is not None:
                 log("slurmctld ended with", self.ctld.returncode)
@@ -296,6 +302,7 @@ class Head:
             if self.closing or self.idle() > self.settings["idle_seconds"]:
                 self.close()                            # and then TERM comes
         log("TERM from Kubernetes")
+        broker.join(5)
         self.leave()
         return 0
 

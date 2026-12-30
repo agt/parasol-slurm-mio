@@ -9,6 +9,7 @@
 FROM ubuntu:20.04 AS slurm
 COPY recipe/build-slurm.sh recipe/libjwt-base64.h /recipe/
 COPY recipe/patches /recipe/patches/
+COPY recipe/sacct /recipe/sacct/
 RUN bash /recipe/build-slurm.sh --work /work --out /out --cache /archives && mv /out/slurm-* /out/slurm && rm -rf /work
 
 # The complete source of that Slurm and of its libraries, which the licences want beside a public image: just the archives that it was built from,
@@ -47,6 +48,9 @@ COPY LICENSE /opt/slurm-mio/
 RUN printf '#!/bin/sh\nexec python3 -m slurm_mio.head "$@"\n' > /usr/local/bin/slurm-mio-head \
  && chmod 755 /usr/local/bin/slurm-mio-head \
  && PYTHONPATH=/opt/slurm-mio/head python3 -m compileall -q /opt/slurm-mio/head
+# Does sacct find the right jobs in what the head writes? Some of Slurm's queries mean something else to SQLite than to MySQL, and then jobs are missing without
+# an error. So an image in which one of its options goes wrong is not made.
+RUN --mount=type=bind,source=test,target=/test cd /test && SLURM_TREE=/opt/slurm-mio/slurm PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/slurm-mio/head python3 -m unittest test_sacct
 # slurmctld stops with "fatal" if it cannot write to /run/slurmctld. The pod's user is not root, and client/head.json mounts a volume there.
 RUN mkdir -p /run/slurmctld && chmod 1777 /run/slurmctld
 ENV PYTHONPATH=/opt/slurm-mio/head

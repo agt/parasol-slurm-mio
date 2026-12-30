@@ -832,9 +832,10 @@ Slurm does not know these, so the rules or the broker keep them.
 A design of 30 December, for C2. Adam agreed to records that the head writes, one for each job, kept for 30 days, with
 `sacct` and `seff` reading them, and then asked for SQLite as the place for them, with Slurm's own queries for MySQL. That was tried and works (see
 "Who reads them"). On the same day he chose this: `sacct` stays Slurm's own program and gets a plugin
-that reads SQLite with Slurm's queries, instead of a script of ours that imitates it. No code of it is in the repository.
+that reads SQLite with Slurm's queries, instead of a script of ours that imitates it. **It was built on that day, and has not run on PARASOL yet**: `head/slurm_mio/records.py`, `recipe/sacct/`, and
+`used` and what follows in `job/common.sh`.
 
-**What happens now.** Slurm 26.11.1 was built with our four patches in a container and run there with one `slurmctld` and one
+**What happened before.** Slurm 26.11.1 was built with our four patches in a container and run there with one `slurmctld` and one
 `slurmd`:
 
 | What | Result |
@@ -849,9 +850,8 @@ that reads SQLite with Slurm's queries, instead of a script of ours that imitate
 | pysqa 1.2.0 and executorlib 1.11.2 | The other way round: `squeue` first, and `sacct` when a job has left it. After an error executorlib calls the job unknown |
 | TorchX 0.7.0, NeMo Run 0.13.0, reportseff 3.0.0 | They have only `sacct`. TorchX and reportseff stop with an error, and NeMo Run cancels the job after some failures |
 
-All rows but the first two are from the source of these programs (Nextflow's as of 30 December); none of them was run. **Until this is built, `sacct` should be taken out of
-the tree** (`finish` in `build-slurm.sh`). For Snakemake that is better than one that fails, and for most of the others it changes nothing.
-The price: executorlib expects a `sacct` that fails, not one that is missing, and seems to stop with an error then.
+All rows but the first two are from the source of these programs (Nextflow's as of 30 December); none of them was run. So a `sacct` that fails is worse for
+Snakemake than none, and an image without the plugin should have none.
 
 ### Who writes the records
 
@@ -861,7 +861,7 @@ The broker does. It sees each job in every round, and Slurm keeps a job for four
   then reads them unchanged. The tables are made from the lists in the source of the Slurm that the image has. Python has SQLite, so the broker needs nothing new.
 - **SQLite's locks are not used on NFS.** Its authors warn of databases there that break when two machines use them at once, and its mode for many readers (WAL) does not work
   over a network at all. So the broker works on a copy of its own, on the disk of the head's pod, and puts it into `$DATA` whole: a new file, then a rename, as for all files here.
-  Readers open that file as one that never changes, without any lock. Only the head that has the lock writes there. If a reader loses the old file while it reads, it opens the new one.
+  A reader takes the whole file into its memory first, without any lock, and reads it again if it was replaced in between. Only the head that has the lock writes there.
 - A job gets its row when the broker first sees it, and the row changes when the job starts and when it has ended. So `sacct` also shows jobs that wait or run, and needs no `slurmctld`.
   The file is put into `$DATA` when something has changed, but only every few seconds. What is shown is that much behind, as with `slurmdbd`.
 - What a row has: the numbers of the job and its array, name, comment, state, exit code, reason, the four times, the time limit, what was asked for and
@@ -879,14 +879,16 @@ The broker does. It sees each job in every round, and Slurm keeps a job for four
 
 Each pod belongs to one job, so the pod can count for itself.
 
-- `node-entry.sh` looks every 5 seconds, as it does already for the head, and writes a small file for its pod in `$DATA/usage` every minute. `TaskEpilog` writes it
-  once more when the job's script has ended, which is before Slurm says that the job has. When a pod is killed, what was written last counts, so up to a minute is missing.
-- CPU time: `cpu.stat` of the pod's cgroup, less what it said when the script began.
+- `node-entry.sh` looks every 5 seconds, as it does already for the head, and writes a small file for its pod in `$DATA/usage` every half minute, and when Kubernetes ends the pod. `TaskEpilog` writes it
+  once more when the job's script has ended, which is before Slurm says that the job has. When a pod is killed, what was written last counts, so up to half a minute is missing.
+- CPU time: `cpu.stat` of the pod's cgroup.
 - **Memory: the highest sum of `anon` and `shmem` in `memory.stat` that was seen, and not `memory.peak`.** The limit of the pod also counts the files that the kernel keeps in
   memory, and by the documentation of the kernel `memory.peak` most likely does, too. A job that reads a large data set would seem to need all of its memory, and `seff`
   would tell the user the opposite of what is right. The price: a peak shorter than 5 seconds can be missed. Slurm's own way has the same fault, every 10 seconds here.
 - A machine with cgroup v1 has the same numbers under other names. If neither can be read, the fields stay empty and `seff` says so. It never shows 0 for "not known".
-- The broker takes the file into the row of the job and deletes it. It reads the directory first, because of NFS.
+- The broker takes the files of all pods of a job into its row, and deletes them a minute after its end. It reads the directory first, because of NFS.
+- A job that is shorter than some seconds shows less memory than it had, because nobody looked in time.
+- What the pod did before the job began does not count: `TaskProlog` notes the CPU time of that moment.
 - `slurmd` is in the same pod and counts, too. That is some megabytes.
 
 ### Who reads them
@@ -898,22 +900,22 @@ about 130 columns and 60 options, where a small difference is not seen by a pers
 **Slurm's `sacct` gets its jobs from a plugin, and that plugin can be Slurm's own code for MySQL, with SQLite under it.** The options, columns, units and `--json` are in `sacct` itself. The filters
 and their odd rules are in one file of the MySQL plugin, `as_mysql_jobacct_process.c`, with 1,969 lines. It asks the database through three functions only, and needs nothing else of MySQL.
 
-This was tried in the same container. That file was compiled **unchanged**, against 68 lines of ours that take the place of those three functions and of what the file wants from `slurmdbd`, and Slurm's empty plugin
-(`ctld_relay`) for the rest. Three things in the queries are not SQLite's, and are changed on the way:
+That file is compiled **unchanged** (`recipe/sacct/build.sh`), against some 250 lines of ours (`jobs.c`) that take the place of those three functions and of what the file wants from `slurmdbd`, and Slurm's empty plugin
+(`ctld_relay`) for the rest. Two things in the queries are not SQLite's, and are changed on the way:
 
 | MySQL | SQLite |
 |---|---|
-| `if(a, b, c)` | A function of that name, which the plugin adds. SQLite has one only in newer versions |
 | `(a, b) in ((1, 2))` | `in (values (1, 2))` |
 | `CONVERT(..., UNSIGNED INTEGER)` and `SUBSTRING_INDEX` | `cast(... as integer)`, and a function that the plugin adds |
 
-With a file of eight jobs these gave the right jobs: no filter at all, `-j` with a job, an array, one element, a step and a list, `-u`, `-g`, `-A`, `-r`, `-s`, `-S` with `-E`, `-I`, `-i`, `-k` with `-K`, `-N`, `-C`, `-W`, `-R`, `-F`, `-x`, `-D`, `-B`, `--name` with a blank,
-`--units=M`, `--json`, and the columns for the reservation, memory, CPU time and exit code. With 20,000 jobs in a file of 7 MB on a local disk `sacct -X` took 0.2 seconds, `sacct` with the rows of steps 3.4, and one job 0.01.
+**A wrong translation can be silent.** In the first try `-I 1` found no job and gave no error, because SQLite does not compare a calculated number with the text `'1'` as MySQL does. So
+`test/test_sacct.py` has a case for each filter, with jobs to find and jobs to leave out, on a file that the broker's own code has written. The build of the image runs it, and stops if one goes wrong.
+It found a fault of Slurm's own, too: with GPUs `-I` counted the GPUs instead of the CPUs, and here it does not.
 
-**What to be careful with: a wrong translation can be silent.** In the first try `-I 1` found no job and gave no error, because SQLite does not compare a calculated number with the text `'1'` as MySQL does. So
-each filter needs a case in the tests with a job that it has to find and one that it must not, and they are run again with each new version of Slurm.
+It was tried in a container with a real `slurmctld` and `slurmd`: a batch job, an array, a typed `srun`, a `salloc`, a job that was started again, and one that was cancelled. With 30,000 jobs, which is 30 days of 1,000 each, the file has
+13 MB on a local disk. `sacct -X` takes 0.3 seconds for all of them, `sacct` with the rows of steps 2.5, and one job 0.02. A new head reads it in 0.2 seconds.
 
-Not tried: `-q` (the plugin has to name the QOS first), federations, the build on Ubuntu 20.04, whose own SQLite is older, and anything over NFS.
+Not tried: anything over NFS, a pod of PARASOL, and the build on Ubuntu 20.04 itself.
 
 An earlier plugin with some 60 lines, which read a text file and did the filtering itself, gave the right answers to the calls of submitit and Snakemake. It knew four filters, and each further one would have been ours to write.
 
@@ -922,7 +924,8 @@ How it is put in:
 - **`slurmctld`, `slurmd` and the step managers never load the plugin**, so a fault in it can break `sacct` and nothing else. `bin/sacct` is a script of a few
   lines that starts the real one with another file, `sacct.conf`, beside `slurm.conf`. It has the same lines and `AccountingStorageType=accounting_storage/sqlite`.
 - SQLite is built into the plugin, in a fixed version, so the user's image needs nothing. The plugin had 1.7 MB.
-- `-N` needs a list of all nodes that there were. Until the broker writes one, it ends with an error. So does anything else for which we have no data, such as `--env-vars`.
+- `-N`, `--env-vars` and `-B` end with an error, because we do not keep what they need. `-N` would be of little use: each job has nodes of its own.
+- `Reason` is always `None`. For a job that waits, `squeue` says it.
 - A batch job has the rows `N` and `N.batch`, a typed `srun` `N.0`, and a `salloc` `N.interactive`. `MaxRSS` is in the second row, where Slurm has it and where scripts look for it.
   The numbers are those of the whole job.
 - It is built with Slurm, in the same tree, and is under Slurm's licence like the patches. SQLite is in the public domain.
@@ -931,9 +934,9 @@ How it is put in:
 `on duplicate key` in 41 places, stored procedures, variables in queries. To translate that would be a port, and `slurmdbd` would have to run in each head for it. We have one user and need no accounts. So `sreport` and `sacctmgr` stay without an answer.
 
 **`seff`** is a small bash script of ours, which calls `sacct` and prints what the usual `seff` prints. That one needs Perl and Slurm's library for it, which the tree does not have. For a job
-that runs it says that the numbers come when it has ended.
+that runs it says that the numbers are not the last ones.
 
-What the plugin costs: about a hundred lines of C of our own, which use the inside of Slurm and have to be looked at with each new version, and the tables that the broker fills have to follow Slurm's. If a new version breaks it, `sacct`
+What the plugin costs: some 350 lines of C of our own, which use the inside of Slurm and have to be looked at with each new version, and the tables that the broker fills have to follow Slurm's. If a new version breaks it, `sacct`
 is missing for a while, and jobs are not touched.
 
 | | Plugin for Slurm's `sacct` | A `sacct` of our own |
@@ -963,13 +966,11 @@ The database `slurmdbd` with MariaDB stays out. It would be one more server in e
 6. `sacct` with 30 days of 1,000 jobs each: how long does it take over NFS, and how long does the head need to put such a file there?
 7. How long after a job has ended does `sacct` say so in a pod on another machine? NFS may show the old file for a while. And does a reader get over it when the file is replaced again and again?
 
-### The order of the work
+### What is left
 
-1. Take `sacct` out of the tree, for the next image.
-2. The database and the 30 days, with unit tests in `test_broker.py`: a head that is lost before and after the file is put there, a file that is broken or of an older Slurm, one that cannot be written.
-3. What a job has used, after the first two checks above.
-4. The plugin, `bin/sacct` and `seff`. The filters are tested with a small database right after the build, and the calls of submitit and Snakemake are cases in `test/live/check.sh`.
-5. The manual page: what is shown, for how long, and what is not.
+1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three.
+2. submitit and Snakemake as they are (5 above), before everyone gets it.
+3. The rows for each `srun` in a script, if somebody misses them.
 
 ## Later: jobs in other workspaces
 

@@ -1,0 +1,67 @@
+#!/bin/bash -p
+# seff JOBID : how much of its CPUs and its memory a job has used. In the place of the usual seff, which is written in Perl and needs a library of Slurm's
+# that we do not have. All that it says comes from sacct.
+usage() { echo "Usage: seff JOBID        such as 1234, or 1234_5 for one element of an array"; }
+fail() { echo "seff: error: $*" >&2; exit 1; }
+case ${1:-} in -h|--help) usage; exit ;; esac
+[[ $# == 1 && $1 =~ ^[0-9]+(_[0-9]+)?$ ]] || { usage >&2; exit 2; }
+tab=$'\x1f'
+rows=$("${BASH_SOURCE[0]%/*}/sacct" -n -P --delimiter="$tab" --noconvert -j "$1" -o JobID,JobIDRaw,Cluster,User,Group,State,ExitCode,NNodes,AllocCPUS,ElapsedRaw,CPUTimeRAW,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInTot) || exit
+
+seconds() {                 # [D-][HH:]MM:SS[.mmm]
+    local days=0 total=0 part text=${1%.*}
+    [[ $text == *-* ]] && { days=${text%%-*} text=${text#*-}; }
+    for part in ${text//:/ }; do total=$(( total * 60 + 10#$part )); done
+    echo $(( days * 86400 + total ))
+}
+clock() { local d=$(( $1 / 86400 )); (( d )) && printf '%d-' "$d"; printf '%02d:%02d:%02d' $(( $1 % 86400 / 3600 )) $(( $1 % 3600 / 60 )) $(( $1 % 60 )); }
+size() {                    # of bytes, for people
+    local n=$(( $1 * 100 )) unit
+    for unit in B KB MB GB TB; do (( n < 102400 )) || [[ $unit == TB ]] || { n=$(( n / 1024 )); continue; }; break; done
+    printf '%d.%02d %s' $(( n / 100 )) $(( n % 100 )) "$unit"
+}
+bytes() {                   # 1536M, 2097152K or 12345
+    local n=${1%[KMGTP]}
+    case $1 in *K) n=$(( n << 10 )) ;; *M) n=$(( n << 20 )) ;; *G) n=$(( n << 30 )) ;; *T) n=$(( n << 40 )) ;; esac
+    echo "$n"
+}
+percent() { (( $2 )) || { echo "0.00%"; return; }; local n=$(( $1 * 10000 / $2 )); printf '%d.%02d%%' $(( n / 100 )) $(( n % 100 )); }
+
+found=0
+show() {
+    echo "Job ID: $raw"
+    [[ $id == *_* ]] && echo "Array Job ID: $id"
+    echo "Cluster: $cluster"
+    echo "User/Group: $user/$group"
+    echo "State: $state (exit code ${code%:*})"
+    [[ $state != PENDING* ]] || { echo "The job has not started yet"; return; }
+    echo "Nodes: $nodes"
+    (( nodes > 1 )) && echo "Cores per node: $(( cpus / nodes ))" || echo "Cores: $cpus"
+    if [[ -z $used ]]; then
+        echo "Job Wall-clock time: $(clock "$wall")"
+        [[ $state == RUNNING* ]] && echo "What it uses is known half a minute after its start" || echo "What it has used is not known"
+        return
+    fi
+    local cpu asked
+    cpu=$(seconds "$time")
+    echo "CPU Utilized: $(clock "$cpu")"
+    echo "CPU Efficiency: $(percent "$cpu" "$core") of $(clock "$core") core-walltime"
+    echo "Job Wall-clock time: $(clock "$wall")"
+    asked=$(grep -oE '(^|,)mem=[^,]*' <<< "$tres"); asked=$(bytes "${asked#*mem=}")
+    echo "Memory Utilized: $(size "$used")$( (( nodes > 1 )) && echo ' (all pods together)')"
+    echo "Memory Efficiency: $(percent "$used" "$asked") of $(size "$asked")"
+    [[ $state != OUT_OF_ME* ]] || echo "NOTE: The job ran out of memory. The memory was looked at every 5 seconds, so its last peak is probably missing above."
+    [[ $state != RUNNING* ]] || echo "WARNING: The job still runs, so these numbers are not the last ones."
+}
+# The first row of a job is the whole of it, and the one after it has the memory
+flush() { [[ -z ${id:-} ]] || { (( found++ )) && echo; show; }; }
+while IFS=$tab read -r a b c d e f g h i j k l m n o p; do
+    if [[ $a == *.* ]]; then
+        used=$(grep -oE '(^|,)mem=[^,]*' <<< "$p"); used=${used#*mem=}; [[ -z $used ]] || used=$(bytes "$used")
+    else
+        flush
+        id=$a raw=$b cluster=$c user=$d group=$e state=$f code=$g nodes=$h cpus=$i wall=$j core=$k time=$l tres=$o used=""
+    fi
+done <<< "$rows"
+flush
+(( found )) || fail "there is no job $1. sacct shows your jobs of the last 30 days: sacct -S now-30days"

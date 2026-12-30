@@ -52,6 +52,9 @@ class Files(Base):
             text = f.read()
         self.assertRegex(text, rf"(?m)^SlurmctldHost={head.socket.gethostname()}$")
         self.assertIn("JobSubmitPlugins=lua\n", text)
+        self.assertNotIn("AccountingStorage", text)
+        with open(head.SHARED + "/conf/sacct.conf") as f:                               # only sacct reads this one
+            self.assertEqual(f.read(), f"{text}AccountingStorageType=accounting_storage/sqlite\nAccountingStorageParameters=jobs={self.data}/jobs.db\n")
         with open(head.SHARED + "/conf/job_submit.lua") as f:
             first = f.readline()
         self.assertRegex(first, r'^PARASOL = \{classes = \{"xsmall", "small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')

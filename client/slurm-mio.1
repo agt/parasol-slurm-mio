@@ -178,6 +178,41 @@ stays in the queue instead, until you cancel it.
 To run the other job again, submit it anew, and those that wait for it, too.
 .B scontrol requeue
 does not bring back what has been cancelled.
+.SH JOBS THAT HAVE ENDED
+.B sacct
+shows your jobs of the last 30 days, and
+.B seff
+how much of its CPUs and its memory a job has used:
+.PP
+.in +4n
+.EX
+sacct \-S now\-7days \-X
+sacct \-j 1234 \-o JobID,State,ExitCode,Elapsed,MaxRSS
+seff 1234
+.EE
+.in
+.PP
+They are some seconds behind.
+The memory is looked at every five seconds, so a short peak can be missing, and a job of some seconds may show too little.
+It does not count the files that the machine keeps in memory for the job.
+.PP
+The numbers are those of the whole job.
+There is no row for each
+.B srun
+in a script, and nothing about the use of the GPUs.
+.BR \-\-nodelist ,
+.B \-\-env\-vars
+and
+.B \-\-batch\-script
+do not work.
+A job that ran out of memory is
+.I OUT_OF_MEMORY
+in
+.BR sacct ,
+and
+.I NODE_FAIL
+in
+.BR squeue .
 .SH SEVERAL GPUS
 In the GPU classes
 .B xsmall
@@ -491,7 +526,8 @@ slurm-mio \-\-stop
 .BR srun (1),
 .BR salloc (1),
 .BR squeue (1),
-.BR scancel (1)
+.BR scancel (1),
+.BR sacct (1)
 .PP
 .UR https://slurm.schedmd.com/
 The manual of Slurm
