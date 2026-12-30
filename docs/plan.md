@@ -628,12 +628,12 @@ Not tried: `dsmlp-login`, another user, and an editor.
 **On PARASOL, on 29 December**, from a pod of `agt`, for the two pull requests on `salloc`. Slurm came from the image
 26.11.1-mio1.1, and the head's own code, the job scripts and the client from the branches. The first branch has only the cures
 of 22 December, and the second also what was decided on 29 December. What the first three rows say was tried
-twice: before the change for the quota of the namespace came in, and with it.
+three times: at first, with the change for the quota of the namespace, and with `module`. The numbers are the last ones.
 
 | What | Result |
 |---|---|
-| The everyday cases without GPUs, with pods of two | First branch: 65 of 66. Second branch: 71 of 72, with six new ones: the shell of a `salloc` on a terminal, in the pod and in an image of its own; `--no-shell`; a pod that dies; the end of its time; the reason why it waits. `no_directory` fails as before |
-| The faults of `test/live/faults.sh` | First branch, 30 times each and then 10: all pass but one submission of the 30. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, 10 times each, twice: all pass |
+| The everyday cases without GPUs, with pods of two | First branch: 70 of 71. Second branch: 77 of 78, with seven new ones: the shell of a `salloc` on a terminal, in the pod, in an image of its own, and with `module` and `conda`; `--no-shell`; a pod that dies; the end of its time; the reason why it waits. `no_directory` fails as before. Two others met the moment in which the user is not in the list of users, and passed when repeated (see "What Adam provides") |
+| The faults of `test/live/faults.sh` | First branch, 30 times each, then twice 10: all pass but one submission of the 30. `slurmctld` was killed when it had just given that job its number (see "Still open"). Second branch, three times 10: all pass |
 | GPUs in class medium, second branch | All 8 cases pass. New are a step with `--gres=none`, which finds no GPU now, and `srun --gpus-per-task=1` in the shell of a `salloc`, without and with a model. With the old job scripts the first of them shows the fault |
 | A typed `srun` and a `salloc` of 127 CPUs, while 4.5 of the 128 in the quota are in use | After 25 seconds the terminal says which quota is full, and says it only once. `squeue` shows the reason all the time, also while the broker tries again. An `srun` of 128 CPUs ends at once, because that can never fit |
 
@@ -768,7 +768,7 @@ tried from another namespace.
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
 | `client/` on `dsmlp-login`, in a directory that is not on the default `PATH`: the Debian package of the same build as the image, which puts it into `/opt/slurm-mio/client` | Volunteers, and only they | The same |
 | `site.images` beside the client, made with `slurm-mio-survey` and again for each new image, and `site.names` if the site needs it | Hints that name an image | When the client is there |
-| The passwd fix in `initenv-createhomedir.sh`: write the list of users to a new file that then takes the place of the old one, and leave out other lines with the user's number | Each new session in a pod writes the list anew, and for a moment the user is not in it. On 27 December four commands failed with "Invalid user for SlurmUser", most likely for this. In a copy of these steps 85 of 949 look-ups did not find the user, and with a rename none of 920. It also saves `one_name` in `head.py` | Before C1 |
+| The passwd fix in `initenv-createhomedir.sh`: write the list of users to a new file that then takes the place of the old one, and leave out other lines with the user's number | Each new session in a pod writes the list anew, and for a moment the user is not in it. On 27 December four commands failed with "Invalid user for SlurmUser", most likely for this, and four more on 29 December. In a copy of these steps 85 of 949 look-ups did not find the user, and with a rename none of 920. It also saves `one_name` in `head.py` | Before C1 |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |
 | A rule for `podgroups` in `expanded-student-perms` | C4 | With v1.38 |
