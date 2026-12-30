@@ -109,6 +109,7 @@ in_salloc() {                               # FILE LINE [OPTION ...]
 }
 t_salloc_tty() { in_salloc st.out 'echo "in <$(tty)> of <$SLURMD_NODENAME>"; srun echo "a step of $SLURM_JOB_ID"; exit 4'; rc=$?; [[ $rc == 4 && $(cat st.out) == *"in </dev/pts/"*"-0>"*"a step of 1"* ]] && ok || no "rc=$rc $(tail -n 5 st.out)"; }
 t_salloc_image() { in_salloc si.out 'echo "in <$PARASOL_IMAGE>"; exit' --container="$OTHER_IMAGE"; [[ $(cat si.out) == *"in <$OTHER_IMAGE>"* ]] && ok || no "$(tail -n 5 si.out)"; }
+t_salloc_module() { in_salloc sm.out 'module load python && echo "with <$LOADEDMODULES> $(type -t ml)"; conda activate base && echo "in <$CONDA_DEFAULT_ENV>"; exit' --container="$OTHER_IMAGE"; [[ $(cat sm.out) == *"with <python> function"*"in <base>"* ]] && ok || no "$(tail -n 6 sm.out)"; }
 t_salloc_no_shell() { L salloc $small --no-shell > ns.out 2>&1; j=$(sed -n 's/^salloc: Granted job allocation //p' ns.out); out=$(L srun --jobid="$j" sh -c 'echo "$SLURM_JOB_ID $SLURMD_NODENAME"' 2>> ns.out); L scancel "$j"; [[ -n $j && $out == "$j "*-0 ]] && ok || no "$out $(cat ns.out)"; }
 # Its user hears of the end before it comes, and that a job that runs gets no more time
 t_salloc_time() { T=240 STAY=70 in_salloc tm.out 'scontrol update jobid=$SLURM_JOB_ID timelimit=60' -t 1; [[ $(cat tm.out) == *"cannot get more time"*"Your job ends in "*" seconds, at "* ]] && ok || no "$(tail -n 5 tm.out)"; }

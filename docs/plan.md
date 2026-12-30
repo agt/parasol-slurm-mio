@@ -279,13 +279,15 @@ What follows from it, or was added:
 - Another MPI stands in for the one that was asked for, and `micromamba` for `conda`, with a note.
 - `BASH_ENV` brings it into every bash script. The file that the image itself names there is read after it. A `/bin/sh` that does not read
   `BASH_ENV` finds a program `module` at the end of the `PATH`. In `csh` there is nothing.
+- An interactive shell has the functions from its environment. In the shell of a `salloc`, `ml` and `conda` were not found: `salloc` starts it through `/bin/sh`,
+  and `dash` drops them. Now a bash that reads `BASH_ENV` comes before it (`InteractiveStepOptions`).
 - With the coming default image (`ghcr.io/ucsd-ets/parasol-nvidia-dl`), 43 % of those scripts find all that they load, and 63 % of the single loads
   succeed. What is most often missing: Intel's compilers, Singularity, TensorFlow, MATLAB, Julia, R and GROMACS.
 - **A job cannot start containers itself**, and `--container` helps only if the image is in a registry. Of the
   scripts that load Singularity and name an image, about one in seven takes it from there. The others have a `.sif` file.
 - `source $(conda info --base)/etc/profile.d/conda.sh` says that there is no such file with `micromamba`, and the script goes on, unless it has `set -e`.
 
-It has been tried with the files of the new default image, but not with Slurm, and not on PARASOL.
+It has been tried with the files of the new default image, and since 29 December its cases of `test/live/check.sh` pass on PARASOL.
 
 ## What this changes
 
@@ -738,8 +740,7 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
-- the cases `module...` of `test/live/check.sh`, `srun` of a program with MPI in the new default image (Slurm has PMIx, but `slurm.conf` has no `MpiDefault`), and
-  `slurm-mio-survey` with the images of the site;
+- `srun` of a program with MPI in the new default image (Slurm has PMIx, but `slurm.conf` has no `MpiDefault`), and `slurm-mio-survey` with the images of the site;
 - before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
   delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
   cancelled under a job, a warning, and a job of two pods of which one gets no place;

@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (313), a minute
+test/run.sh                                                             # all unit tests (314), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -215,6 +215,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `bash-env.sh` gives the functions to every bash script. It runs before each of them, also under `set -eu`, so it must be quick and leave no
   trace. It reads the image's own `BASH_ENV` last (`PARASOL_BASH_ENV`), and does not replace a `module` that is there. The work is done in `module.sh`,
   a process of its own, whose stdout the function runs and whose messages go to stderr.
+- An interactive shell does not read `BASH_ENV`, and has the functions from its environment. `salloc` starts its shell through `/bin/sh`, and dash drops them there.
+  So `InteractiveStepOptions` in `slurm.conf` starts a bash in the pod first, which reads `BASH_ENV` and then becomes the user's shell.
 - It is at `/tmp/slurm/modules` in the shell and in the jobs, because a job gets the shell's functions and `PATH`: `node-entry.sh` copies it there, and in the
   shell `head.json` and `shell.sh` make a link to `/run/slurmctld/modules`, where `head.py` puts it (`modules`). `client/slurm-mio` reads `shell.sh` for each session, if there is one.
 - In a terminal over SSH, and in `ssh HOST COMMAND`, bash does not read `BASH_ENV`. There `module` is the program in `bin`, which says the same but sets no `LOADEDMODULES`.
