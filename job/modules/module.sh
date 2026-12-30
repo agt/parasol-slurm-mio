@@ -3,6 +3,7 @@
 # clusters load modules, and each cluster has names of its own. So "module load NAME" looks whether the image has what the name means:
 #   - if it has, there is nothing to do. When the script asks for another version, a note says which one is here
 #   - if not, it says so with the images that have it, and fails, as it does elsewhere
+# With PARASOL_MODULES=off it looks at nothing: all that a script calls succeeds without a word
 #
 # bash-env.sh calls it as "module.sh module ARG..." or "module.sh ml ARG...". It says everything on stderr, as Lmod does. What it
 # prints on stdout is for the shell that called it: the variables to set.
@@ -210,7 +211,7 @@ load() {
         others=()
         ( other_images is_there; (( ${#others[@]} )) || exit
           printf 'module: %s\n' "${others[@]:0:3}" >&2
-          say "to run the job in one of these images: sbatch --container=IMAGE" ) || say "no other image is known here that has it. If the job does not need it, take the line out"
+          say "to run the job in one of these images: sbatch --container=IMAGE" ) || say "no other image is known here that has it. If the job does not need it, take the line out, or turn this off: module help"
     done
     return $rc
 }
@@ -292,6 +293,8 @@ There are no modules here: a job has the software of its image. "module load NAM
   module names             what the names mean, and how to add to that or change it
   module list, unload, purge, swap, try-load, is-loaded, is-avail: as elsewhere
 For the software of another image: sbatch --container=IMAGE
+To turn this off, so that "module load" and the like do nothing and always succeed: export PARASOL_MODULES=off, in the script
+or before sbatch. For good, also with --export=NONE: the line "* | nothing" in ~/private/.slurm-mio-names
 U
 }
 
@@ -313,6 +316,8 @@ main() {
     else
         shift
     fi
+    # A script goes on as if all were there. Only who asks what there is still gets an answer
+    if [[ ${PARASOL_MODULES:-} == @(off|OFF|no|0|false) && $command != @(""|help|-h|--help|-H|-\?|avail|av|show|display|whatis|spider|key|keyword|search|names|probe) ]]; then return 0; fi
     case $command in
         ""|help|-h|--help|-H|-\?)    usage ;;
         --version|-v|-V|--v)         say "a stand-in from slurm-mio, and neither Lmod nor Environment Modules" ;;

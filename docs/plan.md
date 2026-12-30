@@ -242,6 +242,7 @@ do so. There was to be a table of the software of each image. It would have had 
 | The image has it | The load succeeds without a word. If the version is another one, a note says which is here |
 | The image has it not | The load fails, as elsewhere, and names images that have it |
 | How it knows about other images | From the user's earlier jobs, which keep what they find in `$DATA/images`; from `site.images`, which the owners make with `slurm-mio-survey` for the images in `IMAGES`; and from a small job of the user's, `module probe IMAGE`. These are only hints: an image can change under the same name |
+| Who does not want this | `PARASOL_MODULES=off` in the script or the shell: `module load` and the like look at nothing, say nothing and succeed. For good: the line `* \| nothing` in `~/.slurm-mio-names`. `conda` stays |
 | `conda activate` | Works in a script. Where the image has only `micromamba`, as the coming default image, that does it |
 
 What follows from it, or was added:

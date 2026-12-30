@@ -65,6 +65,11 @@ class Prolog(unittest.TestCase):
             env = self.job(given, pod)
             self.assertEqual((env["BASH_ENV"], env["PARASOL_BASH_ENV"]), (ours["BASH_ENV"], "/etc/bash.bashrc"))
 
+    def test_modules_turned_off(self):
+        """What the user has set in the shell reaches the job, also in another image."""
+        for image in "other", SHELL["PARASOL_IMAGE"]:
+            self.assertEqual(self.job({**SHELL, "PARASOL_MODULES": "off"}, {**POD, "PARASOL_IMAGE": image})["PARASOL_MODULES"], "off")
+
     def test_named_variables(self):
         """With --export=NAME nothing else comes, and what is named counts more than the pod's, whatever it is."""
         env = self.job({"HOME": "/h", "PATH": "/p:/usr/bin:/bin", "BASH_ENV": "/none", "LD_PRELOAD": "y.so", "TMPDIR": "/t", "SLURM_EXPORT_ENV": "HOME,PATH", "SLURM_GET_USER_ENV": "0"})

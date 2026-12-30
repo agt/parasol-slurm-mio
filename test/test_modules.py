@@ -125,6 +125,27 @@ class Load(Pod):
         self.assertEqual(code, 1)
         self.assertIn("no image that is known here has it", err)
 
+    def test_turned_off(self):
+        """Nothing is looked at, not even what this image has, and nothing is said. In /bin/sh, too."""
+        os.remove(self.dir + "/slurm/image")
+        self.write("slurm/modules/probe.sh", "echo looked >&2; exit 1\n")
+        self.write("home/names", "wrong\n")
+        script = "module purge; module load R cuda/11.8 && ml julia -gcc && module swap a b && module is-avail R && module is-loaded R && module use /x && module lode && module list && ml && echo \"yes $LOADEDMODULES\""
+        for shell in "#!/bin/bash -eu", "#!/bin/sh":
+            self.assertEqual(self.script("LOADEDMODULES=x; " + script.replace("&& ml &&", "&&").replace("ml ", "module load "), shell, PARASOL_MODULES="off"), (0, "yes x\n", ""))
+        self.assertEqual(self.script("export PARASOL_MODULES=off LOADEDMODULES=x; " + script), (0, "yes x\n", ""))
+        self.assertIn("looked", self.script("module load gcc", PARASOL_MODULES="on")[2])
+
+    def test_turned_off_but_asked(self):
+        """Who asks what there is gets the truth."""
+        self.assertIn("  R: no", self.script("module avail R", PARASOL_MODULES="off")[2])
+        self.assertEqual(self.script("module spider R", PARASOL_MODULES="off")[0], 1)
+        self.assertIn("PARASOL_MODULES=off", self.script("module help", PARASOL_MODULES="off")[2])
+
+    def test_turned_off_for_good(self):
+        self.write("home/names", "* | nothing\n")
+        self.assertEqual(self.script("module load R cuda/11.8 lang/julia/1.9 python/2.7 foss/2021a no-such; ml mpi/x; echo $?"), (0, "0\n", ""))
+
     def test_stdin_is_the_scripts_own(self):
         self.assertEqual(self.script("printf 'a\\nb\\n' | while read -r x; do module load gcc; echo $x; done")[1], "a\nb\n")
 

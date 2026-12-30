@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (279), a minute
+test/run.sh                                                             # all unit tests (283), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -204,6 +204,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - What an image has, only `probe.sh` says, in the pod itself (`/tmp/slurm/image`). Never write into the repository what an image has. `$DATA/images` has what the user's
   jobs have found, a file for each image, and `.site`, the site's `site.names` and `site.images`, which the client sends when it has made a head. Those are only for hints.
 - What names mean is in `~/private/.slurm-mio-names`, `site.names` and `job/modules/names`, in this order. The first line that fits counts. A line that is wrong is left out, and the user hears it.
+- With `PARASOL_MODULES=off` all that a script calls does nothing and succeeds (`main` in `module.sh`), before any file is read, so that it also helps when those are broken. The line `* | nothing` in the user's
+  list does nearly the same for good. Both are promised in `module help` and on the manual page.
 - `slurm-mio-survey` runs the text of `probe.sh` in images in which nothing of ours is, so that file must stand alone. `recipe/client.sh` puts it beside the client.
 
 ## Paths and files

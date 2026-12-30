@@ -16,7 +16,7 @@ tag ([recipe/README.md](recipe/README.md)). The manual page is `client/slurm-mio
 
 Scripts from other clusters can keep their `module load` lines: `module` looks whether the image has what the name means, and
 names images that have it if not. What names mean is in `job/modules/names`. A site adds to it in `site.names`, and a user in
-`~/.slurm-mio-names`. So that `module` knows the images of the site, its owners name them in `IMAGES` and run `slurm-mio-survey`,
+`~/.slurm-mio-names`. With `PARASOL_MODULES=off` these lines do nothing and always succeed. So that `module` knows the images of the site, its owners name them in `IMAGES` and run `slurm-mio-survey`,
 beside the client.
 
 Nothing here is released. The plan is in [docs/plan.md](docs/plan.md).

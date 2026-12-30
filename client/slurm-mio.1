@@ -151,6 +151,31 @@ Your lines come before those of the site, and those before the ones that come wi
 .B module names
 shows all of them.
 .PP
+To turn all this off, put
+.B export PARASOL_MODULES=off
+into the script, or type it before
+.BR sbatch .
+Then
+.B module load
+and the others look at nothing, say nothing and always succeed. Only
+.BR "module avail" ,
+.BR show ,
+.BR spider ,
+.BR names ,
+.B probe
+and
+.B help
+still answer.
+If a program is missing, the script fails where it calls it.
+To turn it off for good, write this as the first line of
+.IR ~/private/.slurm-mio-names :
+.PP
+.in +4n
+.EX
+* | nothing
+.EE
+.in
+.PP
 Where the image has only
 .BR micromamba ,
 .B conda activate
