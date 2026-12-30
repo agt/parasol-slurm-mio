@@ -1,0 +1,4 @@
+#!/bin/bash -p
+# For those who have no function "module": a /bin/sh that does not read BASH_ENV, and "slurm-mio module avail". It cannot change
+# the environment of its caller, but it says the same, and ends with the same status
+exec /bin/bash -p /tmp/slurm/modules/module.sh module "$@" > /dev/null

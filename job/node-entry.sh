@@ -42,7 +42,11 @@ fi
 # The addresses of the gang's nodes; task-prolog.sh adds the others'. DNS may lag, and one name that does not resolve blocks the whole job.
 echo "$(getent ahostsv4 "$me" | awk '{print $1; exit}') $me" > /tmp/slurm/hosts
 export NSS_WRAPPER_HOSTS=/tmp/slurm/hosts
-env -0 > /tmp/slurm/pod.env                 # what the job's script starts with, for task-prolog.sh
+
+# "module load" in the job's script (modules/). A copy, because each bash reads it, and the data directory is on NFS
+cp -R "$here/modules" /tmp/slurm/modules && ln -s "$DATA/images" /tmp/slurm/modules/images && ln -s "$HOME/private/.slurm-mio-names" /tmp/slurm/modules/my-names
+# What the job's script starts with, for task-prolog.sh. What the image names in BASH_ENV is read, too
+env -0 PATH="$PATH:/tmp/slurm/modules/bin" PARASOL_BASH_ENV="${BASH_ENV:-}" BASH_ENV=/tmp/slurm/modules/bash-env.sh > /tmp/slurm/pod.env
 
 # A shell lets its background processes ignore INT and QUIT, and all that they start: Ctrl-C would be dead in every job. Not so with job control
 run() {
@@ -57,6 +61,8 @@ run() {
 trap 'ending=1; log "TERM from Kubernetes"' TERM
 log "slurmd for job $SLURM_MIO_JOB: $SLURM_MIO_NODE"
 run
+# What this image has: for "module" in this job, and for the hints in others
+nice -n 19 /bin/bash -p /tmp/slurm/modules/probe.sh --keep > /dev/null 2>&1 < /dev/null &
 ending="" alone="" away=0 unknown=0 ticks=0 since_term=0
 while kill -0 $slurmd 2>/dev/null; do
     sleep 0.5 & wait $!

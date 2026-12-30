@@ -1,0 +1,71 @@
+# What the names of modules mean. Other clusters call the same thing openmpi, OpenMPI/4.1.1-GCC-11.2.0 or mpi/openmpi-x86_64.
+# This says nothing about any image: what an image has is found by probe.sh, in the pod itself.
+#
+#   NAMES | NEEDS | WORDS | ADVICE
+#
+# NAMES   patterns for the name in small letters and without its version, or with it, as NAME/VERSION. The first line that fits counts
+# NEEDS   KIND:NAME as in probe.sh, where NAME can be a pattern. A blank means "or", and what comes after the first stands in for it,
+#         which the user is told. A "+" means "and". There are two words: "nothing", if there is nothing to do, and "folder", for
+#         the first part of names such as lang/python/3.8
+# WORDS   VARIABLE=PROGRAM: set it to the directory above the one of the program, if it is not set. "any-version": do not compare
+# ADVICE  what to do if nothing here fits
+#
+# A name that is in no line is looked up as it is: samtools is there if there is a program, a Python package or a library of this name.
+# Two more lists of the same form come before this one, and can add to it or override it:
+#   the user's      ~/.slurm-mio-names in the personal home directory, which is ~/private/.slurm-mio-names in the shell and in jobs
+#   the site's      site.names, beside client.conf. It reaches a Slurm when that starts
+
+lang bio chem math mpi tools tool compiler compilers comp apps app software devel data ai system nvidia any common toolchain toolchains core libs lib numlib vis phys arch u18 rh openmind | folder
+stdenv gentoo nixpkgs shared default default-* defaultmodules cpu gpu cluster local release base env stages modules modenv easybuild buildtool-easybuild rhel* rocky* centos* slurm* dot null use.own craype* cray-pe sdsc dl daint-* | nothing
+
+python/2* python2* | command:python2 | | Python 2 is no longer made. Try the script with Python 3
+python python3 cray-python | command:python3 command:python
+*conda* mamba miniforge* mambaforge* micromamba | command:conda command:micromamba | any-version
+pytorch-geometric* pyg | python:torch-geometric
+pytorch-lightning* | python:pytorch-lightning python:lightning
+pytorch* py-torch* torch | python:torch
+tensorflow* py-tensorflow* tf | python:tensorflow*
+opencv* | python:opencv-* library:opencv*
+scipy-stack scipy-bundle | python:scipy+python:pandas | any-version
+arrow pyarrow | python:pyarrow library:arrow
+scikit-learn sklearn | python:scikit-learn
+
+gnu-parallel gnuparallel | command:parallel
+binutils | command:ld
+hwloc | command:hwloc-info library:hwloc
+ucx | command:ucx_info library:ucp
+gcc gnu gnu[0-9]* gnu-compiler* gcccore gcc-toolset* devtoolset* prgenv-gnu | command:gcc
+foss gompi | command:gcc+mpi:openmpi | any-version
+intel intel-compiler* intel-oneapi-compilers* icc iccifort oneapi prgenv-intel compiler-intel* | command:icx command:icc | any-version
+nvhpc* nvidia-hpc* pgi prgenv-nvidia prgenv-nvhpc | command:nvc | | gcc and nvcc may do, if they are here
+aocc | command:clang
+llvm clang | command:clang
+
+openmpi* ompi hpcx* mpi | mpi:openmpi mpi:* | MPI_HOME=mpirun
+impi intel-mpi* intelmpi* intel-oneapi-mpi* | mpi:intel mpi:* | MPI_HOME=mpirun
+mpich* cray-mpich* | mpi:mpich mpi:* | MPI_HOME=mpirun
+mvapich* | mpi:mvapich mpi:* | MPI_HOME=mpirun
+
+cuda cudatoolkit cuda-toolkit nvidia-cuda | command:nvcc python:torch python:tensorflow | CUDA_HOME=nvcc
+cudnn | library:cudnn python:nvidia-cudnn* python:torch
+tensorrt* | library:nvinfer python:tensorrt* python:torch-tensorrt
+nccl | library:nccl python:nvidia-nccl* python:torch
+rocm* amdgpu | command:rocminfo | | The GPUs here are from NVIDIA
+
+r r-base r_packages r-bundle-bioconductor cray-r r-project | command:R
+julia* | command:julia
+java jdk* jre* openjdk* | command:java | JAVA_HOME=java
+matlab* | command:matlab
+singularity* apptainer* singularitypro | command:apptainer command:singularity | any-version | A job here cannot start containers itself. If the image is in a registry, let the whole job run in it: sbatch --container=IMAGE. A .sif file cannot be used, but perhaps the image that it was made from
+docker podman shifter enroot pyxis | command:docker | any-version | A job here cannot start containers itself. If the image is in a registry, let the whole job run in it: sbatch --container=IMAGE. A .sif file cannot be used, but perhaps the image that it was made from
+
+mkl imkl intel-mkl* intel-oneapi-mkl* | library:mkl_rt library:mkl-* python:mkl
+hdf5* phdf5* cray-hdf5* | library:hdf5 library:hdf5-serial library:hdf5*
+netcdf* cray-netcdf* | library:netcdf
+fftw* cray-fftw* | library:fftw3
+boost* | library:boost_*
+eigen* | library:eigen3
+gsl* | library:gsl
+openblas* | library:openblas
+lapack blas | library:lapack library:openblas
+gromacs* | command:gmx command:gmx_mpi

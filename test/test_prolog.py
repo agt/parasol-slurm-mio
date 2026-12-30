@@ -57,6 +57,14 @@ class Prolog(unittest.TestCase):
         env = self.job(SHELL, {**POD, "PARASOL_IMAGE": "other"})
         self.assertEqual((env["PATH"], env["VIRTUAL_ENV"], env["PARASOL_IMAGE"]), (POD["PATH"], "/venv", "other"))
 
+    def test_module(self):
+        """bash gets it from BASH_ENV (job/modules), also in another image and with --export=NONE. The next to be read is that of the job's image."""
+        ours = {"BASH_ENV": "/tmp/slurm/modules/bash-env.sh"}
+        pod = {**POD, **ours, "PARASOL_IMAGE": "other", "PARASOL_BASH_ENV": "/etc/bash.bashrc"}
+        for given in {**SHELL, **ours, "PARASOL_BASH_ENV": "/shells"}, {}:
+            env = self.job(given, pod)
+            self.assertEqual((env["BASH_ENV"], env["PARASOL_BASH_ENV"]), (ours["BASH_ENV"], "/etc/bash.bashrc"))
+
     def test_named_variables(self):
         """With --export=NAME nothing else comes, and what is named counts more than the pod's, whatever it is."""
         env = self.job({"HOME": "/h", "PATH": "/p:/usr/bin:/bin", "BASH_ENV": "/none", "LD_PRELOAD": "y.so", "TMPDIR": "/t", "SLURM_EXPORT_ENV": "HOME,PATH", "SLURM_GET_USER_ENV": "0"})

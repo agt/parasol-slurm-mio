@@ -228,6 +228,38 @@ help somebody whose jobs all wait, so it was left out.
 the pod, with the group 0, and `slurmctld` then stops with "Failed to set GID to 0". When
 `initenv-createhomedir.sh` does it, `one_name` in `head.py` can go.
 
+## What was decided on 2026-12-30
+
+**"module" is a stand-in that looks into the job's own image** (decided by Adam). Scripts from other clusters
+begin with `module load cuda/11.8`, and each cluster has names of its own. In a collection of 23,458 public job scripts 68 %
+do so. There was to be a table of the software of each image. It would have had to follow every new image, so there is none:
+
+| Question | Decision |
+|---|---|
+| What an image has | Each pod of a job looks for itself, when it starts (`job/modules/probe.sh`). That took 0.2 seconds in the new default image. Only this counts for the job |
+| What a name means | A list (`job/modules/names`), which says nothing about any image. Without it `openmpi`, `anaconda3` or `foss` would mean nothing |
+| Who can change that list | The user, in `~/.slurm-mio-names`, and the owners of the system, in `site.names`. The user's lines come first, then the site's, then ours |
+| The image has it | The load succeeds without a word. If the version is another one, a note says which is here |
+| The image has it not | The load fails, as elsewhere, and names images that have it |
+| How it knows about other images | From the user's earlier jobs, which keep what they find in `$DATA/images`; from `site.images`, which the owners make with `slurm-mio-survey` for the images in `IMAGES`; and from a small job of the user's, `module probe IMAGE`. These are only hints: an image can change under the same name |
+| `conda activate` | Works in a script. Where the image has only `micromamba`, as the coming default image, that does it |
+
+What follows from it, or was added:
+
+- **It says that something is there, and not that it works.** Nothing is tried on a GPU.
+- **Any version will do.** Of the scripts that name a version of CUDA, three of four want 10 or 11, and the new default image has
+  13.3. To fail there would stop nearly all of them.
+- Another MPI stands in for the one that was asked for, and `micromamba` for `conda`, with a note.
+- `BASH_ENV` brings it into every bash script. The file that the image itself names there is read after it. A `/bin/sh` that does not read
+  `BASH_ENV` finds a program `module` at the end of the `PATH`. In `csh` there is nothing.
+- With the coming default image (`ghcr.io/ucsd-ets/parasol-nvidia-dl`), 43 % of those scripts find all that they load, and 63 % of the single loads
+  succeed. What is most often missing: Intel's compilers, Singularity, TensorFlow, MATLAB, Julia, R and GROMACS.
+- **A job cannot start containers itself**, and `--container` helps only if the image is in a registry. Of the
+  scripts that load Singularity and name an image, about one in seven takes it from there. The others have a `.sif` file.
+- `source $(conda info --base)/etc/profile.d/conda.sh` says that there is no such file with `micromamba`, and the script goes on, unless it has `set -e`.
+
+It has been tried with the files of the new default image, but not with Slurm, and not on PARASOL.
+
 ## What this changes
 
 **Simpler than the old plan:**
@@ -261,8 +293,8 @@ the pod, with the group 0, and `slurmctld` then stops with "Failed to set GID to
 **What carries over from the wrappers** (branch `feature/slurm-indexed-jobs` of
 `launch-sh`, kept locally): the option parser; the rules for GPU requests, GPU
 classes and unknown partitions; the notes about `--export=ALL` and
-`#!/bin/bash -l`; the `module` stand-in and the table of software by image; the
-thread counts; and their tests. The commands themselves do not.
+`#!/bin/bash -l`; the
+thread counts; and their tests. The `module` stand-in was made anew, without its table of software by image. The commands themselves do not.
 
 ## How it works
 
@@ -595,6 +627,8 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
+- the cases `module...` of `test/live/check.sh`, `srun` of a program with MPI in the new default image (Slurm has PMIx, but `slurm.conf` has no `MpiDefault`), and
+  `slurm-mio-survey` with the images of the site;
 - before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
   delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
   cancelled under a job, a warning, and a job of two pods of which one gets no place;
@@ -620,6 +654,7 @@ tried from another namespace.
 | A repository for this code, on a server | Review | Any time |
 | The head's image, built from `recipe/Dockerfile.head` and published | Volunteers | Before C1 is tried |
 | `client/` on `dsmlp-login`, in a directory that is not on the default `PATH`: the Debian package of the same build as the image, which puts it into `/opt/slurm-mio/client` | Volunteers, and only they | The same |
+| `site.images` beside the client, made with `slurm-mio-survey` and again for each new image, and `site.names` if the site needs it | Hints that name an image | When the client is there |
 | The passwd fix in `initenv-createhomedir.sh` | Saves a workaround | No hurry |
 | The webhook keeps the grace period that a job asks for | Time to save at preemption | C2 |
 | One try with a course that `agt` is not in | Shows whether the webhook refuses it. The check could not tell | Before C1 |

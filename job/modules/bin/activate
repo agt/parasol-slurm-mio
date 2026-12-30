@@ -1,0 +1,2 @@
+# "source activate NAME", the old way to say "conda activate NAME". bash looks for the file in the PATH
+conda activate "$@"

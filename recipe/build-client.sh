@@ -43,7 +43,7 @@ out=$(cd "$out" && pwd)
 
 "$here/recipe/client.sh" "$image" "$work/client.tar.gz"
 tar -xzf "$work/client.tar.gz" -C "$work"
-install -m 755 "$work/slurm-mio/slurm-mio" "$tree/client/"
+install -m 755 "$work/slurm-mio/slurm-mio" "$work/slurm-mio/slurm-mio-survey" "$work/slurm-mio/probe.sh" "$tree/client/"
 install -m 644 "$work/slurm-mio/head.json" "$work/slurm-mio/client.conf" "$tree/client/"
 install -m 644 "$work/slurm-mio/LICENSE" "$tree/"
 gzip -9n < "$work/slurm-mio/slurm-mio.1" > "$tree/share/man/man1/slurm-mio.1.gz"
@@ -69,7 +69,8 @@ Description: Slurm of one's own for each user of PARASOL (client)
  .
  It needs kubectl, from this system or from elsewhere. The program is
  /opt/slurm-mio/client/slurm-mio, and this package puts it on nobody's PATH.
- Settings of the site belong in site.conf, beside it.
+ Settings of the site belong in site.conf, beside it, and what names of modules
+ mean there in site.names. slurm-mio-survey makes site.images.
 C
 
 # Debian before version 12 cannot read zstd, which is what dpkg-deb of Ubuntu takes by default

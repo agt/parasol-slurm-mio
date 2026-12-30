@@ -30,7 +30,7 @@ class World(unittest.TestCase):
             os.fchmod(f.fileno(), 0o755)
         with open(self.dir + "/client.conf", "w") as f:
             f.write(f"user=u NAMESPACE=u CLUSTER=c MANIFEST={HERE}/../client/head.json IMAGE=nb HEAD_IMAGE=hd SLURM={self.dir}/slurm\n"
-                    f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$' PROC={self.dir}/proc\n")
+                    f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$' PROC={self.dir}/proc MODULES={self.dir}/modules SITE_IMAGES={self.dir}/site.images SITE_NAMES={self.dir}/site.names\n")
         self.env = {"PATH": f"{HERE}/fake:/usr/bin:/bin", "HOME": self.home, "FAKE": self.dir + "/fake", "SLURM_MIO_CLIENT_CONF": self.dir + "/client.conf", "K8S_COURSE": "ORG_A"}
 
     def process(self, pid, name, session):
@@ -87,6 +87,39 @@ class Start(World):
     def test_no_settings_of_the_site(self):
         self.assertEqual(self.mio("true", SETTINGS="{}")[0], 0)                     # a variable of the user's is not meant
         self.assertEqual(self.settings(), "")
+
+    def test_what_the_site_knows_about_images(self):
+        """The head gets it when it starts. If the site has taken it back, that counts, too."""
+        os.makedirs(self.dir + "/modules/images")
+        self.write("site.names", "ours* | command:gcc\n# a word")                    # without an end of the line, as some editors leave it
+        self.write("site.images", "image a\nend\n")
+        self.assertEqual(self.mio("true"), (0, "", ""))
+        self.assertEqual(self.site(), "names ours* | command:gcc\nnames # a word\nimage a\nend\n")
+        self.assertEqual(os.listdir(self.dir + "/modules/images"), [".site"])
+        self.write("site.images", "image b\nend\n")
+        self.mio("true")
+        self.assertIn("image a\n", self.site())                     # not in a Slurm that runs already
+        self.mio("--stop")
+        os.remove(self.dir + "/site.names")
+        os.remove(self.dir + "/site.images")
+        self.mio("true")
+        self.assertEqual(self.site(), "")
+
+    def write(self, name, text):
+        with open(f"{self.dir}/{name}", "w") as f:
+            f.write(text)
+
+    def site(self):
+        with open(self.dir + "/modules/images/.site") as f:
+            return f.read()
+
+    def test_module_in_the_shell(self):
+        """The head's file is read before the command starts, with the PATH of Slurm. An older head has none, as in the other tests."""
+        os.makedirs(self.dir + "/modules")
+        self.write("modules/shell.sh", 'module() { echo "$PATH|$*"; }; export -f module\n')
+        code, out, err = self.mio("bash", "-c", "module 'a b'")
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, rf"^{self.dir}/slurm/bin:.*\|a b\n$")
 
     def test_one_that_was_closed(self):
         self.mio("--image", "other", "true")
@@ -418,7 +451,7 @@ class Release(World):
         subprocess.run([HERE + "/../recipe/client.sh", "ghcr.io/o/slurm-head:1.2-rc3", self.dir + "/c.tar.gz"], check=True)
         subprocess.run(["tar", "-xzf", self.dir + "/c.tar.gz", "-C", self.dir], check=True)
         client = self.dir + "/slurm-mio"
-        self.assertEqual(sorted(os.listdir(client)), ["LICENSE", "client.conf", "head.json", "slurm-mio", "slurm-mio.1"])
+        self.assertEqual(sorted(os.listdir(client)), ["LICENSE", "client.conf", "head.json", "probe.sh", "slurm-mio", "slurm-mio-survey", "slurm-mio.1"])
         self.assertTrue(os.access(client + "/slurm-mio", os.X_OK))
         with open(client + "/client.conf") as new, open(HERE + "/../client/client.conf") as old:
             self.assertEqual(new.read(), old.read().replace("@HEAD_IMAGE@", "ghcr.io/o/slurm-head:1.2-rc3"))
