@@ -181,7 +181,9 @@ mv "$run/bin/slurm-mio-head.new" "$run/bin/slurm-mio-head"
 
 client=$(mktemp -d)
 trap 'rm -rf "${client:?}"' EXIT
-cp "$here/client/slurm-mio" "$here/client/head.json" "$client/"
+cp "$here/client/slurm-mio" "$here/client/slurm-mio-survey" "$here/client/head.json" "$here/job/modules/probe.sh" "$client/"
+# What slurm-mio-survey has found stays, and so do the names that somebody has added
+for file in site.names site.images; do [[ ! -e $run/client/$file ]] || cp "$run/client/$file" "$client/"; done
 cat > "$client/client.conf" <<C
 # Made by test/live/install.sh. The paths are those of the pods, but for MANIFEST, which is read where slurm-mio is typed
 CLUSTER=$cluster
@@ -191,6 +193,7 @@ HEAD_IMAGE=${HEAD_IMAGE:-$image}
 SLURM=$pods/$tree
 HEAD_COMMAND=$pods/bin/slurm-mio-head
 ONLY_WORKSPACE=$workspace
+$(grep "^IMAGES=" "$here/client/client.conf")
 C
 put "$client" client
 

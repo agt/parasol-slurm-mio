@@ -1,0 +1,112 @@
+#!/bin/bash -p
+# slurm-mio-survey: look into images, and write down what each of them has. For the owners of the system.
+# With that, "module load NAME" in a job that has not what it needs can name an image that has it.
+#
+#   slurm-mio-survey                    look into all images that IMAGES in client.conf or site.conf names
+#   slurm-mio-survey IMAGE...           only into these. What the file says about the others stays
+#   -o, --output FILE                   the file, else site.images beside this script, where slurm-mio looks for it
+#   -w, --workspace NAME                the workspace in which the pods run: else your default
+#
+# For each image a small pod runs for some seconds, in your own namespace. Its machine may have to fetch the image first,
+# which can take many minutes. Call this again when an image has a new version, or when IMAGES has changed.
+# What it finds reaches a Slurm when that starts. It is only a hint: what counts for a job is what is in its own image.
+#
+# The file has a part for each image: "image NAME", "digest" and "date", and then what probe.sh prints, up to "end".
+
+name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+user=$(id -un) NAMESPACE=$user ONLY_WORKSPACE="" IMAGES="" SITE_IMAGES=$here/site.images
+source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
+
+say() { echo "$name: $*" >&2; }
+die() { say "error: $*"; exit 1; }
+k() { kubectl -n "$NAMESPACE" "$@"; }
+
+workspace="" file=$SITE_IMAGES
+while [[ ${1:-} == -* ]]; do
+    case $1 in
+        -o|--output)    file=${2:?a file has to follow $1}; shift ;;
+        -w|--workspace) workspace=${2:?a name has to follow $1}; shift ;;
+        -h|--help)      sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit ;;
+        *)              die "there is no option $1. See $name --help" ;;
+    esac
+    shift
+done
+read -r -d '' -a all <<< "$IMAGES"
+images=("$@")
+(( $# )) || images=("${all[@]}")
+(( ${#images[@]} )) || die "which images? Name them, or set IMAGES in site.conf"
+for image in "${images[@]}"; do [[ $image =~ ^[A-Za-z0-9._:/@-]+$ ]] || die "this is no name of an image: $image"; done
+[[ -n $workspace ]] || workspace=${ONLY_WORKSPACE:-${K8S_COURSE-$(cat ~/.dsmlp-default-workspace 2> /dev/null)}}
+[[ -n $workspace ]] || die "you have no default workspace, and the pods need one: $name --workspace NAME"
+{ : > "$file.new"; } 2> /dev/null || die "cannot write to $(dirname "$file"). Name another file, and copy it there: $name --output FILE"
+
+# In the repository it is with what runs in the jobs, and in the packages it is here
+probe=$here/probe.sh
+[[ -r $probe ]] || probe=$here/../job/modules/probe.sh
+text=$(< "$probe") || die "cannot read $probe"
+back='\' quote='"'
+text=${text//"$back"/"$back$back"} text=${text//"$quote"/"$back$quote"} text=${text//$'\n'/"${back}n"} text=${text//$'\t'/"${back}t"}
+
+work=$(mktemp -d) || exit
+session=$$-$RANDOM pods=()
+trap 'rm -rf "${work:?}" "$file.new"; k delete pod "${pods[@]}" --ignore-not-found --wait=false > /dev/null 2>&1' EXIT
+trap 'exit 130' INT TERM HUP
+
+manifest() {                    # POD IMAGE
+    cat <<P
+{"apiVersion": "v1", "kind": "Pod",
+ "metadata": {"name": "$1", "namespace": "$NAMESPACE", "labels": {"dsmlp/user": "$user", "dsmlp/course": "$workspace", "slurm-mio/role": "survey"}},
+ "spec": {
+  "restartPolicy": "Never", "priorityClassName": "normal", "activeDeadlineSeconds": 3600, "enableServiceLinks": false,
+  "containers": [{
+   "name": "probe", "image": "$2", "imagePullPolicy": "Always",
+   "command": ["/bin/bash", "-p", "-c", "$text"],
+   "env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"}],
+   "resources": {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"cpu": "1", "memory": "1Gi"}}}]}}
+P
+}
+
+# Look into the image $2 with the pod $1, and leave what it has in $3. False if that fails, with the reason in $3.why
+look_into() {
+    local state phase digest why reason until=$(( SECONDS + ${PULL_LIMIT:-1800} ))
+    manifest "$1" "$2" | k create -f - > /dev/null 2> "$3.why" || return
+    while :; do
+        state=$(k get pod "$1" -o jsonpath='{.status.phase}|{.status.containerStatuses[0].imageID}|{.status.containerStatuses[0].state.waiting.reason}|{.status.containerStatuses[0].state.waiting.message}{.status.conditions[?(@.type=="PodScheduled")].message}' 2> /dev/null)
+        IFS='|' read -r phase digest reason why <<< "$state"
+        case $phase in Succeeded) break ;; Failed) echo "its pod has failed: $(k logs --tail=3 "$1" 2>&1)" > "$3.why"; return 1 ;; esac
+        [[ $reason != @(ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError) ]] || { echo "$reason: $why" > "$3.why"; return 1; }
+        (( SECONDS < until )) || { echo "nothing after $(( SECONDS / 60 )) minutes${reason:+: $reason}${why:+: $why}" > "$3.why"; return 1; }
+        sleep 1
+    done
+    { echo "image $2"; [[ $digest != *@* ]] || echo "digest ${digest##*@}"; date -u +'date %F'; k logs "$1"; } > "$3.new" 2> "$3.why" || return
+    [[ $(tail -n 1 "$3.new") == end ]] && grep -q '^command ' "$3.new" || { echo "its answer is not complete" > "$3.why"; return 1; }
+    mv "$3.new" "$3"
+}
+
+say "looking into ${#images[@]} images, each with a pod in the workspace $workspace. This can take many minutes"
+for i in "${!images[@]}"; do pods+=("slurm-mio-survey-$session-$i"); done
+for i in "${!images[@]}"; do look_into "${pods[i]}" "${images[i]}" "$work/$i" & done
+wait
+
+# What the old file says about the image $1
+old() { [[ ! -r $file ]] || awk -v want="$1" '$1 == "image" { on = $2 == want } on' "$file"; }
+
+rc=0
+for i in "${!images[@]}"; do
+    image=${images[i]}
+    if [[ -r $work/$i ]]; then
+        cat "$work/$i" >> "$file.new"
+        say "$image: $(grep -c '^command' "$work/$i") programs, $(grep -c '^python' "$work/$i") Python packages, $(grep -c '^library' "$work/$i") libraries"
+    else
+        rc=1 kept=$(old "$image")
+        [[ -z $kept ]] || echo "$kept" >> "$file.new"
+        say "error: $image: $(head -n 3 "$work/$i.why")${kept:+. What was known from $(sed -n 's/^date //p' <<< "$kept") stays}"
+    fi
+done
+# If only some were asked for, the others stay. If all were, those that IMAGES no longer names go
+if (( $# )) && [[ -r $file ]]; then
+    while read -r _ image; do [[ " ${images[*]} " == *" $image "* ]] || old "$image" >> "$file.new"; done < <(grep '^image ' "$file")
+fi
+chmod 644 "$file.new" && mv "$file.new" "$file" || exit
+say "wrote $file"
+exit $rc

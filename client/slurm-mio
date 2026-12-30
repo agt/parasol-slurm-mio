@@ -27,12 +27,15 @@
 #                   It counts for each Slurm that this script starts from then on. It is no lock: users can change their own Slurm
 #   HEAD_COMMAND    what starts the controller, if it is not in HEAD_IMAGE
 #   ONLY_WORKSPACE  the one workspace that has the files of this Slurm (test/live/install.sh)
-#   user, NAMESPACE, WORKSPACES and PROC (for tests)
+#   IMAGES          the images that slurm-mio-survey looks into
+#   SITE_IMAGES     the file in which it says what they have (default: site.images beside this script). "module" in the shell and the jobs reads it
+#   SITE_NAMES      what names of modules mean at this site (default: site.names beside this script). See job/modules/names
+#   user, NAMESPACE, WORKSPACES, PROC and MODULES (for tests)
 # At its end it reads site.conf beside it, if there is one: the place for what a site changes, because an upgrade replaces client.conf
 # The manual page is slurm-mio.1
 
 name=${0##*/} here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS=""
+user=$(id -un) NAMESPACE=$user PROC=/proc HEAD_COMMAND=slurm-mio-head ONLY_WORKSPACE="" SETTINGS="" SITE_IMAGES=$here/site.images SITE_NAMES=$here/site.names MODULES=/run/slurmctld/modules
 WORKSPACES='^(/dsmlp/[^/]+/([^/]+)/home/'$user')(/.*)?$'
 source "${SLURM_MIO_CLIENT_CONF:-$here/client.conf}" || exit
 head=$CLUSTER-head labels="slurm-mio/cluster=$CLUSTER,slurm-mio/role=head"
@@ -219,6 +222,14 @@ start() {
         [[ -z $why || $why == "$told" || -n $making && $(( SECONDS - begin )) -lt ${START_QUIET:-20} ]] || { say "waiting: $why"; told=$why; }
         k wait pod -l "$labels" --for=condition=Ready --timeout=3s > /dev/null 2>&1 || sleep 0.5
     done
+    [[ -z $made ]] || tell_site
+}
+
+# What the site knows about names of modules and about images. The head keeps it in the user's directory, where the jobs see it, too.
+# Without the two files it gets an empty one, or what was there would stay. It is only for hints, so nobody hears if this fails
+tell_site() {
+    { [[ ! -r $SITE_NAMES ]] || awk '{ print "names " $0 }' "$SITE_NAMES"; [[ ! -r $SITE_IMAGES ]] || cat "$SITE_IMAGES"; } |
+        k exec -i -c shell "$pod" -- /bin/bash -c 'cd "$1/images" && cat > ".site.$$" && mv -f ".site.$$" .site' slurm-mio "$MODULES" > /dev/null 2>&1
 }
 
 # Become the words after the options, in the shell's container and in the right directory. To be called in a subshell
@@ -227,7 +238,7 @@ run() {
     [[ -t 0 && -t 1 ]] && streams=(-i -t) term=${TERM:-dumb}
     # initenv gives the shell the user's name, as in the user's other pods. Not a login shell: some images would set the PATH anew
     exec kubectl -n "$NAMESPACE" exec "${streams[@]}" -c shell "$pod" -- /opt/k8s-support/bin/initenv-createhomedir.sh /bin/bash -c \
-        'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 4; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$@"
+        'read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo "$sid" > "/tmp/session.$1"; PATH=$2:$PATH; [[ ! -r $5/shell.sh ]] || . "$5/shell.sh"; cd ~ && { [[ -z $3 ]] || cd "$3" || exit; }; [[ -z $4 ]] || export TERM=$4; shift 5; exec "$@"' slurm-mio "$session" "$SLURM/bin" "$directory" "$term" "$MODULES" "$@"
 }
 
 # The same, and as with ssh it ends when this side is gone. kubectl alone would leave it there: a shell that nobody reads,

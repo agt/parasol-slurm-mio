@@ -1,6 +1,6 @@
 .\" The manual page of client/slurm-mio. recipe/build-client.sh puts it into the packages.
 .\" To read it from here: man -l client/slurm-mio.1
-.TH SLURM-MIO 1 "2026-12-24" "PARASOL" "User Commands"
+.TH SLURM-MIO 1 "2026-12-30" "PARASOL" "User Commands"
 .SH NAME
 slurm-mio \- open a shell in your own small Slurm on PARASOL
 .SH SYNOPSIS
@@ -114,6 +114,74 @@ Otherwise it starts in the home directory.
 Your personal home directory is
 .I ~/private
 there.
+.SH MODULES
+Scripts from other clusters often have lines such as
+.BR "module load cuda/11.8" .
+There are no modules here: a job has the software of its image.
+So
+.B module load
+looks whether the image has what the name means.
+If it has, there is nothing to do, and a note says so if the version is another one.
+If not, the command names images that have it, as far as they are known, and fails.
+To run a job in another image:
+.BR "sbatch \-\-container=IMAGE" .
+.PP
+.B module avail
+shows what the image has,
+.B module spider NAME
+which images have something, and
+.B module probe IMAGE
+looks into another image with a small job.
+.B module help
+shows the others.
+.PP
+If a name is not known, or means something else to you, write a line into
+.I ~/private/.slurm-mio-names
+in the shell, such as this one for the program samtools, and this one for a name that needs nothing:
+.PP
+.in +4n
+.EX
+samtools* | command:samtools
+ourlab\-setup | nothing
+.EE
+.in
+.PP
+Your lines come before those of the site, and those before the ones that come with
+.BR slurm-mio .
+.B module names
+shows all of them.
+.PP
+To turn all this off, put
+.B export PARASOL_MODULES=off
+into the script, or type it before
+.BR sbatch .
+Then
+.B module load
+and the others look at nothing, say nothing and always succeed. Only
+.BR "module avail" ,
+.BR show ,
+.BR spider ,
+.BR names ,
+.B probe
+and
+.B help
+still answer.
+If a program is missing, the script fails where it calls it.
+To turn it off for good, write this as the first line of
+.IR ~/private/.slurm-mio-names :
+.PP
+.in +4n
+.EX
+* | nothing
+.EE
+.in
+.PP
+Where the image has only
+.BR micromamba ,
+.B conda activate
+and
+.B source activate
+use that.
 .SH EXIT STATUS
 .B slurm-mio
 ends with the exit status of the shell or of the
@@ -149,11 +217,25 @@ It is read after
 .IR client.conf ,
 if it is there.
 .TP
+.I site.names
+What names of modules mean at this site. See
+.BR CONFIGURATION .
+.TP
+.I site.images
+What the images have that this site names.
+.B slurm-mio-survey
+makes it.
+.TP
 .I head.json
 The Kubernetes objects that are made for your Slurm.
 .TP
 .I ~/.dsmlp-default-workspace
 The name of your default workspace.
+.TP
+.I ~/private/.slurm-mio-names
+What names of modules mean to you, as the shell and the jobs see it.
+In your personal home directory it is
+.IR .slurm-mio-names .
 .TP
 .I ~/private/.slurm-mio
 The state and the logs of your Slurm, as the shell and the jobs see it.
@@ -200,6 +282,43 @@ What starts the controller, if it is not in
 .TP
 .B ONLY_WORKSPACE
 The only workspace in which this copy works.
+.TP
+.B IMAGES
+The images that
+.B slurm-mio-survey
+looks into.
+.TP
+.B SITE_IMAGES
+Another place for
+.IR site.images .
+.TP
+.B SITE_NAMES
+Another place for
+.IR site.names .
+.PP
+.B slurm-mio-survey
+is beside
+.BR slurm-mio .
+It starts a small pod for each image in
+.BR IMAGES ,
+or for those that you name, and writes what they have into
+.IR site.images .
+With that,
+.B module load
+can name an image that has what the job's own has not.
+Call it again when an image has changed.
+.PP
+.I site.names
+is for names of modules that are not known, or that are to mean something else here.
+It has lines of the form
+.IR "NAMES | NEEDS | WORDS | ADVICE" ,
+as in
+.I job/modules/names
+in the repository, where the first lines explain them.
+In the shell,
+.B module names
+says where that file is.
+Both files reach a Slurm when that starts.
 .SH EXAMPLES
 Open a shell in your Slurm:
 .PP

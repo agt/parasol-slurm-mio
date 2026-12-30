@@ -108,7 +108,7 @@ def write(path, text, mode=0o600):
 def prepare(cluster, settings):
     """Make the directory of a private Slurm, or bring it up to date."""
     data = cluster["data"]
-    for d in ("", "/state", "/log", "/job"):
+    for d in ("", "/state", "/log", "/job", "/images"):
         os.makedirs(data + d, mode=0o700, exist_ok=True)
     os.chmod(data, 0o700)
     if not os.path.exists(data + "/slurm.key") or os.path.getsize(data + "/slurm.key") < 1024:

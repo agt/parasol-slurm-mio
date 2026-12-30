@@ -58,6 +58,28 @@ class Files(Base):
         self.assertIn(f'home = "{self.home}"}}\n', first)
         self.assertEqual(os.stat(head.SHARED + "/conf").st_mode & 0o777, 0o700)         # it has the key
 
+    def test_module_for_the_shell(self):
+        """The same files as in the pods of jobs. Called again when the container starts again, while somebody uses them."""
+        head.conf.prepare(self.head.cluster, self.head.settings)
+        for _ in 1, 2:
+            self.head.modules()
+            there = head.SHARED + "/modules"
+            self.assertEqual(sorted(os.listdir(there)), ["bash-env.sh", "bin", "images", "module.sh", "my-names", "names", "probe.sh", "shell.sh"])
+            self.assertEqual(sorted(os.listdir(there + "/bin")), ["activate", "deactivate", "module"])
+            self.assertTrue(os.access(there + "/bin/module", os.X_OK))
+            self.assertTrue(os.path.samefile(there + "/images", self.data + "/images"))
+            self.assertEqual(os.readlink(there + "/my-names"), self.home + "/private/.slurm-mio-names")
+
+    def test_every_change_of_the_scripts_is_a_new_version(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(head, "JOB_SCRIPTS", d):
+            os.mkdir(d + "/modules")
+            versions = []
+            for name in ("a.sh", "modules/names", "modules/names"):
+                with open(f"{d}/{name}", "a") as f:
+                    f.write("x")
+                versions.append(head.script_version())
+            self.assertEqual(len(set(versions)), 3)
+
 
     def test_one_name_for_the_user(self):
         """Some machines have a line of their own for the uid, before the user's and with the group 0. slurmctld would take that."""

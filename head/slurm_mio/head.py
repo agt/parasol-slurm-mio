@@ -148,6 +148,21 @@ class Head:
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
         conf.write(SHARED + "/conf/slurm.conf", text + conf.plugin_dir(slurm.PREFIX))
         os.environ["SLURM_CONF"] = SHARED + "/conf/slurm.conf"
+        self.modules()
+
+    def modules(self):
+        """"module" for the shell, as the pods of jobs have it (job/modules). Each file is replaced as a whole, because somebody
+        may be in the shell when this container starts again."""
+        here, there = JOB_SCRIPTS + "/modules", SHARED + "/modules"
+        for directory, _, names in os.walk(here):
+            to = os.path.join(there, os.path.relpath(directory, here))
+            os.makedirs(to, mode=0o700, exist_ok=True)
+            for name in names:
+                with open(f"{directory}/{name}", "rb") as f:
+                    conf.write(f"{to}/{name}", f.read(), 0o700)
+        for name, to in (("images", self.data + "/images"), ("my-names", self.home + "/private/.slurm-mio-names")):
+            if not os.path.lexists(f"{there}/{name}"):
+                os.symlink(to, f"{there}/{name}")
 
     def start_slurmctld(self):
         self.whole_state()
@@ -307,9 +322,10 @@ def tell_user(text):
 def script_version():
     """Changes with every change of the scripts, so that nobody has to think of it."""
     digest = hashlib.sha256()
-    for path in sorted(glob.glob(JOB_SCRIPTS + "/*")):
-        with open(path, "rb") as f:
-            digest.update(f.read())
+    for path in sorted(glob.glob(JOB_SCRIPTS + "/**", recursive=True)):
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                digest.update(f.read())
     return digest.hexdigest()[:12]
 
 

@@ -83,6 +83,19 @@ elif args[0] == "get" and args[1] == "pod" and args[2].endswith("-head"):
     if closes := read("closes"):            # just after this look
         write("head", "")
         write("closes", "")
+elif args[0] == "create" and given["metadata"]["labels"].get("slurm-mio/role") == "survey":     # client/slurm-mio-survey. The command runs here, with the PATH of $FAKE/images/IMAGE
+    name, container = given["metadata"]["name"], given["spec"]["containers"][0]
+    there = f"{FAKE}/images/{re.sub('[/:]', '_', container['image'])}"
+    write("survey-" + name, container["image"])
+    write("survey-pod", json.dumps(given))
+    if os.path.isdir(there):
+        done = subprocess.run(container["command"], env={"PATH": there}, capture_output=True, text=True)
+        write("survey-log-" + name, done.stdout[:int(read("cut") or 10**9)])
+elif args[:2] == ["get", "pod"] and read("survey-" + args[2]):
+    known = os.path.exists(f"{FAKE}/survey-log-{args[2]}")
+    print("Succeeded|ghcr.io/x@sha256:abc||" if known else "Pending||ImagePullBackOff|there is no such image", end="")
+elif args[0] == "logs" and read("survey-" + args[-1]):
+    print(read("survey-log-" + args[-1]), end="")
 elif args[0] == "create":        # the pod in which test/live/install.sh builds Slurm. Its command runs here, with $FAKE/places instead of the pod's directories
     pod = given
     write("build-pod", json.dumps(pod))

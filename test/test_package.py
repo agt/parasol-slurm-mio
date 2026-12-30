@@ -50,7 +50,7 @@ class Packages(test_client.World):
         self.assertEqual(sorted(os.listdir(self.out)), ["deb", "slurm-mio-client-26.11.2-rc4.deb", "slurm-mio-client-26.11.2-rc4.zip", "zip"])
         for tree in self.trees:
             files = {os.path.relpath(os.path.join(d, f), tree): oct(os.stat(os.path.join(d, f)).st_mode & 0o777) for d, _, names in os.walk(tree) for f in names}
-            self.assertEqual(files, {"LICENSE": "0o644", "client/slurm-mio": "0o755", "client/client.conf": "0o644", "client/head.json": "0o644", "share/man/man1/slurm-mio.1.gz": "0o644"})
+            self.assertEqual(files, {"LICENSE": "0o644", "client/slurm-mio": "0o755", "client/slurm-mio-survey": "0o755", "client/probe.sh": "0o755", "client/client.conf": "0o644", "client/head.json": "0o644", "share/man/man1/slurm-mio.1.gz": "0o644"})
 
     def test_what_dpkg_puts_outside_opt(self):
         """Only the link to the page, and the licence. And it asks no question about client.conf, which has to be that of the new build."""
