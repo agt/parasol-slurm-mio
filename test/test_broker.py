@@ -427,12 +427,70 @@ class Life(World):
         self.rounds(3)
         self.assertIn("Pod 0 could not be made ready: slurm ended with Error, exit code 1: cp: No space left on device", "\n".join(self.messages))
 
-    def test_out_of_memory(self):
-        self.start(requeue=True)
+    def out_of_memory(self):
         self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}
+
+    def runs_again(self, serial):
+        """Slurm has requeued the job. Its new pods come, and it runs."""
+        job, gang = self.slurm.jobs["1000"], f"slurm-1000-t{serial}"
+        job.update(job_state=["PENDING"], restart_cnt=job["restart_cnt"] + 1)
+        self.rounds(2)
+        self.assertEqual((list(self.kube.jobs), job["hold"]), ([gang], False), self.messages)
+        self.arrive(gang)
         self.rounds()
+        self.assertEqual(job["partition"], "pods", self.messages)
+        job.update(job_state=["RUNNING"], start_time=n(int(self.time)))
+        self.slurm.nodes[gang + "-0"]["state"] = ["ALLOCATED", "DYNAMIC_NORM"]
+        self.rounds()
+
+    def test_out_of_memory(self):
+        """Without --requeue nothing runs again. The machine may have been the cause, so the message names both."""
+        self.start()
+        self.out_of_memory()
+        self.rounds()
+        self.assertRegex(self.slurm.jobs["1000"]["admin_comment"], r"^Out of memory: the job used more than its \d+Mi, or its machine had none left\. .* --mem$")
+        self.assertNotIn("oom", broker.marks_of(self.slurm.jobs["1000"]))
+
+    def test_out_of_memory_with_requeue_runs_once_more(self):
+        gang, job = self.start(requeue=True, features="fast"), self.slurm.jobs["1000"]
+        self.out_of_memory()
+        self.rounds()
+        self.assertIn("It runs once more", job["admin_comment"])
+        self.assertEqual((job["requeue"], self.slurm.nodes[gang + "-0"]["state"][0]), (True, "DOWN"))
+        self.slurm.nodes[gang + "-0"]["state"] = ["ALLOCATED", "DYNAMIC_NORM"]           # as if Slurm had not heard it: the same run does not count twice
+        self.rounds()
+        self.assertTrue(job["requeue"])
+        self.runs_again(2)
+        self.assertEqual(broker.marks_of(job)["user"], "fast")
+        self.restart_head()                                                             # a new head knows it, too
+        self.out_of_memory()
+        self.rounds()
+        self.assertIn("This was the second time", job["admin_comment"])
+        self.assertFalse(job["requeue"])
+
+    def test_another_loss_does_not_count_as_out_of_memory(self):
+        self.start(requeue=True)
+        self.kube.pods[0]["status"] = {"phase": "Failed", "reason": "Evicted"}
+        self.rounds()
+        self.runs_again(2)
+        self.out_of_memory()
+        self.rounds()
+        self.assertTrue(self.slurm.jobs["1000"]["requeue"])
+        self.runs_again(3)
+
+    def test_out_of_memory_that_slurm_sees_first(self):
+        """The job is back in the queue before the broker has looked."""
+        self.start(requeue=True)
+        self.out_of_memory()
+        self.runs_again(2)
+        self.assertEqual(broker.marks_of(self.slurm.jobs["1000"])["oom"], "slurm-1000-t1")
+        self.assertIn("requeued. Out of memory: ", "\n".join(self.messages))
+        self.out_of_memory()
+        self.slurm.jobs["1000"].update(job_state=["PENDING"], restart_cnt=2)
+        self.rounds(2)
+        self.assertTrue(self.slurm.jobs["1000"]["hold"])
         self.assertIn("Out of memory", self.slurm.jobs["1000"]["admin_comment"])
-        self.assertFalse(self.slurm.jobs["1000"]["requeue"])
+        self.assertNotIn("oom", broker.marks_of(self.slurm.jobs["1000"]))               # once released, it starts anew
 
     def test_a_typed_command_is_told_why(self):
         """Slurm itself says only "Node failure" there."""
@@ -440,7 +498,7 @@ class Life(World):
         self.kube.pods[0]["status"] = {"phase": "Failed", "containerStatuses": [{"state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}}]}
         self.rounds()
         told = [w for w in self.slurm.log if " notify " in w or "state=down" in w]
-        self.assertRegex(told[0], "^scontrol notify 1000 Out of memory: .* Ask for more with --mem$")
+        self.assertRegex(told[0], "^scontrol notify 1000 Out of memory: .* ask for more with --mem$")
         self.assertIn(f"nodename={gang}-0 state=down", told[1])                         # after it, the command has gone
 
     def test_kubernetes_ends_the_pod_of_a_batch_job(self):
