@@ -25,4 +25,14 @@
 | U08 MPI on one node | `wrong result` | `--mpi=pmix` with each `srun`, and `salloc` or a script instead of the typed line | The part that is wrong is plain `srun`: four times "rank 0/1", `COMPLETED`, status 0 (1051, 1054). `mpirun` and `srun --mpi=pmix` in a script are right (1051), also in `salloc --container=IMAGE` (1057). Typed `srun --container=IMAGE --mpi=pmix` fails: "task 0 launch failed: Unspecified error", 4 of 4 (1050, 1055, 1056, 1059) |
 | U09 Server and clients in one job | `works` | Nothing | vLLM with Qwen2.5-0.5B on `medium`. The server answered after 64 s, three answers came, and the job ended by itself (1053) |
 
+### Common uses, several pods
+
+All of these need several pods, so `job_limit.pods` above 1.
+
+| Case | Result | What a user has to change | What happened |
+|---|---|---|---|
+| U10 MPI across nodes | `wrong result` | `--mpi=pmix` (Open MPI) or `--mpi=pmi2` (MPICH) with each `srun`, and `export OMPI_MCA_coll_ucc_enable=0` for Open MPI | Plain `srun` is the part that is wrong: "rank 0/1" from each task, `COMPLETED` (1078, 1080, 1089, 1090). `srun --mpi=pmix`, `mpirun` and MPICH's `--mpi=pmi2` give 4 ranks on 2 hosts (1078, 1080). With both pods on one machine Open MPI hangs, 3 of 3, in `srun` and in `mpirun` (1079, 1093, 1095); with the variable it runs (1094, 1096). MPICH's `mpirun` typed after `salloc -N 2` hung until I stopped it after 90 s: "unable to get host address for probe-t108-head" (1092) |
+| U11 PyTorch on several nodes | `works with changes` | Class, image and a venv. Accelerate with one GPU in each pod needs `--multi_gpu` and `--machine_rank` | World size 2 and a falling loss with `torchrun` (1084) and Lightning (1086). Accelerate's script with one GPU for each node ran as two separate trainings, "rank 0/1", and ended as `COMPLETED` (1085). That is Accelerate's own rule: it goes distributed by itself only if it sees more than one GPU on a machine. With the two options it is right (1098) |
+| U12 Ray and Dask | `works with changes` | `export RAY_AUTH_MODE=disabled` for Ray | Ray without the variable: "Token authentication is enabled on this client, but it has no token" (1081). With it 2 nodes and tasks on both (1082). dask-mpi: 2 workers, with `mpirun` and with `srun --mpi=pmix`, and errors only while it ends (1083, 1097). dask-jobqueue from the shell of the head: 2 workers after 14 s, and no job left after it closed (1115, 1116) |
+
 
