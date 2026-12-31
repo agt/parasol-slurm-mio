@@ -90,7 +90,7 @@ def marks_of(job):
 
 
 def marks_text(job, gang, serial, bad, features, oom=None):
-    """The Extra field: "rq" is whether it was submitted with --requeue, "user" its own --constraint, "oom" the gang that ran out of memory."""
+    """The Extra field: "rq" is whether it was submitted with --requeue, "user" the features that the user gave with "scontrol update", "oom" the gang that ran out of memory."""
     old = marks_of(job)
     oom = old.get("oom", "") if oom is None else oom
     new = {k: old[k] for k in OURS if old.get(k)}

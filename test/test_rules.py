@@ -105,6 +105,13 @@ class Marks(Rules):
         self.assertFalse(self.accepted(partition="large,large", tres_per_job="gres/gpu:1")[1])
         self.assertEqual(self.accepted(partition="pods")[0]["partition"], "batch")         # the broker's own
 
+    def test_foreign_features(self):
+        """Slurm itself says only "Invalid feature specification"."""
+        for script in "#!/bin/bash\n", None:
+            job, said = self.accepted(script=script, features="lustre&exclusive", prefer="ib", batch_features="lustre")
+            self.assertEqual((job["features"], job["prefer"], job["batch_features"], job["extra"]), ("", "", "", ""))
+            self.assertEqual(said, [f"note: ignoring --{o}: PARASOL's machines have no features. To choose a GPU: -p CLASS or --gpus=MODEL:N" for o in ("constraint=lustre&exclusive", "prefer=ib", "batch=lustre")])
+
     def test_priority_in_a_script(self):
         """sbatch drops this one without a word."""
         for line, extra in ("#SBATCH --priority=low", "prio=low"), ("#SBATCH -n 1 --priority low # x", "prio=low"), ("#SBATCH --priority=lower", ""), ("# --priority=low", ""):

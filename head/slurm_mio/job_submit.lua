@@ -103,6 +103,15 @@ function slurm_job_submit(job, partitions, uid)
     if job.partition then marks.class = gpu_class(job.partition) end
     job.partition = "batch"
 
+    -- Names of machines' features come from other clusters, too. The only feature here is the broker's own, the name of the gang
+    for _, o in ipairs{{"--constraint", "features"}, {"--prefer", "prefer"}, {"--batch", "batch_features"}} do
+        local typed = job[o[2]]
+        if typed and typed ~= "" then
+            slurm.log_user("note: ignoring %s=%s: PARASOL's machines have no features. To choose a GPU: -p CLASS or --gpus=MODEL:N", o[1], typed)
+            job[o[2]] = ""
+        end
+    end
+
     -- The image of the job. For Slurm this option is a directory for runc, which PARASOL has not
     if job.container and job.container ~= "" then
         if not job.container:match("^[%w%._/:@+-]+$") then return refuse("cannot read --container=%s", job.container) end
@@ -232,7 +241,7 @@ function slurm_job_modify(job, record, partitions, uid)
         if not asked then return refuse(RESERVATION, job.reservation) end
         if record.partition ~= "batch" then return refuse("this job has its pods already, and they stay under the reservation that they have") end
         local extra = (" " .. (record.extra or "")):gsub(" resv=%S+", ""):sub(2)
-        -- Before the rest: the last mark is the user's --constraint, which may have spaces
+        -- Before the rest: the last mark has the features that the user gave with "scontrol update", and may have spaces
         job.extra = "resv=" .. asked .. (extra ~= "" and " " .. extra or "")
         job.reservation = ""
     end
