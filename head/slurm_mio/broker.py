@@ -592,10 +592,12 @@ class Broker:
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:
                 if c["type"] == "PodScheduled" and c["status"] == "False":
+                    wants, model = pod["spec"]["containers"][0]["resources"]["limits"].get("nvidia.com/gpu"), (pod["spec"].get("nodeSelector") or {}).get("gputype")
+                    machine = f"no machine with GPU model {model}" if model else f"no machine of class {pod['metadata']['labels'].get('gpu-class', 'small')}"
                     if "Insufficient nvidia.com/gpu" in c.get("message", ""):
-                        wants, kind = pod["spec"]["containers"][0]["resources"]["limits"].get("nvidia.com/gpu"), pod["metadata"]["labels"].get("gpu-class", "small")
-                        return f"Waiting for free GPUs: no machine of class {kind} has {wants} free now", False
-                    return "Waiting for Kubernetes: " + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
+                        return f"Waiting for free GPUs: {machine} has {wants} free now", False
+                    # Kubernetes counts all of its machines here, and nobody could see that it speaks of the job's model
+                    return f"Waiting for Kubernetes: {machine + ' takes this job now. ' if wants else ''}" + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
             for c in (pod["status"].get("initContainerStatuses") or []) + (pod["status"].get("containerStatuses") or []):
                 state = c["state"].get("waiting") or {}
                 if state.get("reason") not in (None, "PodInitializing", "ContainerCreating"):

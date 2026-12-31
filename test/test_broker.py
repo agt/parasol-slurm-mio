@@ -846,15 +846,31 @@ class Gpus(World):
         self.assertIn("one pod asks for 4 GPUs, and your quota is 2", job["admin_comment"])
         self.assertEqual(self.kube.jobs, {})
 
-    def test_no_free_gpus(self):
-        self.slurm.job(1000, tres_per_node="gres/gpu:a5000:2")
+    def why_unscheduled(self, message, **more):
+        self.slurm.job(1000, **more)
         self.rounds()
         for p in self.kube.pods:
-            p["status"]["conditions"] = [{"type": "PodScheduled", "status": "False", "message": "0/40 nodes are available: 3 Insufficient "
-                                          "nvidia.com/gpu, 37 node(s) didn't match Pod's node affinity/selector. preemption: 0/40 nodes are available"}]
+            p["status"]["conditions"] = [{"type": "PodScheduled", "status": "False", "message": message + " preemption: 0/40 nodes are available"}]
         self.rounds(3)
-        self.assertEqual(self.slurm.jobs["1000"]["admin_comment"], "Waiting for free GPUs: no machine of class medium has 2 free now")
         self.assertFalse(self.slurm.jobs["1000"]["hold"])
+        return self.slurm.jobs["1000"]["admin_comment"]
+
+    def test_no_free_gpus(self):
+        busy = "0/40 nodes are available: 3 Insufficient nvidia.com/gpu, 37 node(s) didn't match Pod's node affinity/selector."
+        self.assertEqual(self.why_unscheduled(busy, tres_per_node="gres/gpu:2", extra="class=medium"), "Waiting for free GPUs: no machine of class medium has 2 free now")
+
+    def test_no_free_gpus_of_a_model(self):
+        busy = "0/40 nodes are available: 3 Insufficient nvidia.com/gpu, 37 node(s) didn't match Pod's node affinity/selector."
+        self.assertEqual(self.why_unscheduled(busy, tres_per_node="gres/gpu:a5000:2"), "Waiting for free GPUs: no machine with GPU model a5000 has 2 free now")
+
+    def test_no_machine_with_that_model(self):
+        """--gpus=h100:1 while the only machine that has them for our users takes no pods."""
+        closed = "0/42 nodes are available: 15 node(s) were unschedulable, 22 node(s) had untolerated taint(s), 5 node(s) didn't match Pod's node affinity/selector."
+        self.assertEqual(self.why_unscheduled(closed, tres_per_job="gres/gpu:h100:1"), f"Waiting for Kubernetes: no machine with GPU model h100 takes this job now. {closed}")
+
+    def test_no_machine_for_a_job_without_gpus(self):
+        full = "0/42 nodes are available: 42 Insufficient memory."
+        self.assertEqual(self.why_unscheduled(full), "Waiting for Kubernetes: " + full)
 
 
 class Quota(World):
