@@ -162,7 +162,7 @@ such a class would have waited for ever. Which classes these are is the list `ga
 | Who is asked for the hours | The workspace. `--account` stays without effect |
 | Longest job | No limit of ours. Galends says how long a reservation can be |
 | A job may be stopped soon | `squeue` shows every warning of Galends. At a risk of a half or more the job gets its own `--signal`, once |
-| A job cannot start as things are | It keeps waiting, and `squeue` shows why, in the words of Galends |
+| A job cannot start as things are | It keeps waiting, and `squeue` shows why, in the words of Galends. Its advice to change labels and annotations of the Kubernetes Job is left out, and `scontrol update jobid=N reservation=...` stands there instead (`galends.news`) |
 
 What follows from it, or was added:
 

@@ -9,11 +9,20 @@ only the controller ever writes "suspend". The other side of this is
 docs/SLURM-INTEGRATION.md in the repository gpu-reservation-controller.
 """
 import dataclasses
+import re
 
 from .shape import number
 
 MODE = "galends/admission-mode"
 ON_DEMAND, WAIT, BOOKING = "on-demand", "reservation", "reservation-id"         # its words for: a lease; whichever booking fits; the one that is named
+
+CHANGE = "scontrol update jobid={job} reservation="
+OTHER = f"Name another: {CHANGE}res-NUMBER (or wait, or on-demand)"
+ADVICE = {                      # what our user can do, by the reason of the controller's event
+    "NoReservation": f"Book one, or run on demand for a charge: {CHANGE}on-demand",
+    "ReservationUnavailable": OTHER,
+    "ReservationTooSmall": OTHER,
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -27,6 +36,10 @@ class Terms:
 
     def waits_for(self, gpu_class):
         return {ON_DEMAND: "GPUs on demand", BOOKING: f"your GPU booking res-{self.booking}"}.get(self.mode, f"a GPU booking of yours of class {gpu_class}")
+
+    def words(self, gpu_class):
+        """All of it, for the user."""
+        return self.waits_for(gpu_class) + ("" if self.mode == BOOKING else f" for at least {self.seconds // 60} minutes")
 
 
 def class_of(shape, marks, settings):
@@ -100,3 +113,30 @@ def warning(pods):
                 risk = 1.0                                      # its documents say so
             worst = max(worst, (risk, " ".join(text.split())))
     return worst
+
+
+def plain(text):
+    """What the controller says, without what only somebody who uses Kubernetes directly can do. It speaks of labels and annotations of the
+    Kubernetes Job then, which our users never see. A text that names none of them stays as it is."""
+    if "galends/" not in text:
+        return text
+    text = re.sub(r" \(galends/[^()]*\)|(?: named)? in galends/[\w-]+", "", text)        # only says where something stands: the reason around it stays
+    kept = []
+    for sentence in re.split(r"(?<=\.) +(?=[A-Z])", text):
+        if found := re.search(r"galends/|\bannotation\b", sentence):
+            clauses = re.split(r"(?<=[;:]) ", sentence[:found.start()])[:-1]              # those before the one that names it
+            sentence = " ".join(clauses).rstrip(";:") + "." if clauses else ""
+        kept.append(sentence)
+    return " ".join(filter(None, kept))
+
+
+def news(reason, text, job, otherwise, most=400):
+    """Why a job waits: the controller's own words, but with our advice in the place of its own. The advice is never cut off.
+    "otherwise" is said if it has said nothing, or nothing for our users."""
+    advice = ADVICE[reason].format(job=job) if "galends/" in text and reason in ADVICE else ""
+    text = plain(text) or otherwise
+    if not advice:
+        return text[:most]
+    room = most - len(advice) - 1
+    text = text if text.endswith(".") else text + "."
+    return (text if len(text) <= room else text[:room - 3] + "...") + " " + advice
