@@ -134,7 +134,8 @@ def news(reason, text, job, otherwise, most=400):
     """Why a job waits: the controller's own words, but with our advice in the place of its own. The advice is never cut off.
     "otherwise" is said if it has said nothing, or nothing for our users."""
     advice = ADVICE[reason].format(job=job) if "galends/" in text and reason in ADVICE else ""
-    text = plain(text) or otherwise
+    # Where on demand is turned off, it names the two other modes with its own words
+    text = plain(text).replace("use reservation or reservation-id instead", f"use a booking instead: {CHANGE.format(job=job)}res-NUMBER (or wait)") or otherwise
     if not advice:
         return text[:most]
     room = most - len(advice) - 1

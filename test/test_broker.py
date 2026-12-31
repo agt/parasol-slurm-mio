@@ -1205,6 +1205,10 @@ class Reservations(World):
                 ("OnDemandPaused", "Nothing about this Job needs to change. A job asking for fewer GPUs or a shorter galends/minimum-runtime-seconds may start sooner. "
                  "If this persists, contact support: help@example.edu", "Nothing about this Job needs to change. If this persists, contact support: help@example.edu"),
                 ("JobHeld", "On hold (galends/admission-hold), so it is not admitted. Remove the annotation to have it admitted.", "On hold, so it is not admitted."),
+                ("JobNotAdmissible", "This Job cannot be admitted for GPUs as written: on-demand admission is turned off on this cluster -- use reservation or reservation-id instead. "
+                 "It stays suspended until that is fixed; if it looks right, contact support: help@example.edu",
+                 "This Job cannot be admitted for GPUs as written: on-demand admission is turned off on this cluster -- use a booking instead: "
+                 "scontrol update jobid=1000 reservation=res-NUMBER (or wait). It stays suspended until that is fixed; if it looks right, contact support: help@example.edu"),
                 ("NoReservation", "Set its galends/admission-mode label.",                                      # nothing is left of it
                  "Waiting for your GPU booking res-42. Book one, or run on demand for a charge: scontrol update jobid=1000 reservation=on-demand"),
                 ("JobIgnored", "Set its galends/admission-mode label.", "Waiting for your GPU booking res-42"),
