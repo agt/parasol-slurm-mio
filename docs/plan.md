@@ -176,6 +176,8 @@ What follows from it, or was added:
   can see whether the time limit was typed. A time that is given later takes the mark away.
 - The controller of Galends adds 10 minutes to each lease for the start (`ONDEMAND_LEASE_BUFFER_MINUTES`), so
   the lease of 1 hour is one of 70 minutes there.
+- **A job that names such a class but asks for no GPU is refused**, with the advice to add `--gpus=1`. In Adam's test of rc5 on PARASOL one with `-p xlarge` waited for ever: Galends looks only at pods with
+  GPUs, and nobody else lets a pod onto these machines. There was only a note, which Nextflow does not show. In a class that needs no reservation it is still a note.
 - **An on-demand job does not wait for a booking that opens soon.** It uses one that is open and fits. If one opens
   later, the job moves to it only after its lease.
 - **The longest times of `launch.sh`, 12 hours or 48, are gone for all jobs**, also for those that need no reservation:
@@ -898,7 +900,7 @@ Each pod belongs to one job, so the pod can count for itself.
 - CPU time: `cpu.stat` of the pod's cgroup.
 - **Memory: the highest sum of `anon` and `shmem` in `memory.stat` that was seen, and not `memory.peak`.** The limit of the pod also counts the files that the kernel keeps in
   memory, and by the documentation of the kernel `memory.peak` most likely does, too. A job that reads a large data set would seem to need all of its memory, and `seff`
-  would tell the user the opposite of what is right. The price: a peak shorter than 5 seconds can be missed. Slurm's own way has the same fault, every 10 seconds here.
+  would tell the user the opposite of what is right. The price: a peak shorter than 5 seconds can be missed. Slurm's own way, for the steps, has the same fault, every 2 seconds here.
 - A machine with cgroup v1 has the same numbers under other names. If neither can be read, the fields stay empty and `seff` says so. It never shows 0 for "not known".
 - The broker takes the files of all pods of a job into its row, and deletes them a minute after its end. It reads the directory first, because of NFS.
 - A job that is shorter than some seconds shows less memory than it had, because nobody looked in time.
@@ -1014,6 +1016,12 @@ its plugin for the accounting of each step at its beginning and at its end, with
   that of the whole pod, which `seff` needs.
 - A step that is cut off by the end of its pod gets the end and the state of its job. `DerivedExitCode` is the highest exit code of the steps, as in Slurm.
 - When a pod is killed at once, what its steps did in the last five seconds is missing.
+- **Slurm looks at the memory of a step every 2 seconds** (`STEP_LOOK` in `conf.py`). It was 10, and in Adam's test of rc5 on PARASOL steps of less than about 10 seconds had no `MaxRSS`: the first look comes only after
+  that time, and the one at the end finds the program gone. Tried on 31 December with a real `slurmd` in a container, four steps of 200 MB for each length. With 10 seconds those of 8 had nothing and those of 12 all of it, with 5 seconds those of 4 nothing
+  and those of 6 all, with 2 seconds those of 1 nothing and those of 2 all.
+  What it costs is the CPU time of all `slurmstepd` in the pod: 0.2% of one CPU for one step, also with 100 programs in it, and 2.8% for 32 steps at once with 4 programs each (0.3% with 10 seconds, 7.8% with 1). A step looks through
+  all programs of the pod, so it grows with the square of the number of steps, and that is why it is not 1.
+- Slurm refuses a job with a larger `--acctg-freq` than ours. So `job_submit.lua` makes it 2 for a batch job, with a note. A typed `srun` or `salloc`, or an `srun` in a script that names a larger number itself, still gets Slurm's error.
 
 Tried in a container with a real `slurmctld`, `slurmd` and step manager: steps that succeed, fail and are cancelled, two tasks, an array, a job that was started again, a `salloc` and an `srun` in a typed `srun`. Not tried on PARASOL.
 
@@ -1021,7 +1029,7 @@ Tried in a container with a real `slurmctld`, `slurmd` and step manager: steps t
 
 1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three. `sacct_json` and, with a GPU, `gpu_sacct` are for the two faults that the cluster showed.
 2. Snakemake as it is (5 above), before everyone gets it.
-3. The rows for each `srun`: `sacct_steps`, `sacct_steps_lost` and `sacct_steps_salloc` in `test/live/check.sh`.
+3. The rows for each `srun`: `sacct_steps`, `sacct_steps_memory`, `sacct_steps_lost` and `sacct_steps_salloc` in `test/live/check.sh`.
 4. The use of the GPUs. Slurm's own way needs NVIDIA's library in the build, and it has no numbers for MIG slices. `nvidia-smi` in the pod is the other way.
 
 ## Later: jobs in other workspaces

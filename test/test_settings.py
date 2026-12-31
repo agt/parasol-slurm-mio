@@ -63,6 +63,10 @@ class Config(unittest.TestCase):
     def test_a_dependency_that_cannot_be_met_ends_the_job(self):
         self.assertIn("DependencyParameters=kill_invalid_depend\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
+    def test_short_steps_have_a_memory(self):
+        """Slurm looks for the first time after this many seconds. With 10, sacct had no MaxRSS for a step of 8."""
+        self.assertIn("JobAcctGatherFrequency=2\n", conf.slurm_conf(self.CLUSTER, settings.load()))
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

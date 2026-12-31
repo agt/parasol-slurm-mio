@@ -6,6 +6,7 @@ import secrets
 
 # Directories that each pod has for itself
 POD_ONLY = ("/tmp", "/var/tmp", "/dev/shm", "/run", "/scratch")
+STEP_LOOK = 2           # seconds between two looks of Slurm at the memory of a step. A step that ends before the first look has no MaxRSS
 FIRST_JOB = 1000        # the number of the first job, until slurm-mio --reset
 
 
@@ -37,7 +38,7 @@ def slurm_conf(cluster, settings):
         "GresTypes=gpu",
         "SlurmdParameters=config_overrides",            # the node is as large as the pod says, not as the machine
         "JobAcctGatherType=jobacct_gather/linux",
-        "JobAcctGatherFrequency=10",
+        f"JobAcctGatherFrequency={STEP_LOOK}",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
         # A job whose dependency can never be met is cancelled, unless it has --kill-on-invalid-dep=no. It would wait for ever, and the head with it
         "DependencyParameters=kill_invalid_depend",
@@ -102,7 +103,7 @@ def submit_rules(settings, home):
     table = ", ".join(f"{k} = {{{', '.join(json.dumps(n) for n in v)}}}" for k, v in names.items())
     table += ", model_class = {" + ", ".join(f"[{json.dumps(k)}] = {json.dumps(v)}" for k, v in settings["gpu_type_class"].items()) + "}"
     table += f", default_class = {json.dumps(settings['default_gpu_class'])}"
-    table += f", default_minutes = {settings['default_minutes']}, lease_minutes = {settings['default_lease_minutes']}"
+    table += f", default_minutes = {settings['default_minutes']}, lease_minutes = {settings['default_lease_minutes']}, step_look = {STEP_LOOK}"
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_submit.lua")) as f:
         return f"PARASOL = {{{table}, home = {json.dumps(home)}}}\n" + f.read()
 
