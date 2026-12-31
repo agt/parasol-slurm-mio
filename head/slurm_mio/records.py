@@ -19,7 +19,7 @@ import time
 import urllib.parse
 
 from . import conf, slurm
-from .shape import number
+from .shape import MODEL, gpus, number
 
 KEEP = 30 * 86400           # seconds after the end of a job
 PRUNE_EVERY = 86400
@@ -285,7 +285,7 @@ class Records:
             "timelimit": minutes(job["time_limit"]), "cpus_req": number(job["cpus"]), "mem_req": requested_memory(job),
             "nodes_alloc": number(job["node_count"]) if state else 0, "nodelist": job["nodes"] or "None assigned",
             "partition": job["partition"], "constraints": job["features"] or "", "id_qos": QOS.get(marks.get("prio"), 1), "id_resv": self.reservation(marks.get("resv"), submitted),
-            "tres_req": self.tres_text(job["tres_req_str"]), "tres_alloc": self.tres_text(job["tres_alloc_str"]) if state else "",
+            "tres_req": self.tres_text(with_gpus(job["tres_req_str"], asked_gpus(job))), "tres_alloc": self.allocated(job, submitted) if state else "",
             "derived_es": job["comment"] or None, "admin_comment": comment or None, "extra": job["extra"] or None, "system_comment": job["system_comment"] or None,
             "submit_line": job["submit_line"] or None, "work_dir": job["current_working_directory"] or "",
             "std_in": job["standard_input"] or "", "std_out": job["standard_output"] or "", "std_err": job["standard_error"] or "",
@@ -298,6 +298,21 @@ class Records:
         for c in text[1:]:
             value = value << 5 | "0123456789ABCDEFGHJKMNPQRSTVWXYZ".find(c)
         return value if 0 < value < 1 << 63 else 0
+
+    def allocated(self, job, submitted):
+        """What the job has or had. Slurm names the GPUs only while it runs, so after that they are those that the row has."""
+        text, has = job["tres_alloc_str"], {}
+        if not text or "gres/gpu" in text:                      # it has never started, or Slurm has begun to count them
+            return self.tres_text(text)
+        for kind, amount in re.findall(r"\bgpu(?::([^:,(]+))?:(\d+)(?=[(,]|$)", ",".join(job.get("gres_detail") or [])):    # gpu:a30:2(IDX:0-1), one text for each node
+            has[kind] = has.get(kind, 0) + int(amount)
+        if not has:
+            names = {i: name for name, i in self.tres.items() if name.startswith("gres/")}
+            before = (self.rows.get((job["job_id"], submitted)) or {}).get("tres_alloc") or ""
+            if known := [f"{names[int(i)]}={v}" for i, v in re.findall(r"(\d+)=(\d+)", before) if int(i) in names]:
+                return self.tres_text(",".join([text, *known]))
+            has = asked_gpus(job)                               # it has come and gone between two rounds, or without a head
+        return self.tres_text(with_gpus(text, has))
 
     def tres_text(self, text):
         """From cpu=2,mem=1.50G,gres/gpu:a30=1 to the numbers in Slurm's database: 1=2,2=1536,1002=1."""
@@ -405,6 +420,28 @@ class Records:
         most, average = text(max), text(lambda v: sum(v) // len(v))
         self.write_step(row, n, user_sec=user // 10**6, user_usec=user % 10**6, sys_sec=system // 10**6, sys_usec=system % 10**6,
                         tres_usage_in_max=most, tres_usage_in_min=text(min), tres_usage_in_ave=average, tres_usage_in_tot=text(sum))
+
+
+def asked_gpus(job):
+    """The GPUs that the whole job has asked for, by model, with "" for those without one. The options are the same as in shape.of()."""
+    nodes, tasks = max(1, number(job["node_count"])), max(1, number(job["tasks"], 1))
+    for of, times in ("job", 1), ("node", nodes), ("task", tasks), ("socket", nodes):
+        found = {}
+        for part in (job.get("tres_per_" + of) or "").split(","):
+            if amount := gpus(part) * times:
+                kind = re.search(rf"gpu:({MODEL})", part)
+                kind = kind[1].lower() if kind else ""
+                found[kind] = found.get(kind, 0) + amount
+        if found:
+            return found
+    return {}
+
+
+def with_gpus(text, has):
+    """Slurm counts GPUs in this text only with slurmdbd: without it AccountingStorageTRES=gres/gpu stops slurmctld. So we add them, as Slurm would: the sum, and each model."""
+    if not has or "gres/gpu" in (text or ""):
+        return text
+    return ",".join(filter(None, [text, f"gres/gpu={sum(has.values())}", *(f"gres/gpu:{kind}={n}" for kind, n in sorted(has.items()) if kind)]))
 
 
 def count(tasks):
