@@ -7,7 +7,7 @@
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
 | `patches/` | four small changes to slurmctld and its Lua plugin |
-| `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, and `seff` |
+| `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, `seff`, and what `sacctmgr` and `sreport` say |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build

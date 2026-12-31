@@ -971,7 +971,7 @@ How it is put in:
 - It is built with Slurm, in the same tree, and is under Slurm's licence like the patches. SQLite is in the public domain.
 
 **Only the reading is taken from Slurm, not the whole database.** The other 35,000 lines of the MySQL plugin write the rows, keep accounts and limits, and add up the usage. They are full of what only MySQL has:
-`on duplicate key` in 41 places, stored procedures, variables in queries. To translate that would be a port, and `slurmdbd` would have to run in each head for it. We have one user and need no accounts. So `sreport` and `sacctmgr` stay without an answer.
+`on duplicate key` in 41 places, stored procedures, variables in queries. To translate that would be a port, and `slurmdbd` would have to run in each head for it. We have one user and need no accounts. So `sreport` and `sacctmgr` only say that there are no accounts (`recipe/sacct/no-accounts`).
 
 **`seff`** is a small bash script of ours, which calls `sacct` and prints what the usual `seff` prints. That one needs Perl and Slurm's library for it, which the tree does not have. For a job
 that runs it says that the numbers are not the last ones.

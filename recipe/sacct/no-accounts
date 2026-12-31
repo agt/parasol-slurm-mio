@@ -1,0 +1,4 @@
+#!/bin/bash -p
+# In the place of sacctmgr and sreport. Slurm's own need slurmdbd, and here each user has a Slurm of their own, without accounts
+echo "${0##*/}: error: there are no accounts here, and no job needs one. sacct and seff show your jobs" >&2
+exit 1

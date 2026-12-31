@@ -199,6 +199,12 @@ class Sacct(unittest.TestCase):
             self.assertNotIn("COMPLETED", r.stdout)
             self.assertIn("here", r.stderr)
 
+    def test_no_accounts(self):
+        """Slurm's own programs say that no "supported accounting_storage plugin" runs, which tells nobody that all is well."""
+        for tool, words in ("sacctmgr", "show assoc format=account,user"), ("sreport", "cluster utilization"):
+            r = self.run_it(*words.split(), tool=tool)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", f"{tool}: error: there are no accounts here, and no job needs one. sacct and seff show your jobs\n"))
+
     def test_no_file(self):
         os.rename(self.d + "/jobs.db", self.d + "/away.db")
         self.addCleanup(os.rename, self.d + "/away.db", self.d + "/jobs.db")
