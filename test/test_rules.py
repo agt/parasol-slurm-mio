@@ -159,6 +159,8 @@ class Requests(Rules):
         self.assertIn("asks for no GPU", self.accepted(partition="medium")[1][0])
         for field in ("tres_per_node", "tres_per_job", "tres_per_task", "tres_per_socket"):
             self.assertFalse(self.accepted(partition="medium", **{field: "gres/gpu:1"})[1])
+            for none in "gres/gpu:0", "gres/gpu=0", "gres/gpu:a5000:0":
+                self.assertIn("asks for no GPU", self.accepted(partition="medium", **{field: none})[1][0])
 
     def test_all_the_memory(self):
         self.assertIn("--mem=0", self.refused(min_mem_per_node=0))
@@ -197,6 +199,18 @@ class Directory(Rules):
                     said = self.accepted(work_dir=directory, **job)[1]
                     self.assertEqual(len(said), 1)
                     self.assertIn(f"note: {directory} is not one of your directories, which all pods have. If the job's image does not have it either", said[0])
+
+
+    def test_a_look_at_the_memory_that_is_too_rare(self):
+        """Slurm would refuse the job."""
+        for typed in "30", "task=30", "energy=5,task=30":
+            with self.subTest(typed):
+                job, said = self.accepted(acctg_freq=typed)
+                self.assertEqual((job["acctg_freq"], len(said)), ("2", 1))
+                self.assertIn(f"--acctg-freq={typed}: using 2.", said[0])
+        for typed in "1", "2", "task=1", "energy=30", "0":                                                  # Slurm refuses 0 itself
+            self.assertEqual((self.accepted(acctg_freq=typed)[0]["acctg_freq"], self.accepted(acctg_freq=typed)[1]), (typed, []))
+        self.assertEqual(self.accepted(acctg_freq="30", script=None)[0]["acctg_freq"], "30")                 # a typed srun would be refused in the pod, after it has waited
 
 
 class Reservation(Rules):
@@ -264,6 +278,14 @@ class Reservation(Rules):
         job, said = self.accepted(reservation="res-7")
         self.assertEqual((job["extra"], job["reservation"], said), ("", "", ["note: ignoring --reservation=res-7: this job asks for no GPU"]))
         self.assertEqual(self.accepted()[1], [])
+
+    def test_a_class_with_bookings_but_no_gpu(self):
+        """Nobody would let its pods onto the machines, and it would wait for ever."""
+        for given in {}, {"tres_per_job": "gres/gpu:0"}, {"tres_per_node": "gres/gpu:a5000:0"}, {"reservation": "wait"}, {"script": None}:
+            with self.subTest(given):
+                self.assertIn("--partition=medium: this job asks for no GPU, and the machines of class medium are only for jobs with GPUs. For one GPU add --gpus=1.", self.refused(partition="medium", **given))
+        self.accepted(partition="medium", tres_per_job="gres/gpu:0", tres_per_node="gres/gpu:1")
+        self.assertIn("note: this job asks for no GPU", self.accepted(partition="small")[1][0])           # a class without bookings takes it
 
     def test_where_no_class_has_bookings(self):
         """The option is Slurm's own then, and Slurm refuses it."""

@@ -226,7 +226,12 @@ Each
 in a script, or in the shell of a
 .BR salloc ,
 has a row of its own, such as 1234.0.
-Its numbers come from Slurm, which looks at the memory every ten seconds.
+Its numbers come from Slurm, which looks at the memory every two seconds.
+So a step of less than about two seconds has no
+.BR MaxRSS ,
+and a short peak can be missing in any.
+.B \-\-acctg\-freq=1
+looks every second, and a larger number than 2 is not possible.
 The memory in the row
 .I batch
 or

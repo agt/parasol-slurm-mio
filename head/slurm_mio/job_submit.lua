@@ -9,7 +9,7 @@
 -- conf.py puts a table before this text:
 --   PARASOL = {classes = {...}, models = {...}, pod_only = {...}, home = "...",
 --              galends = {classes that need a reservation}, model_class = {model = class}, default_class = "...",
---              default_minutes = N, lease_minutes = N}
+--              default_minutes = N, lease_minutes = N, step_look = N}
 
 local OPTIONS = {tres_per_node = "--gres", tres_per_job = "--gpus", tres_per_task = "--gpus-per-task", tres_per_socket = "--gpus-per-socket"}
 
@@ -55,6 +55,14 @@ local function gpu_models(tres)
         return first .. rest:lower()
     end)
     return text, unknown, known
+end
+
+-- --gpus=0 and --gres=gpu:0 ask for none
+local function any_gpu(tres)
+    for rest in tres:gmatch("gres[/:]gpu([^,]*)") do
+        if not rest:match("[:=]0+$") then return true end
+    end
+    return false
 end
 
 -- PARASOL's meaning of --reservation: a booking in its GPU reservation system,
@@ -121,10 +129,15 @@ function slurm_job_submit(job, partitions, uid)
         if tres and tres:match("gpu") then
             local text, unknown, known = gpu_models(tres)
             if unknown then return refuse("%s: there is no GPU model %s here. There are: %s", option, unknown, table.concat(PARASOL.models, ", ")) end
-            job[field], gpus, model = text, true, model or known
+            job[field], gpus, model = text, gpus or any_gpu(text), model or known
         end
     end
     if marks.class and not gpus then
+        -- The machines of such a class take only pods that the reservation system has let in, and it looks only at those with GPUs. The job would wait for ever
+        if has(PARASOL.galends, marks.class) then
+            return refuse("--partition=%s: this job asks for no GPU, and the machines of class %s are only for jobs with GPUs. For one GPU add --gpus=1. For a job without GPUs leave out --partition",
+                          marks.class, marks.class)
+        end
         slurm.log_user("note: this job asks for no GPU, and will get none on a machine of class %s. For one GPU: --gpus=1", marks.class)
     end
 
@@ -182,6 +195,14 @@ function slurm_job_submit(job, partitions, uid)
     -- In a batch job srun asks a step manager in the job's first pod, and needs no head. A typed srun or salloc gets none: slurmctld tells only the
     -- step manager that a pod is lost, and if that was the first one, the command would wait for ever
     if job.script then job.bitflags = job.bitflags | slurm.STEPMGR_ENABLED end
+
+    -- Slurm refuses a job that wants its memory looked at less often than slurm.conf says, and scripts from other clusters have --acctg-freq=30. Its steps get the
+    -- number from the job. Not for a typed srun: it sends its own number to the pod once more, and would be refused only there
+    local look = job.script and job.acctg_freq and tonumber(job.acctg_freq:match("^%d+") or job.acctg_freq:lower():match("task=(%d+)"))
+    if look and look > PARASOL.step_look then
+        slurm.log_user("note: --acctg-freq=%s: using %d. The memory of steps is looked at every %d seconds or more often", job.acctg_freq, PARASOL.step_look, PARASOL.step_look)
+        job.acctg_freq = tostring(PARASOL.step_look)
+    end
 
     -- --export=NAME makes Slurm ask for a login environment, which only root can get, and it would hold the job. The rest comes from the pod: job/task-prolog.sh
     if job.script and job.environment.SLURM_GET_USER_ENV == "1" then job.environment.SLURM_GET_USER_ENV = "0" end
