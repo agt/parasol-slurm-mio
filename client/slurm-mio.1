@@ -457,6 +457,26 @@ for
 .B torchrun
 and others that use NCCL, if the job has several pods.
 In a job of one pod it is set already.
+.SH DOES THE PROGRAM USE THE GPU?
+Some programs go on with the CPU if they cannot use the GPU, and some end without having done anything.
+Slurm still says
+.IR COMPLETED .
+So look once while the job runs:
+.PP
+.in +4n
+.EX
+srun \-\-jobid=1234 \-\-overlap nvidia\-smi
+.EE
+.in
+.PP
+If hardly any memory is in use, the program has not found the GPU.
+Memory in use means only that it has found it, not that it computes there.
+.I GPU\-Util
+tells that: 0% each time that you look means that the program does nothing on the GPU.
+A slice shows N/A there, so look at the results of the program.
+.PP
+The GPU of the class or its driver may be too old for the CUDA of the image.
+Then another class or an image with an older CUDA helps.
 .SH THREADS
 A pod shows all cores of its machine, not only those of the job.
 So that programs do not start a thread for each of them,

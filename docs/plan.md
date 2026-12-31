@@ -54,7 +54,7 @@ words had to change because of the two containers, it says so.
 
 | Question | Decision |
 |---|---|
-| PyTorch in `parasol-nvidia-dl` fails on class small | One GPU run finds out why. If the image does not suit the machines, the image's maintainers get the report, and nothing changes here: `launch.sh` has the same problem |
+| PyTorch in `parasol-nvidia-dl` fails on class small | One GPU run finds out why. If the image does not suit the machines, the image's maintainers get the report, and nothing changes here: `launch.sh` has the same problem. *31 December:* the image has CUDA 13, which does not run on the GTX 1080 Ti of that class. The manual page says how a user sees it |
 | A job names a model that has no class | Left as it is until Adam's table comes: the job waits, with Kubernetes' reason, up to the pods' deadline of 14 days |
 | GPUs after 15 January | Adam asks for GPU use until the C1 checks have run from `dsmlp-login`, and for the GPU gang in production in March |
 | The test that compares the settings with `launch.sh` | Run by hand before each release |
@@ -546,7 +546,7 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 | When | What |
 |---|---|
-| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Still to try: why PyTorch fails on class small. Adam asks for GPU use after this date |
+| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Adam asks for GPU use after this date |
 | Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
 | Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
 
@@ -761,7 +761,6 @@ From a check of 21 December with Guaranteed pods, without GPUs
   taken away and not made a number, both would work, but not `srun --ntasks-per-gpu=1` in a job without `-n`,
   nor `torchrun --nproc_per_node=$SLURM_GPUS_PER_NODE`, which Mila recommends. Of 920 published files
   with `#SBATCH` lines none names the model in a step.
-- PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cured: `slurm-mio --reset`.
 - A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
