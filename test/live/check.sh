@@ -102,6 +102,7 @@ t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.ou
 t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ $? == 1 && $out == *"--output=/scratch/oo.out: each pod has a /scratch of its own"* ]] && ok || no "$out"; }
 t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
 
+t_mpi() { L sbatch $small --wait -n 2 -o mpi.out --wrap 'srun bash -c "echo \$PMIX_RANK" | sort; srun -N1 --external-launcher bash -c "echo [\$PMIX_RANK]"' > /dev/null; same "$(cat mpi.out)" $'0\n1\n[]'; }     # the second is how MPICH's mpirun starts its helpers
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
 t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
@@ -135,6 +136,8 @@ t_salloc_tty() { in_salloc st.out 'echo "in <$(tty)> of <$SLURMD_NODENAME>"; sru
 t_salloc_image() { in_salloc si.out 'echo "in <$PARASOL_IMAGE>"; exit' --container="$OTHER_IMAGE"; [[ $(cat si.out) == *"in <$OTHER_IMAGE>"* ]] && ok || no "$(tail -n 5 si.out)"; }
 t_salloc_module() { in_salloc sm.out 'module load python && echo "with <$LOADEDMODULES> $(type -t ml)"; conda activate base && echo "in <$CONDA_DEFAULT_ENV>"; exit' --container="$OTHER_IMAGE"; [[ $(cat sm.out) == *"with <python> function"*"in <base>"* ]] && ok || no "$(tail -n 6 sm.out)"; }
 t_salloc_no_shell() { L salloc $small --no-shell > ns.out 2>&1; j=$(sed -n 's/^salloc: Granted job allocation //p' ns.out); out=$(L srun --jobid="$j" sh -c 'echo "$SLURM_JOB_ID $SLURMD_NODENAME"' 2>> ns.out); L scancel "$j"; [[ -n $j && $out == "$j "*-0 ]] && ok || no "$out $(cat ns.out)"; }
+# The shell itself is no program with MPI, but what is started in it can be one (recipe/patches/0008)
+t_salloc_mpi() { in_salloc sp.out 'echo "shell <$PMIX_RANK>"; srun bash -c "echo rank \<\$PMIX_RANK\>"; exit'; [[ $(cat sp.out) == *"shell <>"*"rank <0>"* ]] && ok || no "$(tail -n 5 sp.out)"; }
 # Its user hears of the end before it comes, and that a job that runs gets no more time
 t_salloc_time() { T=240 STAY=70 in_salloc tm.out 'scontrol update jobid=$SLURM_JOB_ID timelimit=60' -t 1; [[ $(cat tm.out) == *"cannot get more time"*"Your job ends in "*" seconds, at "* ]] && ok || no "$(tail -n 5 tm.out)"; }
 # The client is killed, as when its connection breaks. It takes the place of the shell that writes its number to the file pid

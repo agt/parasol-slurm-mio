@@ -44,7 +44,7 @@ slurm-mio-runtime/client/slurm-mio                     # then, on dsmlp-login, i
 It copies `client/`, `head/` and `job/` to DIR, and builds Slurm there in a pod of Ubuntu 20.04 if there is none. `DIR/data` takes the
 place of `~/private/.slurm-mio`. The cluster has a name of its own, made from the workspace and DIR, and its gangs begin with that name:
 two heads with the same name but other data would delete each other's pods. `ONLY_WORKSPACE` in its `client.conf` refuses other
-workspaces, whose pods would not see DIR. After a change call it again, then `slurm-mio --stop`. It has not been run on the cluster yet.
+workspaces, whose pods would not see DIR. After a change call it again, then `slurm-mio --stop`. After one in `recipe/` call it with `--build`, or the old Slurm stays. It has not been run on the cluster yet.
 
 The live checks run only on a real cluster: from a pod in the user's namespace, or from any machine that shows the
 workspace at the same path as the pods, with `kubectl` and `jq`, with a built Slurm in `SLURM_TREE`, and with `COURSE` set
@@ -200,8 +200,10 @@ found is fixed together with the test that shows it.
   comes back as soon as its node is down. So when Kubernetes ends a pod and there is time, the broker does not set the node
   down but cancels the job (`notice`): then the last words of the program still come, and its status.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
-  twice. `SAVE_MAX_WAIT=0` and two of the six patches in `recipe/patches/` make slurmctld save at once, so that a crash
-  loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
+  twice. `SAVE_MAX_WAIT=0` and two of the patches in `recipe/patches/` make slurmctld save at once, so that a crash
+  loses nothing; `0004` changes the reason shown for a job that waits for pods, `0006` lets `job_submit.lua` see `--signal`,
+  and `0007` and `0008` are for `MpiDefault=pmix`: without them a typed `srun --container` fails, and so do MPICH's `mpirun` and
+  MPICH in a shell from `srun --pty`.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
   `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in

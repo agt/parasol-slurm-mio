@@ -61,6 +61,8 @@ done
 
 # IMPORT_TINI_ENV is from "launch.sh -H": a login shell would take the PATH of this pod's first process, which has no Slurm
 for v in SLURM_SACK_SOCKET SLURM_JWT SLURM_CONTAINER SLURM_GET_USER_ENV SSH_AUTH_SOCK XDG_RUNTIME_DIR DISPLAY KUBECONFIG KRB5CCNAME IMPORT_TINI_ENV; do echo "unset $v"; done
+# When a step of another job has called sbatch, what PMIx gave that step has come, too. A program with MPI would take it for its own and stop
+[[ ${PMIX_NAMESPACE:-} != slurm.pmix.* || $PMIX_NAMESPACE == slurm.pmix."$SLURM_JOB_ID".* ]] || for v in ${!PMIX_*} SLURM_MPI_TYPE; do echo "unset $v"; done
 echo "export SLURM_CONF=/tmp/slurm/conf/slurm.conf"                     # the shell has another
 [[ -z ${SLURM_EXPORT_ENV:-} ]] || echo "export SLURM_EXPORT_ENV=ALL"    # or every srun in the script would start with a nearly empty environment
 # Every srun in the script takes these for its own options. Slurm refuses a step that names a model in one place and not in another, such as with

@@ -71,6 +71,10 @@ class Config(unittest.TestCase):
         """After fg, which may come days after Ctrl-Z. Slurm refuses a message that is older than 60 s if nothing else is said, and then srun waits for ever for the end of a program that has ended."""
         self.assertRegex(conf.slurm_conf(self.CLUSTER, settings.load()), r"(?m)^AuthInfo=ttl=604800$")
 
+    def test_plain_srun_of_a_program_with_mpi(self):
+        """Without a default each task was a program of its own."""
+        self.assertIn("MpiDefault=pmix\n", conf.slurm_conf(self.CLUSTER, settings.load()))
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

@@ -32,6 +32,8 @@ def slurm_conf(cluster, settings):
         "SlurmdPidFile=/tmp/slurm/slurmd.pid",
         "ProctrackType=proctrack/linuxproc",
         "TaskPlugin=task/none",
+        # Plain srun of an MPI program: right with Open MPI, and an error with MPICH 5. Without a default each task is a program of its own, "rank 0 of 1", and the job ends as COMPLETED
+        "MpiDefault=pmix",
         f"TaskProlog={scripts}/task-prolog.sh",
         f"TaskEpilog={scripts}/task-epilog.sh",
         "SelectType=select/cons_tres",

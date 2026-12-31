@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 6 |
+| Patches | 5 | 7 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -495,7 +495,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has six small patches; without two of them a
+`slurmctld` writes each change at once and has seven small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -612,7 +612,7 @@ each has tests that failed before:
 | `scancel -u` or `-n` for an array whose pods were starting left a pod that no job owned, once with a GPU | Slurm's record of the array no longer said which element was the last one | The broker goes by the mark `gang` on that record, too |
 
 What the first cure costs: the steps of a typed `srun` or `salloc` need `slurmctld` when
-they start, and `srun --async`, new in 26.11, needs `salloc --stepmgr`. It also makes
+they start, and `srun --async`, new in 26.11, needs `salloc --stepmgr` and `--mpi=none`. It also makes
 something quicker: in a `salloc COMMAND`, steps that wait for a CPU now start at once.
 Twelve steps of one second on four CPUs took 130 seconds before, and take 3.5 now.
 
@@ -794,7 +794,7 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
-- `srun` of a program with MPI in the new default image (Slurm has PMIx, but `slurm.conf` has no `MpiDefault`), and `slurm-mio-survey` with the images of the site;
+- `slurm-mio-survey` with the images of the site;
 - before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
   delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
   cancelled under a job, a warning, and a job of two pods of which one gets no place;
@@ -1054,7 +1054,7 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to Slurm.** Six, about thirty lines, carried to each
+- **Private patches to Slurm.** Seven, about thirty-five lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.

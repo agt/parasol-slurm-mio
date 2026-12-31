@@ -491,6 +491,61 @@ A slice shows N/A there, so look at the results of the program.
 .PP
 The GPU of the class or its driver may be too old for the CUDA of the image.
 Then another class or an image with an older CUDA helps.
+.SH MPI
+A program that was built with Open MPI starts with a plain
+.BR srun .
+One that was built with MPICH or MVAPICH needs
+.BR \-\-mpi=pmi2 :
+.PP
+.in +4n
+.EX
+srun \-\-mpi=pmi2 ./program
+.EE
+.in
+.PP
+Without it, version 5 of both stops with an error that has the word
+.IR PMIx .
+.PP
+With the wrong one of the two, or with an older MPICH or MVAPICH and none, every task can be a program of its own that says it is rank 0 of 1.
+The job still ends as
+.IR COMPLETED .
+So a script from another cluster that has
+.B \-\-mpi=pmi2
+needs a change if you have built the program with Open MPI here, which then says that
+.IR "singletons will be started" :
+take it out, or write
+.BR \-\-mpi=pmix .
+.B ldd ./program
+shows
+.I libmpi.so.40
+if it is Open MPI.
+.PP
+.B mpirun
+works with both, and is the way for Intel MPI: in a script, in the shell of
+.B salloc
+and in one from
+.BR "srun \-\-pty bash" .
+.PP
+A script that you start with
+.B srun
+and that calls the
+.B mpirun
+of MPICH needs
+.BR "srun \-\-mpi=none ./script" .
+Else MPICH 5 stops there, too.
+.PP
+With
+.BR \-\-pty ,
+.B srun
+starts a shell and no program with MPI, unless you give it
+.BR \-\-mpi .
+With
+.B \-\-async
+it needs
+.BR \-\-mpi=none .
+A step of a program without MPI starts in half the time with
+.BR \-\-mpi=none ,
+which counts if a script has hundreds of short ones.
 .SH THREADS
 A pod shows all cores of its machine, not only those of the job.
 So that programs do not start a thread for each of them,

@@ -59,6 +59,14 @@ class Prolog(unittest.TestCase):
         where a job's pod has no Slurm in its PATH. A script that starts with "#!/bin/bash -l" would not find srun."""
         self.assertNotIn("IMPORT_TINI_ENV", self.job({**SHELL, "IMPORT_TINI_ENV": "yes"}))
 
+    def test_a_job_that_a_step_of_another_job_has_submitted(self):
+        """With MpiDefault=pmix each step has these variables, and "srun ./submit-more.sh" gives them to the new jobs. There Open MPI's programs crashed without srun, and MPICH's mpirun stopped."""
+        step = {"PMIX_NAMESPACE": "slurm.pmix.6.0", "PMIX_RANK": "0", "SLURM_MPI_TYPE": "pmix"}
+        self.assertFalse(step.keys() & self.job({**SHELL, **step}).keys())
+        own = {**step, "PMIX_NAMESPACE": "slurm.pmix.7.0"}                                          # a typed srun: its first step has its own
+        self.assertLessEqual(own.items(), self.job({**SHELL, **own}).items())
+        self.assertEqual(self.job({**SHELL, "SLURM_MPI_TYPE": "pmi2"})["SLURM_MPI_TYPE"], "pmi2")    # the user's, from the shell
+
     def test_another_image(self):
         """Its programs are in other places."""
         env = self.job(SHELL, {**POD, "PARASOL_IMAGE": "other"})
