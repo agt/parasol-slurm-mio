@@ -23,5 +23,5 @@
     "image_wait_seconds": 300,
     "deadline_margin_seconds": 120,
     "labels": {},
-    "job_env": {"TZ": "PST8PDT", "XDG_CACHE_HOME": "/tmp/xdg-cache"}
+    "job_env": {"TZ": "PST8PDT", "XDG_CACHE_HOME": "/tmp/xdg-cache", "OMPI_MCA_coll_ucc_enable": "0"}
 }

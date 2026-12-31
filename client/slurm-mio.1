@@ -525,6 +525,11 @@ works with both, and is the way for Intel MPI: in a script, in the shell of
 .B salloc
 and in one from
 .BR "srun \-\-pty bash" .
+With Open MPI write
+.BR "mpirun \-\-bind\-to none" .
+Else it ties the tasks to the first cores of the machine, where those of other pods may be, too, and all of them get very slow.
+.B srun
+does not do that.
 .PP
 A script that you start with
 .B srun

@@ -75,6 +75,10 @@ class Config(unittest.TestCase):
         """Without a default each task was a program of its own."""
         self.assertIn("MpiDefault=pmix\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
+    def test_two_pods_of_a_job_on_one_machine(self):
+        """UCC takes them for one, and then programs with Open MPI hang."""
+        self.assertEqual(settings.load()["job_env"]["OMPI_MCA_coll_ucc_enable"], "0")
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

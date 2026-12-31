@@ -269,6 +269,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
   repository; when a policy changes there, it has to change here. But a job may run for any time: the longest times of `launch.sh`
   were left out on purpose, because the reservation system decides that. `job_limit.pods` is 1 until jobs of several pods
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
+  `job_env` goes into each job pod. `OMPI_MCA_coll_ucc_enable=0` there keeps Open MPI from using UCC, which takes two pods on one machine
+  for one. To turn off only its shared memory was not enough: when two programs had the same process number, it still hung.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
   `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 - An upgrade of the Debian package replaces `client.conf`, so that `HEAD_IMAGE` is always that of the same build. So it is no conffile, and what a site
