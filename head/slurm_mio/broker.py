@@ -79,8 +79,9 @@ def last_words(pod):
     # process, so it was still the kernel, unless somebody has deleted the pod: that ends in the same way when the grace period is over
     unsaid = why == "Error" and ended.get("exitCode") == 137 and not pod["metadata"].get("deletionTimestamp")
     if why == "OOMKilled" or unsaid:
-        # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart
-        return f"{OOM}{', probably (exit code 137)' if unsaid else ''}: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}, or its machine had none left. If it was the job, ask for more with --mem"
+        # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart. The pod's limit is higher than what the job asked for
+        asked = re.search(r"RealMemory=(\d+)", str(pod["spec"]["containers"][0]["env"]))[1]
+        return f"{OOM}{', probably (exit code 137)' if unsaid else ''}: the job used more than its {asked}M, or its machine had none left. If it was the job, ask for more with --mem"
     message = " ".join((pod["status"].get("message") or ended.get("message") or "").split())[-300:]
     return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')}{message and ': ' + message}"
 

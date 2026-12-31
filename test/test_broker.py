@@ -444,11 +444,12 @@ class Life(World):
         self.rounds()
 
     def test_out_of_memory(self):
-        """Without --requeue nothing runs again. The machine may have been the cause, so the message names both."""
+        """Without --requeue nothing runs again. The machine may have been the cause, so the message names both. The memory is what the job asked for, and not the
+        limit of the pod, which has some more for slurmd."""
         self.start()
         self.out_of_memory()
         self.rounds()
-        self.assertRegex(self.slurm.jobs["1000"]["admin_comment"], r"^Out of memory: the job used more than its \d+Mi, or its machine had none left\. .* --mem$")
+        self.assertRegex(self.slurm.jobs["1000"]["admin_comment"], r"^Out of memory: the job used more than its 2048M, or its machine had none left\. .* --mem$")
         self.assertNotIn("oom", broker.marks_of(self.slurm.jobs["1000"]))
 
     def test_out_of_memory_with_requeue_runs_once_more(self):
@@ -477,7 +478,7 @@ class Life(World):
         self.out_of_memory("Error")
         self.rounds()
         job = self.slurm.jobs["1000"]
-        self.assertRegex(job["admin_comment"], r"^Out of memory, probably \(exit code 137\): the job used more than its \d+Mi, or .* --mem\. This was the second time")
+        self.assertRegex(job["admin_comment"], r"^Out of memory, probably \(exit code 137\): the job used more than its 2048M, or .* --mem\. This was the second time")
         self.assertFalse(job["requeue"])
 
     def test_a_deleted_pod_that_is_killed_did_not_run_out_of_memory(self):
