@@ -175,6 +175,20 @@ If such a job has to wait for more than some seconds, the terminal says what for
 It also says when the time of the job is nearly up.
 A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
+.PP
+Ctrl-Z stops
+.BR srun ,
+but not the program in the job.
+The job keeps its GPUs until its time is up, also when the program has ended in the meantime.
+.B fg
+shows what the program has written since, and gives its exit status.
+A program that writes much waits for
+.BR fg .
+The last output may be missing if the time of the job has run out before
+.BR fg ,
+or if the program wrote much and ended more than a minute before.
+So let it write what you must not lose to a file of its own.
+When you leave the shell, the job ends.
 .SH GPU RESERVATIONS
 Some sites keep the GPUs of some classes for those who have a reservation.
 If the GPUs that a job asks for need one,

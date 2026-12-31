@@ -67,6 +67,10 @@ class Config(unittest.TestCase):
         """Slurm looks for the first time after this many seconds. With 10, sacct had no MaxRSS for a step of 8."""
         self.assertIn("JobAcctGatherFrequency=2\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
+    def test_a_stopped_srun_reads_its_messages_later(self):
+        """After fg, which may come days after Ctrl-Z. Slurm refuses a message that is older than 60 s if nothing else is said, and then srun waits for ever for the end of a program that has ended."""
+        self.assertRegex(conf.slurm_conf(self.CLUSTER, settings.load()), r"(?m)^AuthInfo=ttl=604800$")
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 

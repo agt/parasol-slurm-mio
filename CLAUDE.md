@@ -192,14 +192,15 @@ found is fixed together with the test that shows it.
   ordinary one with an address of its own; a headless one was slower when a head was replaced. A waiting srun is called
   back by slurmctld, so pods must reach each other directly, and under their own addresses.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
-  GPUs until its time is up.
+  GPUs until its time is up. One that Ctrl-Z has stopped keeps its job: the kernel still takes the pings for it, and patch `0009` counts
+  that as an answer. It reads them after `fg`, so `AuthInfo` lets messages be old.
 - **Only batch jobs have a step manager** (`job_submit.lua`; not `enable_stepmgr` in `slurm.conf`, which gives one to every
   job). If a job has one, `slurmctld` tells nobody else that a pod is lost. If that is the pod of the step manager itself, a
   typed srun or salloc would wait for ever, and it is enough that its program takes too much memory. Without one the command
   comes back as soon as its node is down. So when Kubernetes ends a pod and there is time, the broker does not set the node
   down but cancels the job (`notice`): then the last words of the program still come, and its status.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
-  twice. `SAVE_MAX_WAIT=0` and two of the four patches in `recipe/patches/` make slurmctld save at once, so that a crash
+  twice. `SAVE_MAX_WAIT=0` and two of the five patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for

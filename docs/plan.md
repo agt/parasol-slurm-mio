@@ -120,7 +120,7 @@ take both containers, 4 CPUs and 10 GB of the quota for as long as the shell is 
 on a machine that runs short the head can go before the jobs, and each `srun` and `salloc`
 in it ends. Jobs from `sbatch` go on, and there is a new head with the next `slurm-mio`.
 
-**One Slurm for all pods**, with the patches. They change only `slurmctld` and its Lua plugin, so nothing
+**One Slurm for all pods**, with the patches. They change only `slurmctld`, its Lua plugin and one line of `srun` and `salloc`, so nothing
 speaks against it, and there is one build and one place, `/opt/slurm-mio/slurm` in the
 head's image. An init container copies it from there for the shell and into each job pod,
 beside the init container of the webhook. So `/opt/k8s-support` needs no change, and the
@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 4 |
+| Patches | 5 | 5 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -477,7 +477,9 @@ moment `sbatch` says "Required partition not available (inactive or drain)", and
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then
 whether it is still there (`InactiveLimit`), and ends the job after 7 to 11 minutes
-without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either.
+without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either, but it can still be
+reached, and one that is gone cannot. With patch `0009` that is enough, and its job stays until `fg` or its time limit,
+or for nearly five days: the kernel keeps 4,096 questions for `srun`, and there is one every 100 s. Then it counts as gone.
 
 **In a job** all commands are Slurm's own, and talk to the head through its Service.
 The rules for `sbatch` are the same there, because they are in `slurmctld`.
@@ -493,7 +495,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has four small patches; without two of them a
+`slurmctld` writes each change at once and has five small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -1052,12 +1054,13 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to `slurmctld`.** Four, about fifteen lines, carried to each
+- **Private patches to `slurmctld`.** Five, about thirty lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.
 - **A listening daemon in each pod.** Until C2 the key, readable only by the user, is the
-  only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted.
+  only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted,
+  and who can read it on the way could send it again for a week (`AuthInfo`), not only for a minute.
 - **The head is one more thing that can fail.** The steps of batch jobs go on without it, and
   jobs are not lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod
   does.

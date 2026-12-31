@@ -1,0 +1,47 @@
+Ctrl-Z stops an srun, and Slurm takes it for gone: InactiveLimit ends its job as "TIME
+LIMIT". If the job only starts while the srun is stopped, it is cancelled at once. But a
+process that is stopped still has its port, and the kernel takes the message for it. Only
+the answer does not come. An srun that has ended, or whose pod is gone, cannot be reached
+at all. So count "reached, but no answer" as a sign of life.
+
+The command that salloc starts inherits the port of salloc, and would keep it open when
+salloc is gone. So close it there.
+
+--- a/src/api/allocate_msg.c
++++ b/src/api/allocate_msg.c
+@@ -43,6 +43,7 @@
+ 
+ #include "src/common/duplex_relay.h"
+ #include "src/common/events.h"
++#include "src/common/fd.h"
+ #include "src/common/macros.h"
+ #include "src/common/net.h"
+ #include "src/common/read_config.h"
+@@ -429,6 +430,8 @@
+ 	    SLURM_SUCCESS) {
+ 		fatal("Unable to open listening socket for messages");
+ 	}
++	/* PARASOL: or the port outlives salloc, in the command it started */
++	fd_set_close_on_exec(listen_fd);
+ 	if ((rc = conmgr_process_fd_listen(listen_fd, CON_TYPE_RPC, NULL,
+ 					   &events, flags, callbacks))) {
+ 		fatal("%s: unable to process fd:%d error:%s",
+--- a/src/slurmctld/agent.c
++++ b/src/slurmctld/agent.c
+@@ -1126,6 +1126,16 @@
+ 	//info("got %d messages back", list_count(ret_list));
+ 	itr = list_iterator_create(ret_list);
+ 	while ((ret_data_info = list_next(itr))) {
++		/*
++		 * PARASOL: connected, but no answer: the srun is stopped
++		 * (Ctrl-Z), not gone
++		 */
++		if (srun_no_resp_msg &&
++		    (ret_data_info->err ==
++		     SLURM_PROTOCOL_SOCKET_IMPL_TIMEOUT)) {
++			thread_state = ret_data_info->err = DSH_DONE;
++			continue;
++		}
+ 		rc = slurm_get_return_code(ret_data_info->type,
+ 					   ret_data_info->data);
+ 		if (ret_data_info->type == RESPONSE_PING_SLURMD) {

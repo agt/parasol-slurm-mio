@@ -6,7 +6,7 @@
 | `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
-| `patches/` | four small changes to slurmctld and its Lua plugin |
+| `patches/` | five small changes to slurmctld and its Lua plugin, one of them also to srun and salloc |
 | `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, `seff`, and what `sacctmgr` and `sreport` say |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -91,8 +91,10 @@ its state at once, and not after up to 5 s. The patches do the rest:
 - `0004` a job that waits for pods is said to wait for "Resources". Stock: "nodes are down, drained or reserved", which frightens users and is wrong here.
 - `0006` `job_submit.lua` can read the signal of `--signal`, `SBATCH_SIGNAL` and the like. Stock: Slurm shows it nowhere, and the broker, which sends it when Kubernetes ends a pod,
   has to look for it in the command line and the script. There it misses what came from the environment.
+- `0009` an `srun` that Ctrl-Z has stopped keeps its job. slurmctld asks each `srun` and `salloc` now and then whether it is still there (`InactiveLimit`). One that is stopped can be
+  reached but does not answer, and one that is gone cannot be reached. Stock: both count as gone. So that this is true for `salloc`, the command that it starts no longer inherits its port.
 
-They change only slurmctld and a plugin that it alone loads, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
+They change only slurmctld, a plugin that it alone loads, and one line of `srun` and `salloc`, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
 backfill scheduler, which is not used here. It does not save a start at once, so a job would run twice after a crash. Do not turn it on without that patch.
 
 ## Licences
@@ -120,6 +122,7 @@ This is a reading by an engineer, not legal advice.
 2. The patches go on with `--fuzz=0`. If one stops, look at the place by hand. Ask each time whether they are still needed:
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
    `_slurm_rpc_kill_jobs` in `proc_req.c`)? Is there a `warn_signal` in `src/plugins/job_submit/lua/job_submit_lua.c`?
+   `test/live/check.sh DIR/run srun_stopped salloc_gone srun_killed` shows whether `0009` still does what it should.
 3. The change log: anything about dynamic nodes, stepmgr, requeue, state. In 27.05 every job is to get a step manager by default. Then a typed srun
    whose pod dies waits for ever again, unless it is switched off for those: `test/live/check.sh DIR/run srun_memory salloc_memory` shows it.
 4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
