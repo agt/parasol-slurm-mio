@@ -2,7 +2,7 @@
 
 Its controller lets nobody onto the GPU machines of some classes without a
 reservation: a booking that the user made there, or a lease that it takes out for
-a job, on demand and for a charge. So the Kubernetes Job of a gang for such a
+a job, on demand. So the Kubernetes Job of a gang for such a
 class is made asleep (suspend), with a label and some annotations that say what
 it wants. The controller wakes it when a reservation covers all its pods, and
 only the controller ever writes "suspend". The other side of this is
@@ -19,7 +19,7 @@ ON_DEMAND, WAIT, BOOKING = "on-demand", "reservation", "reservation-id"         
 CHANGE = "scontrol update jobid={job} reservation="
 OTHER = f"Name another: {CHANGE}res-NUMBER (or wait, or on-demand)"
 ADVICE = {                      # what our user can do, by the reason of the controller's event
-    "NoReservation": f"Book one, or run on demand for a charge: {CHANGE}on-demand",
+    "NoReservation": f"Book one, or run on demand: {CHANGE}on-demand",
     "ReservationUnavailable": OTHER,
     "ReservationTooSmall": OTHER,
 }
