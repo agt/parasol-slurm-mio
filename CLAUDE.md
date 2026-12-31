@@ -200,7 +200,7 @@ found is fixed together with the test that shows it.
   comes back as soon as its node is down. So when Kubernetes ends a pod and there is time, the broker does not set the node
   down but cancels the job (`notice`): then the last words of the program still come, and its status.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
-  twice. `SAVE_MAX_WAIT=0` and two of the five patches in `recipe/patches/` make slurmctld save at once, so that a crash
+  twice. `SAVE_MAX_WAIT=0` and two of the six patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for

@@ -6,7 +6,7 @@
 | `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
-| `patches/` | five small changes to slurmctld and its Lua plugin, one of them also to srun and salloc |
+| `patches/` | six small changes to Slurm |
 | `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, `seff`, and what `sacctmgr` and `sreport` say |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
@@ -81,7 +81,7 @@ makes `slurm-mio-client-26.11.1.deb` and `slurm-mio-client-26.11.1.zip` in a sec
 - What a site changes, such as `SETTINGS`, belongs in `site.conf` beside `client.conf`. An upgrade replaces `client.conf` without a question.
   Else dpkg would keep an old one, and with it the image of an old build. `site.conf` stays, also when the package is removed.
 
-## Changes to slurmctld
+## Changes to Slurm
 
 A crash of slurmctld must lose nothing that a user has been told. So it is built with `SAVE_MAX_WAIT=0`, which the source allows: it writes a change of
 its state at once, and not after up to 5 s. The patches do the rest:
@@ -94,7 +94,11 @@ its state at once, and not after up to 5 s. The patches do the rest:
 - `0009` an `srun` that Ctrl-Z has stopped keeps its job. slurmctld asks each `srun` and `salloc` now and then whether it is still there (`InactiveLimit`). One that is stopped can be
   reached but does not answer, and one that is gone cannot be reached. Stock: both count as gone. So that this is true for `salloc`, the command that it starts no longer inherits its port.
 
-They change only slurmctld, a plugin that it alone loads, and one line of `srun` and `salloc`, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
+They change only slurmctld, a plugin that it alone loads, and one line of `srun` and `salloc`. Another one is for `slurmstepd`:
+
+- `0007` `srun --container=IMAGE` with PMIx. Stock: each one ends with "launch failed: Unspecified error", with MPI in the program or without. There is no `oci.conf` here, and `mpi/pmix` takes for granted that there is one.
+
+None changes the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
 backfill scheduler, which is not used here. It does not save a start at once, so a job would run twice after a crash. Do not turn it on without that patch.
 
 ## Licences
