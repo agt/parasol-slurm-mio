@@ -191,7 +191,7 @@ Whichever of your bookings has room and time enough.
 The job waits until there is one.
 .TP
 .B \-\-reservation=on\-demand
-No booking: the job gets GPUs when some are free, and is charged for them.
+No booking: the job gets GPUs when some are free.
 This is also what happens without the option, and a note says so when you submit the job.
 .PP
 Name the class of your booking, too, and how long the job may run:
@@ -237,7 +237,7 @@ sbatch job.sh \-\-gpus=1     # wrong: the job has no GPU
 .PP
 With
 .B \-\-reservation
-in the wrong place, a job can run on demand and be charged, although you have a booking.
+in the wrong place, a job can run on demand, although you have a booking.
 .SH JOBS THAT WAIT FOR OTHERS
 With
 .B \-\-dependency=afterok:ID
@@ -389,7 +389,7 @@ process {
 .EE
 .in
 .PP
-If the GPUs of the class need a reservation, such a job runs on demand and is charged, and Nextflow does not show you the note about it.
+If the GPUs of the class need a reservation, such a job runs on demand, and Nextflow does not show you the note about it.
 To use a booking of yours, add
 .B \-\-reservation=wait
 to

@@ -156,7 +156,7 @@ such a class would have waited for ever. Which classes these are is the list `ga
 
 | Question | Decision |
 |---|---|
-| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease that is charged, `wait` for whichever booking of the user has room and time enough. Without the option: `on-demand` |
+| How a job says what it wants | `--reservation=res-42` (or `42`) for that booking, `on-demand` for a lease, `wait` for whichever booking of the user has room and time enough. Without the option: `on-demand` |
 | What the reservation covers | The whole job. Its Kubernetes Job is made asleep, and the controller of Galends wakes it when one reservation covers all pods |
 | How long nobody may stop the job | `--time-min`, else `--time`. On demand without either: a lease of 1 hour, and the job may run for 6 |
 | Who is asked for the hours | The workspace. `--account` stays without effect |
@@ -166,9 +166,11 @@ such a class would have waited for ever. Which classes these are is the list `ga
 
 What follows from it, or was added:
 
-- **A job is charged unless its user says otherwise.** The first choice was `wait`, for which a user without a booking
-  waits until they do something. A note at submission says that the job is charged, and how to use a booking.
+- **A job runs on demand unless its user says otherwise.** The first choice was `wait`, for which a user without a booking
+  waits until they do something. A note at submission says so, and how to use a booking.
   `scontrol update jobid=N reservation=wait` changes a job that has no pods yet.
+- **Nothing that a user sees here speaks of charges** (decided by Adam on 31 December). Bookings are charged in Service Units, too, not only leases, so a warning about
+  leases alone was wrong. PARASOL documents this outside of Slurm. What follows here about costs is only to explain the design.
 - **A job without a time has a short lease**, because a lease that ends early costs more than the time used. After its first
   two hours Galends also charges a part of what is left of it within the next 24 hours. So a lease of 6 hours, our default
   time limit, would be dear for a job of 10 minutes. After the lease the job goes on without charge, but may

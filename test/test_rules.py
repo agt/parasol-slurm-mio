@@ -219,19 +219,18 @@ class Reservation(Rules):
     GPU = {"tres_per_job": "gres/gpu:1", "time_limit": 60}
 
     def test_the_three_forms(self):
-        for typed, mark, notes in ("res-42", "42", 0), ("42", "42", 0), ("RES-042", "42", 0), ("wait", "wait", 0), ("on-demand", "on-demand", 1), ("On-Demand", "on-demand", 1):
+        for typed, mark, notes in ("res-42", "42", 0), ("42", "42", 0), ("RES-042", "42", 0), ("wait", "wait", 0), ("on-demand", "on-demand", 0), ("On-Demand", "on-demand", 0):
             for script in "#!/bin/bash\n", None:
                 with self.subTest(typed, script=script):
                     job, said = self.accepted(partition="medium", reservation=typed, script=script, **self.GPU)
                     self.assertEqual((job["extra"], job["reservation"], len(said)), (f"class=medium resv={mark}", "", notes))
-        self.assertIn("a part of the rest is charged too", said[0])
 
     def test_the_default_is_on_demand(self):
-        """It is charged, so everybody is told, and how to use a booking."""
+        """Everybody is told, and how to use a booking."""
         for given in {}, {"reservation": ""}:
             job, said = self.accepted(partition="medium", **given, **self.GPU)
             self.assertEqual((job["extra"], len(said)), ("class=medium", 2))
-            self.assertIn("runs on demand and is charged", said[0])
+            self.assertIn("runs on demand", said[0])
             self.assertIn("--reservation=wait", said[1])
 
     def test_a_job_that_does_not_say_how_long(self):
@@ -239,7 +238,7 @@ class Reservation(Rules):
         gpu = {"partition": "medium", "tres_per_job": "gres/gpu:1"}
         job, said = self.accepted(**gpu)
         self.assertEqual((job["extra"], len(said)), ("class=medium untimed=1", 2))
-        self.assertIn("charged for about its first 60 minutes, and after them it may be stopped to make room. It ends after 6 hours", said[0])
+        self.assertIn("After about its first 60 minutes it may be stopped to make room. It ends after 6 hours", said[0])
         self.assertEqual(self.accepted(reservation="wait", **gpu)[0]["extra"], "class=medium resv=wait untimed=1")     # it may be changed to on-demand later
         for time in {"time_limit": 360}, {"time_min": 30}, {"time_limit": 0xffffffff}:
             self.assertEqual(self.accepted(**gpu, **time)[0]["extra"], "class=medium")

@@ -76,7 +76,7 @@ local function reservation(text)
     return id and id:match("^0*([1-9]%d*)$")
 end
 
-local RESERVATION = "--reservation=%s: say res-42 for the GPU booking of that number, on-demand to run without one for a charge, or wait for whichever of your bookings fits"
+local RESERVATION = "--reservation=%s: say res-42 for the GPU booking of that number, on-demand to run without one, or wait for whichever of your bookings fits"
 
 local function inside(path, directory)
     return path == directory or path:sub(1, #directory + 1) == directory .. "/"
@@ -157,10 +157,10 @@ function slurm_job_submit(job, partitions, uid)
             if job.time_limit == slurm.NO_VAL and job.time_min == slurm.NO_VAL then marks.untimed = 1 end
             if not asked or asked == "on-demand" then
                 if marks.untimed then
-                    slurm.log_user("note: this job runs on demand. It is charged for about its first %d minutes, and after them it may be stopped to make room. It ends after %g hours. For other times: --time, --time-min",
+                    slurm.log_user("note: this job runs on demand. After about its first %d minutes it may be stopped to make room. It ends after %g hours. For other times: --time, --time-min",
                                    PARASOL.lease_minutes, PARASOL.default_minutes / 60)
-                else
-                    slurm.log_user("note: this job runs on demand and is charged from the moment it is given GPUs. If it ends long before its --time-min or --time, a part of the rest is charged too, so ask for no more than it needs")
+                elseif not asked then
+                    slurm.log_user("note: this job runs on demand")
                 end
                 if not asked then slurm.log_user("note: to use a GPU booking of yours instead: --reservation=res-42 with its number, or --reservation=wait for whichever fits") end
             end

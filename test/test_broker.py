@@ -1189,7 +1189,7 @@ class Reservations(World):
         named = "GPU reservation #42 (1 x medium, Dec 30 14:00 to Dec 30 16:00) holds fewer GPUs than this Job's 1 pod of 2 GPUs (2 x medium) need at once, so it can never start under it."
         for reason, said, shown in (
                 ("NoReservation", no_booking + ": book one, or set its galends/admission-mode label to on-demand to start it without a booking.",
-                 no_booking + ". Book one, or run on demand for a charge: scontrol update jobid=1000 reservation=on-demand"),
+                 no_booking + ". Book one, or run on demand: scontrol update jobid=1000 reservation=on-demand"),
                 ("ReservationUnavailable", "GPU reservation #42 has ended. The Job stays suspended: name another reservation in galends/reservation-id, or change its galends/admission-mode label.",
                  "GPU reservation #42 has ended. The Job stays suspended. " + other),
                 # The reason itself names the annotation here
@@ -1210,7 +1210,7 @@ class Reservations(World):
                  "This Job cannot be admitted for GPUs as written: on-demand admission is turned off on this cluster -- use a booking instead: "
                  "scontrol update jobid=1000 reservation=res-NUMBER (or wait). It stays suspended until that is fixed; if it looks right, contact support: help@example.edu"),
                 ("NoReservation", "Set its galends/admission-mode label.",                                      # nothing is left of it
-                 "Waiting for your GPU booking res-42. Book one, or run on demand for a charge: scontrol update jobid=1000 reservation=on-demand"),
+                 "Waiting for your GPU booking res-42. Book one, or run on demand: scontrol update jobid=1000 reservation=on-demand"),
                 ("JobIgnored", "Set its galends/admission-mode label.", "Waiting for your GPU booking res-42"),
                 ("NoReservation", "Book one: see the calendar.", "Book one: see the calendar.")):               # nothing to replace
             with self.subTest(said):
@@ -1226,7 +1226,7 @@ class Reservations(World):
         self.rounds(20)
         self.assertEqual(len(self.comment("1000_3")), 400)
         self.assertTrue(self.comment("1000_3").startswith("No GPU reservation is booked for you"))
-        self.assertTrue(self.comment("1000_3").endswith("... Book one, or run on demand for a charge: scontrol update jobid=1000_3 reservation=on-demand"), self.comment("1000_3"))
+        self.assertTrue(self.comment("1000_3").endswith("... Book one, or run on demand: scontrol update jobid=1000_3 reservation=on-demand"), self.comment("1000_3"))
         self.assertNotIn("galends/", self.comment("1000_3"))
 
     def test_what_it_says_is_read_now_and_then(self):
