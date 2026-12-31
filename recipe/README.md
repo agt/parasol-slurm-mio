@@ -7,6 +7,7 @@
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
 | `patches/` | four small changes to slurmctld and its Lua plugin |
+| `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, and `seff` |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
@@ -56,6 +57,17 @@ On `dsmlp-login`, the client of a release is all that is needed: `slurm-mio`, wi
 `LD_LIBRARY_PATH` is never needed, and one that the image sets does no harm (the libraries are found by DT_RPATH, which comes first).
 The pods of jobs need a writable `/run/slurm`, and the head `/run/slurmctld`, for example emptyDir volumes. The user's uid needs a name (nss_wrapper).
 
+## sacct
+
+There is no database server. The head keeps the user's jobs in an SQLite file (`head/slurm_mio/records.py`), with the tables of Slurm's own database, and `sacct` reads it with Slurm's own queries:
+
+- `sacct/build.sh` compiles `as_mysql_jobacct_process.c`, the file of Slurm's MySQL plugin that reads jobs, unchanged, with `jobs.c`, which gives it SQLite in the place of MySQL, and `plugin.c`.
+- `sacct/tables.sh` takes the tables from the source of Slurm, for the head: `share/sacct/tables.sql`.
+- `bin/sacct` is a script that starts the real one, in `lib/slurm`, with `sacct.conf`, which lies beside `slurm.conf`. Only that file names the plugin.
+- `sacct/steps.c` is another plugin, a small one, for `slurmctld` and the step managers. It writes a line for each beginning and end of a step, from which the head makes the rows of each `srun`.
+
+`SLURM_TREE=TREE test/run.sh test_sacct` tries each option of `sacct` on such a file. The build of the image does the same.
+
 ## The packages of the client
 
     recipe/build-client.sh --image ghcr.io/OWNER/slurm-head:26.11.1 --out dist
@@ -86,10 +98,10 @@ backfill scheduler, which is not used here. It does not save a start at once, so
 ## Licences
 
 What this repository has of its own is under the BSD 3-Clause licence (`LICENSE`). Each package of the client brings that text, and the image has it in `/opt/slurm-mio`. The files that change other
-software are under the licence of that software: `patches/` under Slurm's, and `libjwt-base64.h` under libjwt's.
+software are under the licence of that software: `patches/` and `sacct/` under Slurm's, and `libjwt-base64.h` under libjwt's.
 
 Slurm is GPL version 2 or later, with an exception for OpenSSL. Who gives the binaries to others (a public image does) must also offer the complete
-source: the archives, `patches/`, `libjwt-base64.h` and `build-slurm.sh`. So each release has them in `slurm-sources-TAG.tar`. They come from the build of the
+source: the archives, `patches/`, `sacct/`, `libjwt-base64.h` and `build-slurm.sh`. So each release has them in `slurm-sources-TAG.tar`. They come from the build of the
 image itself, so they are the archives that this Slurm was built from, also when the pools of the distributions have dropped them. An image that you publish
 by hand needs them, too:
 
@@ -98,7 +110,7 @@ by hand needs them, too:
 To build Slurm from them again, in `slurm-sources`: `bash recipe/build-slurm.sh --work /scratch/w --out /scratch/out --cache archives`. They cover Slurm and the
 libraries in its tree, and not the packages of Ubuntu in the image, whose source Ubuntu has, nor `kubectl` (Apache 2.0).
 
-json-c, jansson and Lua: MIT. libjwt: MPL 2.0. OpenSSL: Apache 2.0. http-parser: MIT. libevent, hwloc, PMIx: BSD. Their texts are in `share/doc`.
+SQLite: public domain. json-c, jansson and Lua: MIT. libjwt: MPL 2.0. OpenSSL: Apache 2.0. http-parser: MIT. libevent, hwloc, PMIx: BSD. Their texts are in `share/doc`.
 libjwt's own `base64.c` is under the Apple Public Source License, which the GPL does not accept; Debian and Ubuntu take it out, and so does this build.
 This is a reading by an engineer, not legal advice.
 
@@ -112,7 +124,9 @@ This is a reading by an engineer, not legal advice.
    whose pod dies waits for ever again, unless it is switched off for those: `test/live/check.sh DIR/run srun_memory salloc_memory` shows it.
 4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run
    with the old one: slurmctld may be newer than slurmd (three releases back), never older.
-5. The libraries: raise them when there is a security fix. OpenSSL is used here only for HMAC signatures of Slurm's own tokens.
+5. `sacct`: does it compile, and does `test_sacct` pass? If not, look at what is new in `as_mysql_jobacct_process.c`: a function that it calls (`jobs.c`), or words of MySQL (`dialect` there).
+   A new column that `sacct` shows comes from `values()` in `records.py`.
+6. The libraries: raise them when there is a security fix. OpenSSL is used here only for HMAC signatures of Slurm's own tokens.
 
 Where the sums come from. Slurm: SchedMD's list. The Ubuntu archives: `Sources.xz` of the release (index: `InRelease`, signed). PMIx and oac: GitHub
 publishes no sums; the archives were compared file by file with the git commits. Again: `git clone --branch v5.0.12 https://github.com/openpmix/openpmix`,

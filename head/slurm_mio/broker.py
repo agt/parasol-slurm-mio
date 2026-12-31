@@ -138,6 +138,7 @@ class Broker:
         self.cluster, self.settings, self.slurm, self.kube, self.log, self.now = cluster, settings, slurm_, kube, log, now
         self.labels = "slurm-mio/cluster=" + cluster["name"]
         self.said, self.true_since = {}, {}
+        self.everything, self.going = [], {}                    # for records.py: Slurm's last answer, and the gangs that are there
         self.reasons = {}                                       # why typed commands wait: the reason of now, since when, and which ones they have been told
         self.heard, self.heard_at = {}, 0                       # what the reservation system says, for people. Nothing is decided on it
         self.refusals, self.refusals_at = {}, 0                 # why Kubernetes makes no pods, for all gangs
@@ -291,7 +292,7 @@ class Broker:
             # The reservation system can stop a gang and start it again. Then the old pods may still be ending beside the new ones
             if index_of(p) not in of_gang or not p["metadata"].get("deletionTimestamp"):
                 of_gang[index_of(p)] = p
-        everything = [j for j in self.slurm.show("job") if j["partition"] in ("batch", "pods")]
+        everything = self.everything = [j for j in self.slurm.show("job") if j["partition"] in ("batch", "pods")]
         jobs = [j for j in everything if set(j["job_state"]) & LIVE]
         self.nodes = {n["name"]: n for n in self.slurm.show("node") if "DYNAMIC_NORM" in n["state"]}
         self.going = {k: g for k, g in gangs.items() if not g["metadata"].get("deletionTimestamp")}

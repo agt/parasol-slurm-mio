@@ -27,6 +27,10 @@ cp "$DATA/slurm.key" "$DATA/cgroup.conf" /tmp/slurm/conf/ && chmod 600 /tmp/slur
     # The GPUs belong there too, or slurmd drops them as "more than expected in slurm.conf"
     echo "NodeName=$gang-[0-$(( SLURM_MIO_PODS - 1 ))] CPUs=1 $(grep -o 'Gres=[^ ]*' <<< "$SLURM_MIO_NODE")"
 } > "$SLURM_CONF"
+# For sacct alone (recipe/sacct): with the plugin that reads the record of the jobs. The same as in conf.py
+{ cat "$SLURM_CONF"; echo "AccountingStorageType=accounting_storage/sqlite"; echo "AccountingStorageParameters=jobs=$DATA/jobs.db"; } > "${SLURM_CONF%/*}/sacct.conf"
+# And for the step manager of a batch job: with the plugin that writes down the steps, as slurmctld has it (steps_conf in conf.py)
+[[ -e $SLURM_PREFIX/lib/slurm/accounting_storage_steps.so ]] && { echo "AccountingStorageType=accounting_storage/steps"; echo "AccountingStorageParameters=steps=$STEPS"; } >> "$SLURM_CONF"
 SLURM_HEAD=$(sed -n 's/^SlurmctldHost=.*(\(.*\))$/\1/p' "$SLURM_CONF")
 
 # The GPUs that Kubernetes gave to this pod. Without AutoDetect=off slurmd finds all of the machine's, also in a pod that has none.
@@ -68,15 +72,18 @@ while kill -0 $slurmd 2>/dev/null; do
     sleep 0.5 & wait $!
     if [[ -n $ending ]]; then
         since_term=$(( since_term + 1 ))
-        steps || { log "no step left, leaving"; trap '' TERM; kill -TERM $slurmd; wait $slurmd; exit 143; }
+        (( since_term % 4 == 1 )) && { tell_use; tell_steps; }      # every two seconds: nobody knows how many are left
+        steps || { tell_use; tell_steps; log "no step left, leaving"; trap '' TERM; kill -TERM $slurmd; wait $slurmd; exit 143; }
         # Without a head nobody else can warn the tasks: TERM now, KILL after ten seconds
         (( since_term == 4 )) && ! head_answers && { alone=1; log "no head: TERM to the tasks here"; signal_tasks TERM; }
         [[ -n $alone ]] && (( since_term == 24 )) && signal_tasks KILL
-        [[ -n $alone ]] && (( since_term == 30 )) && { log "leaving without a word to Slurm"; trap '' TERM; steps && kill -KILL "${stepds[@]}"; kill -TERM $slurmd; exit 143; }
+        [[ -n $alone ]] && (( since_term == 30 )) && { tell_steps; log "leaving without a word to Slurm"; trap '' TERM; steps && kill -KILL "${stepds[@]}"; kill -TERM $slurmd; exit 143; }
         continue
     fi
     ticks=$(( ticks + 1 ))
     (( ticks % 10 == 0 )) || continue       # the rest every 5 seconds
+    if (( ticks % 60 == 0 )); then tell_use; else look_at_use; fi
+    tell_steps
     if ! head_answers; then
         away=$(( away + 1 ))                # the next slurm-mio of the user starts a new one
         if (( away * 5 >= 600 )) && ! job_steps; then

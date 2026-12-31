@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import re
+import sqlite3
 import struct
 import tempfile
 import time
@@ -53,6 +55,15 @@ class Files(Base):
             text = f.read()
         self.assertRegex(text, rf"(?m)^SlurmctldHost={head.socket.gethostname()}$")
         self.assertIn("JobSubmitPlugins=lua\n", text)
+        self.assertNotIn("AccountingStorage", text)             # a Slurm without our plugin for the steps
+        with open(head.SHARED + "/conf/sacct.conf") as f:                               # only sacct reads this one
+            self.assertEqual(f.read(), f"{text}AccountingStorageType=accounting_storage/sqlite\nAccountingStorageParameters=jobs={self.data}/jobs.db\n")
+        os.makedirs(self.data + "/tree/lib/slurm")
+        with open(self.data + "/tree/lib/slurm/accounting_storage_steps.so", "w"), mock.patch.object(head.slurm, "PREFIX", self.data + "/tree"):
+            self.head.local_conf()
+        for name, lines in {"slurm": ["Type=accounting_storage/steps", f"Parameters=steps={head.LOCAL}/steps"], "sacct": ["Type=accounting_storage/sqlite", f"Parameters=jobs={self.data}/jobs.db"]}.items():
+            with open(f"{head.SHARED}/conf/{name}.conf") as f:
+                self.assertEqual(re.findall("^AccountingStorage(.*)", f.read(), re.M), lines)
         with open(head.SHARED + "/conf/job_submit.lua") as f:
             first = f.readline()
         self.assertRegex(first, r'^PARASOL = \{classes = \{"xsmall", "small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')
@@ -203,6 +214,13 @@ class Reset(Base):
             self.assertEqual(self.head.next_job(), 1005, text)
         self.write("jobcomp.txt", "JobId=1005 UserId=u\nJobId=1006 Name=JobId=9999\n")
         self.assertEqual(self.head.next_job(), 1007)
+        self.write("jobs.db", "no database")
+        self.assertEqual(self.head.next_job(), 1007)
+        os.remove(self.data + "/jobs.db")
+        with contextlib.closing(sqlite3.connect(self.data + "/jobs.db")) as db:
+            db.executescript('create table "c_job_table" (id_job); insert into c_job_table values (1006), (1007)')
+        self.assertEqual(self.head.next_job(), 1008)
+        os.remove(self.data + "/jobs.db")
         self.write("state/job_state", self.job_state(1008))         # an srun that has no script, and had not ended
         self.assertEqual(self.head.next_job(), 1008)
         self.write("first-job", "2000\n")

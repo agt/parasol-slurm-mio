@@ -1,6 +1,7 @@
 """slurm.conf and the other files of a user's private Slurm."""
 import json
 import os
+import re
 import secrets
 
 # Directories that each pod has for itself
@@ -37,8 +38,6 @@ def slurm_conf(cluster, settings):
         "SlurmdParameters=config_overrides",            # the node is as large as the pod says, not as the machine
         "JobAcctGatherType=jobacct_gather/linux",
         "JobAcctGatherFrequency=10",
-        "JobCompType=jobcomp/filetxt",
-        f"JobCompLoc={data}/jobcomp.txt",
         "JobRequeue=0",                                 # requeue after a loss only with --requeue
         # A job whose dependency can never be met is cancelled, unless it has --kill-on-invalid-dep=no. It would wait for ever, and the head with it
         "DependencyParameters=kill_invalid_depend",
@@ -83,6 +82,19 @@ def slurm_conf(cluster, settings):
     return "\n".join(lines) + "\n"
 
 
+def steps_conf(prefix, path):
+    """slurmctld, and in a batch job the step manager, write the steps of jobs into this file, for records.py. The commands of Slurm do not load the plugin."""
+    if not os.path.exists(prefix + "/lib/slurm/accounting_storage_steps.so"):       # an older Slurm
+        return ""
+    return f"AccountingStorageType=accounting_storage/steps\nAccountingStorageParameters=steps={path}\n"
+
+
+def sacct_conf(text, cluster):
+    """What Slurm's sacct reads in the place of slurm.conf: the same, with the plugin that reads the record of the jobs (records.py). Nothing else loads it."""
+    text = re.sub(r"^AccountingStorage.*\n", "", text, flags=re.M)
+    return f"{text}AccountingStorageType=accounting_storage/sqlite\nAccountingStorageParameters=jobs={cluster['data']}/jobs.db\n"
+
+
 def submit_rules(settings, home):
     """job_submit.lua, with the names that it needs to know."""
     names = {"classes": settings["gpu_classes"], "models": settings["gpu_types"], "pod_only": POD_ONLY}
@@ -113,7 +125,7 @@ def write(path, text, mode=0o600):
 def prepare(cluster, settings):
     """Make the directory of a private Slurm, or bring it up to date."""
     data = cluster["data"]
-    for d in ("", "/state", "/log", "/job", "/images"):
+    for d in ("", "/state", "/log", "/job", "/images", "/usage"):
         os.makedirs(data + d, mode=0o700, exist_ok=True)
     os.chmod(data, 0o700)
     if not os.path.exists(data + "/slurm.key") or os.path.getsize(data + "/slurm.key") < 1024:
