@@ -12,7 +12,9 @@ messages at submission and much else are new since. Write down what you see, als
 - **Change nothing in the code.** A fault that you find goes into the results, not into a fix. The only file that you commit is `docs/use-cases.md`.
 - **Use a track of your own**, with a number that is not taken, and leave all other tracks, heads and jobs alone.
 - **GPUs:** class `medium` for most cases, `small` where a case says so, and `large` for U04, E08, E09 and E13. At most 4 GPUs at once, in all jobs together. Several GPUs may be used until 15 January 2027 (`docs/plan.md`);
-  after that ask Adam first. Do not run jobs in a class of `galends_classes`: they would take a reservation.
+  after that ask Adam first.
+- **Class `xlarge`, only on demand:** Galends takes out a lease for each such job. Use it for the job with four pods in "May a job have several pods?", always with `--reservation=on-demand` and `-t 10`, and at most three
+  times. Never name a booking, and never use `--reservation=wait`: that could take a booking of somebody's real work.
 - **Size:** 8 GB and a few tasks for each job, unless its size is the point of the case. For a size that is too large to run, submit it with `--hold`, note what Slurm says, and cancel it.
 - **At most 6 jobs at a time.** The test namespace has a quota of 8 Kubernetes Jobs. If somebody else's jobs fill it, wait.
 - **Nothing waits for ever.** Give each job a `-t` of 10 minutes or less, where the case does not need more, and each command a `timeout`. If a job has not started after 15 minutes, note the last column of `squeue`, cancel it, and go on.
@@ -117,6 +119,9 @@ room, and the first ones keep their CPUs and GPUs for nothing. The broker gives 
 - For each job of U10 to U12, E03, T04, C04, X02 and X03: the seconds between the first pod that ran and the last one, from `kubectl get pods`, and whether the broker ever gave a job back.
 - One job with `-N 4` and small pods without GPUs, ten times: does it always start, and does `srun hostname` always name four pods?
 - PyTorch's `torchrun` recipe of U11 with `-N 4` and one GPU of class `medium` in each pod, once: is the world size 4? If 4 GPUs are not free within 15 minutes, note what `squeue` says, and go on.
+- The same recipe through Galends: `-N 4 -p xlarge --gpus-per-node=1 --reservation=on-demand -t 10`, with the image `parasol-nvidia-dl`. Watch the Kubernetes Job (`kubectl get job NAME -o yaml`) and its pods
+  every few seconds from the start. While `suspend` is `true` there must be no pods; after that all four must come, and the world size must be 4. Note the time from `sbatch` to the release, the seconds between the
+  first pod that ran and the last one, each text in the last column of `squeue`, and the events of the Job. When the job has ended, its Kubernetes Job must be gone. If it waits for more than 15 minutes, or Galends refuses it, note the words, cancel it, and try once with `-N 2`.
 - If a job starts only in part: what the user sees in `squeue`, how long the pods wait, and what becomes of the job. Do not fill the cluster to bring this about.
 
 ## SDSC's examples
