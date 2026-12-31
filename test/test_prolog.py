@@ -14,14 +14,14 @@ SHELL = {"PATH": "/venv/bin:/shell/bin:/usr/bin:/bin", "HOME": "/home/u", "VIRTU
 
 
 class Prolog(unittest.TestCase):
-    def job(self, given, pod=POD, gpus=0, **slurm):
-        """The environment of the job, when these variables have come with it, in a pod with so many GPUs."""
+    def job(self, given, pod=POD, gpus=0, hosts="", **slurm):
+        """The environment of the job, when these variables have come with it, in a pod with so many GPUs. hosts has the pods of the job."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(d + "/pod.env", "wb") as f:
             f.write(b"".join(f"{k}={v}\0".encode() for k, v in pod.items()))
-        with open(d + "/hosts", "w"), open(d + "/hosts.all", "w"):
-            pass
+        with open(d + "/hosts", "w") as f, open(d + "/hosts.all", "w"):
+            f.write(hosts)
         with open(d + "/gres.conf", "w") as f:
             f.write("AutoDetect=off\n" + "".join(f"Name=gpu Type=a5000 File=/dev/nvidia{i}\n" for i in range(gpus)))
         with open(PROLOG) as f:
@@ -71,6 +71,22 @@ class Prolog(unittest.TestCase):
         """Its programs are in other places."""
         env = self.job(SHELL, {**POD, "PARASOL_IMAGE": "other"})
         self.assertEqual((env["PATH"], env["VIRTUAL_ENV"], env["PARASOL_IMAGE"]), (POD["PATH"], "/venv", "other"))
+
+    def test_the_wait_for_the_names_of_the_pods(self):
+        """A DNS server that is asked for a name too early says "no" for five seconds, and there are several. So the prolog asks only for the Service of all pods."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in {"sleep": "", "getent": f"""echo "$@" >> {d}/asked; echo "10.0.0.20 STREAM c-nodes"; (( $(wc -l < {d}/asked) < 3 )) || echo "10.0.0.2 STREAM"; """}.items():
+            with open(f"{d}/{name}", "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            os.chmod(f"{d}/{name}", 0o755)
+        given = {**SHELL, "PATH": d + ":/usr/bin:/bin", "SLURMD_NODENAME": "c-j-7-0", "SLURM_CLUSTER_NAME": "c"}
+        self.assertNotIn("NSS_WRAPPER_HOSTS", self.job(given, hosts="10.0.0.1 c-j-7-0\n10.0.0.2 c-j-7-1\n"))
+        with open(d + "/asked") as f:
+            self.assertEqual(f.read(), "ahostsv4 c-nodes\n" * 3)
+        self.job(given, hosts="10.0.0.1 c-j-7-0\n")            # a job with one pod asks for nothing
+        with open(d + "/asked") as f:
+            self.assertEqual(len(f.readlines()), 3)
 
     def test_module(self):
         """bash gets it from BASH_ENV (job/modules), also in another image and with --export=NONE. The next to be read is that of the job's image."""
@@ -171,7 +187,7 @@ class Prolog(unittest.TestCase):
         self.assertEqual((env["PARASOL_IN_JOB"], env["NVIDIA_VISIBLE_DEVICES"]), ("7", "void"))
 
     def test_names_that_the_script_uses_itself(self):
-        mine = {n: "mine" for n in ("v", "x", "i", "all", "same", "pod", "given", "pair", "hosts", "missing", "node", "me", "tasks", "cpus")}
+        mine = {n: "mine" for n in ("v", "x", "i", "all", "same", "pod", "given", "pair", "hosts", "missing", "address", "node", "known", "me", "tasks", "cpus")}
         self.assertEqual({k: v for k, v in self.job({**SHELL, **mine}).items() if k in mine}, mine)
 
 

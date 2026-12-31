@@ -48,11 +48,17 @@ threads() {                                 # with an argument: not those that t
 echo "export PARASOL_IN_JOB=$SLURM_JOB_ID"
 
 # With a hosts file nss_wrapper hides all other names from gethostbyname, which older programs use. So the job gets none, and waits here until
-# DNS knows its pods: about two seconds after their start, and five more if somebody asked too early.
+# DNS knows its pods: about two seconds after their start, and five more if somebody asked too early. It never asks for the name of a pod, but looks
+# for the address in the Service of all pods. The cluster has several DNS servers, and one that is asked for a name too early says "no" for five seconds.
+# If another one had the name already, the wait was over, and srun could still get that "no"
 hosts=""
 for (( i = 0; i < 40; i++ )); do
-    missing=""
-    while read -r _ node; do env -u NSS_WRAPPER_HOSTS getent ahostsv4 "$node" > /dev/null || { missing=$node; break; }; done < /tmp/slurm/hosts
+    missing="" known=""
+    while read -r address node; do
+        [[ $node != "${SLURMD_NODENAME:-}" ]] || continue                   # this pod knows itself
+        known=${known:-$(env -u NSS_WRAPPER_HOSTS getent ahostsv4 "$SLURM_CLUSTER_NAME-nodes")}
+        [[ $'\n'$known == *$'\n'"$address "* ]] || { missing=$node; break; }
+    done < /tmp/slurm/hosts
     [[ -n $missing ]] || break
     sleep 0.5
 done
