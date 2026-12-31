@@ -322,10 +322,26 @@ and
 .I NODE_FAIL
 in
 .BR squeue .
-.SH CHECKPOINTS WITH SUBMITIT
+.SH CHECKPOINTS
+Some programs save their state shortly before the time of the job is up, and put the job back into the queue to go on later.
 A job runs a second time only if it was submitted with
 .BR \-\-requeue .
-So a job of submitit that writes checkpoints needs this, or it fails at its time limit and does not go on:
+Without it Slurm says "Requested operation is presently disabled", and the job does not go on.
+.PP
+PyTorch Lightning needs this in the script of the job:
+.PP
+.in +4n
+.EX
+#SBATCH \-\-requeue
+#SBATCH \-\-signal=SIGUSR1@90
+#SBATCH \-\-open\-mode=append
+srun python train.py
+.EE
+.in
+.PP
+Without the last of the three options each run writes over the output of the one before.
+.PP
+For submitit it is a parameter, and submitit asks for the signal itself:
 .PP
 .in +4n
 .EX
@@ -333,9 +349,9 @@ executor.update_parameters(slurm_additional_parameters={"requeue": True})
 .EE
 .in
 .PP
-Give it at least three minutes of time.
-submitit asks for its signal 90 seconds before the end, and Slurm may send it up to a minute earlier.
-A shorter job gets it at once, and starts again and again until its tries are used up.
+Give such a job at least three minutes of time.
+The signal comes 90 seconds before the end, and Slurm may send it up to a minute earlier.
+A shorter job gets it at once, and with submitit it starts again and again until its tries are used up.
 .SH NEXTFLOW
 Write this into
 .IR nextflow.config :
