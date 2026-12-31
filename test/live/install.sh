@@ -155,7 +155,7 @@ if [[ -n $tree_from ]]; then
     [[ -e $run/$tree ]] || { say "copying $tree_from"; put "$(realpath "$tree_from")" "$tree"; }
 elif [[ -n $build || -z $tree ]] || ! whole "$run/$tree"; then
     put "$here/recipe" recipe
-    tree=slurm-$version-$(cd "$here/recipe" && cat build-slurm.sh libjwt-base64.h patches/* | sha256sum | cut -c1-8)
+    tree=slurm-$version-$(cd "$here/recipe" && cat build-slurm.sh libjwt-base64.h patches/* $(find sacct -type f | sort) | sha256sum | cut -c1-8)
     pod=$cluster-build-${tree##*-}
     whole "$run/$tree" || build_slurm
 else

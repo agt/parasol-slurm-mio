@@ -15,6 +15,8 @@
 # OMP_NUM_THREADS and three more are the number of CPUs, unless they are set: a pod
 # shows all cores of its machine, and a program would start a thread for each of them.
 
+[[ -e /tmp/slurm/used.before ]] || ( source "$(dirname "$0")/common.sh"; begin_use ) > /dev/null 2>&1         # from here on the job uses CPU time
+
 # The addresses of the job's nodes, from slurmctld, which has them from their registration
 if [[ -e /tmp/slurm/hosts && ! -e /tmp/slurm/hosts.all ]]; then
     source "$(dirname "$0")/common.sh"

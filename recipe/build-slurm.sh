@@ -17,7 +17,7 @@ SLURM=26.11.1
 PREFIX=/opt/slurm-mio/slurm
 UB=http://archive.ubuntu.com/ubuntu/pool
 # name  sha256  URL.  Slurm's sum is the one in https://download.schedmd.com/slurm/SHA256.  Those from Ubuntu are the upstream archives
-# ("orig") of Ubuntu 26.04 with the sums of its signed source index.  PMIx publishes no sum that can be fetched from github.com itself: the
+# ("orig") of Ubuntu 26.04 with the sums of its signed source index.  SQLite's page has SHA3-256 sums: that of the archive was right.  PMIx publishes no sum that can be fetched from github.com itself: the
 # archives were compared with the commits 50fee98d (tag v5.0.12) and 3064f7bd (its submodule config/oac).  README.md says how to check again.
 SOURCES="
 slurm       1f08e84898d7dc37885f029571a7ff0e576e7724dee2d8ca2a41c9dc3ed597b4 https://download.schedmd.com/slurm/slurm-$SLURM.tar.bz2
@@ -29,6 +29,7 @@ http-parser 467b9e30fd0979ee301065e70f637d525c28193449e1b13fbcb1b1fab3ad224f $UB
 libevent    92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb $UB/main/libe/libevent/libevent_2.1.12-stable.orig.tar.gz
 hwloc       52e936afb6ebd80f171f763fcf14f7b1f5ce98b125af5dd2f328b873b1fd0dab $UB/universe/h/hwloc/hwloc_2.13.0.orig.tar.bz2
 lua         4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae $UB/main/l/lua5.4/lua5.4_5.4.8.orig.tar.gz
+sqlite      1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8 https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
 pmix        3cc7f7ba09bf132fdb0d285dd918edd6a1a748230c70cc4302a31fa0ee3984d2 https://codeload.github.com/openpmix/openpmix/tar.gz/refs/tags/v5.0.12
 oac         63ce85f2d5935ba70a94bd92d74cef10af874933a238063155c62a853982fa42 https://codeload.github.com/open-mpi/oac/tar.gz/3064f7bd191b49a5a5554170ef7be4762246b5ee
 "
@@ -141,6 +142,7 @@ finish() {
   rm -rf "$st/include" "$st/share" "$st"/lib/*.la "$st"/lib/slurm/*.la "$st"/lib/pkgconfig "$st"/lib/perl* "$st"/etc
   # not of use here: the database daemon, the runtime for OCI containers, sources for a debugger, the library behind libpmi (which is not built), the development link
   rm -rf "$st"/sbin/slurmdbd "$st"/bin/scrun "$st"/lib/slurm/{src,libslurm_pmi.so} "$st"/lib/libslurm.so
+  unpack sqlite; bash "$here/sacct/build.sh" "$W/src/slurm" "$W/src/sqlite" "$st"         # Slurm's sacct on the file of jobs that the head writes, and seff
   while IFS= read -r f; do [[ $(head -c4 "$f" | tail -c3) == ELF ]] || continue
     strip --strip-unneeded "$f"
     case ${f#"$st/"} in bin/*|sbin/*) r='$ORIGIN/../lib/slurm' ;; lib/slurm/*) r='$ORIGIN:$ORIGIN/../../deps/lib' ;; lib/*) r='$ORIGIN/slurm' ;; *) r='$ORIGIN' ;; esac
@@ -150,7 +152,8 @@ finish() {
     [[ -e $W/src/$f/$b ]] && cp "$W/src/$f/$b" "$st/share/doc/$f.$b"; done; done
   { echo "Slurm $SLURM, $([[ -n $STOCK ]] && echo stock || echo "patched, SAVE_MAX_WAIT=0")"; echo "built for $PREFIX on $(. /etc/os-release; echo "$PRETTY_NAME"), $(ldd --version | head -1), $(gcc --version | head -1), $(date -u +%FT%TZ)"
     echo "sources (name sha256 URL):"; sed '/^$/d; s/^/  /' <<<"$SOURCES"; if [[ -z $STOCK ]]; then echo "patches (sha256 name):"; (cd "$here/patches" && sha256sum *.patch | sed 's/^/  /'); else echo "patches: none"; fi
-    echo "The sources above, the patches and build-slurm.sh are the complete source of this tree."; } > "$st/BUILD-INFO"
+    echo "The sources above, the patches, sacct/ and build-slurm.sh are the complete source of this tree."; } > "$st/BUILD-INFO"
+  echo "SQLite is in the public domain: https://sqlite.org/copyright.html" > "$st/share/doc/sqlite.LICENSE"
   [[ -n $STOCK ]] || cp -r "$here/patches" "$st/share/doc/slurm.patches"
   # checks: every library found inside the tree or in glibc, and no path of the build
   while IFS= read -r f; do [[ $(head -c4 "$f" | tail -c3) == ELF ]] || continue

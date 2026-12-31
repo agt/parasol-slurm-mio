@@ -1,7 +1,7 @@
 # Sourced by the scripts that run in the pods of jobs. They run in any image, so
 # they use bash and the usual small tools only.
 
-DATA=$SLURM_MIO_DATA
+DATA=${SLURM_MIO_DATA:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}     # the prolog and the epilog do not have it, but they are in DATA/job/VERSION
 export SLURM_CONF=/tmp/slurm/conf/slurm.conf
 read -r me < /proc/sys/kernel/hostname      # not every image has the program "hostname"
 
@@ -45,4 +45,46 @@ signal_tasks() {
         read -r _ parent _ <<< "$stat"
         [[ -n $parent && " ${stepds[*]} " == *" $parent "* ]] && kill "-$1" "${p##*/}" 2>/dev/null
     done
+}
+
+# What the job in this pod has used, for sacct and seff. The pod has one job, so its own cgroup says it.
+# Put the CPU time, of the programs and of the system, in microseconds, and the memory of now, in bytes, into "used". False if that cannot be read
+used() {
+    local c=${SLURM_MIO_CGROUP:-/sys/fs/cgroup} key value user="" system="" memory="" limit=0
+    if [[ -r $c/memory.max ]]; then             # only the cgroup of a pod has it, and not that of the whole machine
+        while read -r key value; do case $key in user_usec) user=$value ;; system_usec) system=$value ;; esac; done < "$c/cpu.stat"
+        # Not memory.peak: that counts the files that the kernel keeps in memory, too, and a job that only reads much would seem to need it all
+        while read -r key value; do case $key in anon|shmem) memory=$(( memory + value )) ;; esac; done < "$c/memory.stat"
+    elif [[ -r $c/memory/memory.limit_in_bytes ]] && read -r limit < "$c/memory/memory.limit_in_bytes" && (( limit < 1 << 60 )); then       # cgroup v1
+        while read -r key value; do case $key in user) user=$(( value * 10000 )) ;; system) system=$(( value * 10000 )) ;; esac; done < "$c/cpuacct/cpuacct.stat"
+        while read -r key value; do case $key in total_rss|total_shmem) memory=$(( memory + value )) ;; esac; done < "$c/memory/memory.stat"
+    fi 2>/dev/null
+    used=("$user" "$system" "$memory")
+    [[ -n $user && -n $system && -n $memory ]]
+}
+USED=${SLURM_MIO_USED:-/tmp/slurm/used}
+# The job begins: what the pod has used before is not its own. Only the first call counts
+begin_use() { [[ -e $USED.before ]] || { used && ( set -C; echo "${used[*]}" > "$USED.before" ) 2>/dev/null; }; }
+# Look at the memory, and keep the most that was seen. A peak between two looks is missed
+look_at_use() {
+    local most=0
+    [[ -e $USED.before ]] && used || return
+    { read -r most < "$USED.most"; } 2>/dev/null
+    (( used[2] > ${most:-0} )) && echo "${used[2]}" > "$USED.most"
+    return 0
+}
+STEPS=${SLURM_MIO_STEPS:-/tmp/slurm/steps}
+# The steps that srun has started in the script. In the first pod of a batch job Slurm's step manager writes them there (recipe/sacct/steps.c), on
+# the pod's own disk, so that no srun waits for the network. Copied whole, and only if there is something new
+steps_told=0
+tell_steps() {
+    local size new=$DATA/usage/$me.steps.$BASHPID.new
+    [[ -s $STEPS ]] && size=$(wc -c < "$STEPS") && (( size > steps_told )) || return 0
+    cp "$STEPS" "$new" 2>/dev/null && mv -f "$new" "$DATA/usage/$me.steps" && steps_told=$size
+}
+# Tell the head (head/slurm_mio/records.py). What was told last counts, also when this pod is killed
+tell_use() {
+    local user system most new=$DATA/usage/$me.$BASHPID.new
+    look_at_use && read -r user system _ < "$USED.before" && read -r most < "$USED.most" || return
+    echo "$(( used[0] - user )) $(( used[1] - system )) $most" 2>/dev/null > "$new" && mv -f "$new" "$DATA/usage/$me"
 }

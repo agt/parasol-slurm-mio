@@ -71,6 +71,18 @@ t_memory_dependency() { a=$(L sbatch --mem=256M -t 5 --requeue -o md.out --wrap 
 t_threads() { L sbatch --mem=512M -n 4 -t 5 --wait -o th.out --wrap 'echo $OMP_NUM_THREADS $PYTHON_CPU_COUNT; srun bash -c "echo \$OMP_NUM_THREADS \$PYTHON_CPU_COUNT" | sort -u; export OMP_NUM_THREADS=3; srun -n1 bash -c "echo \$OMP_NUM_THREADS"' > /dev/null; same "$(cat th.out)" $'4 4\n1 1\n3'; }
 t_sattach() { j=$(L sbatch $small -o at.out --wrap 'srun -n1 bash -c "for i in {1..30}; do echo tick \$i; sleep 1; done"' | job); until_state "$j" RUNNING; sleep 3; out=$(T=10 L sattach "$j.0" 2>&1); L scancel "$j"; [[ $out == *tick* ]] && ok || no "$out"; }
 t_sstat() { j=$(L sbatch $small --wrap 'srun sleep 60' | job); until_state "$j" RUNNING; sleep 12; out=$(L sstat -n -j "$j.0" -o JobID,MaxRSS 2>&1); L scancel "$j"; [[ $out == *"$j.0"* ]] && ok || no "$out"; }
+# What sacct says of a job, some seconds after its end
+kept() { local r i; for i in {1..20}; do r=$(L sacct -n -P "$@" 2>&1); [[ $r == *COMPLETED* || $r == *FAILED* || $r == *OUT_OF_MEMORY* ]] && break; sleep 1; done; echo "$r"; }
+t_sacct_states() { a=$(L sbatch $small -J "two words" --wait --wrap true | job); b=$(L sbatch $small --wait --wrap 'exit 3' | job); same "$(kept -X -j "$a" -o JobName,State) $(kept -X -j "$b" -o State,ExitCode) $(L sacct -n -X -P -j "$a,$b" --name "two words" -o JobID)" "two words|COMPLETED FAILED|3:0 $a"; }
+t_sacct_array() { j=$(L sbatch $small --wait -a 1-2 --wrap true | job); same "$(kept -X -j "$j" -o JobID,State | sort)" "${j}_1|COMPLETED"$'\n'"${j}_2|COMPLETED"; }
+t_sacct_from_a_job() { a=$(L sbatch $small --wait --wrap true | job); kept -j "$a" > /dev/null; L sbatch $small --wait -o sj.out --wrap "sacct -n -X -P -j $a -o State" > /dev/null; same "$(cat sj.out)" COMPLETED; }
+t_sacct_json() { a=$(L sbatch $small --wait --wrap true | job); kept -j "$a" > /dev/null; same "$(L sacct --json -j "$a" | jq -r '"\(.warnings | length) \(.jobs[0].qos) \([.jobs[0].tres.allocated[].type] | sort | join(","))"')" "0 normal billing,cpu,mem,node"; }
+t_sacct_memory() { j=$(L sbatch --mem=3G -t 5 --wait --wrap 'python3 -c "import time; x=bytearray(2000000000); x[::4096]=b\"x\"*len(x[::4096]); time.sleep(20)"' | job); r=$(kept -j "$j.batch" -o State,MaxRSS --units=M); m=${r##*|}; m=${m%%[.M]*}; (( ${m:-0} > 1850 && m < 2200 )) && L seff "$j" | grep -q "^Memory Efficiency: 6" && ok || no "$r $(L seff "$j")"; }
+t_sacct_steps() { j=$(L sbatch $small --wait --wrap 'srun -J one true; srun -J two bash -c "exit 3"; true' | job); kept -j "$j.1" > /dev/null; same "$(L sacct -n -P -j "$j" -o JobID,JobName,State,ExitCode | tail -n +2)" "$j.batch|batch|COMPLETED|0:0"$'\n'"$j.0|one|COMPLETED|0:0"$'\n'"$j.1|two|FAILED|3:0"; }
+t_sacct_steps_lost() { j=$(L sbatch $small --wait --wrap 'srun -J long sleep 300 & sleep 8' | job); for i in {1..30}; do r=$(L sacct -n -P -j "$j.0" -o State); [[ $r == CANCELLED* ]] && break; sleep 1; done; same "${r%% *}" CANCELLED; }
+t_sacct_steps_salloc() { L salloc $small bash -c 'echo $SLURM_JOB_ID > ss.out; srun -J in true' > /dev/null 2>&1; j=$(cat ss.out); kept -j "$j.0" > /dev/null; same "$(L sacct -n -P -j "$j.0" -o JobName,State)" "in|COMPLETED"; }
+t_sacct_files() { j=$(L sbatch --mem=1G -t 10 --wait --wrap 'head -c 5G /dev/zero > /scratch/big; cat /scratch/big > /dev/null; sleep 10' | job); r=$(kept -j "$j.batch" -o State,MaxRSS --units=M); m=${r##*|}; m=${m%%[.M]*}; [[ -n $m ]] && (( m < 300 )) && ok || no "$r"; }     # what the kernel keeps of files is not the job's
+t_sacct_out_of_memory() { j=$(L sbatch --mem=256M -t 5 --wait --wrap 'python3 -c "x=bytearray(900000000); print(len(x))"' | job); r=$(kept -X -j "$j" -o State); same "$r" OUT_OF_MEMORY; }
 t_sinfo() { out=$(L sinfo -h 2>&1); [[ $? == 0 && $out != *template* ]] && ok || no "$out"; }
 t_watch() { out=$(T=8 L script -qec "squeue -i 2" /dev/null 2>&1 | grep -c JOBID); (( out >= 2 )) && ok || no "$out"; }
 t_bad_option() { L sbatch --no-such-option x > /dev/null 2> bo; rc=$?; (( rc != 0 )) && grep -q 'no-such-option' bo && ok || no "rc=$rc $(cat bo)"; }
@@ -152,7 +164,7 @@ t_array_cancelled() {
     [[ -z $left ]] && ok || no "still there: $left"
 }
 
-# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model
+# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model gpu_sacct
 # GPU_CLASS=medium takes most of them to that class. There a job gets slices of GPUs, and nvidia-smi -L shows the whole GPU, too
 g="--mem=4G -t 5 ${GPU_CLASS:+-p $GPU_CLASS}"
 count="awk '/MIG/ { n++ } END { print n ? n : NR }'"
@@ -177,6 +189,8 @@ t_gpu_hidden() { L sbatch $g --wait -o gh.out --gres=gpu:1 --wrap "srun python3 
 t_gpu_salloc() { in_salloc gs.out "echo \"found \$(nvidia-smi -L | $count) \$(srun nvidia-smi -L | $count) [\$CUDA_VISIBLE_DEVICES] \$(srun --gres=none sh -c 'echo \"[\${CUDA_VISIBLE_DEVICES-not set}]\"')\"; exit" $g --gres=gpu:1; [[ $(cat gs.out) == *"found 1 1 [0] []"* ]] && ok || no "$(tail -n 5 gs.out)"; }
 # The job names a model and its steps do not. For this there has to be a machine with that model
 t_gpu_model() { L sbatch --mem=4G -t 5 --wait -o gm.out --gpus="${GPU_MODEL:-1080ti}:1" --wrap "srun -n1 --gpus-per-task=1 nvidia-smi -L | $count; srun -n1 --gres=gpu:1 nvidia-smi -L | $count" > /dev/null; same "$(tr '\n' ' ' < gm.out)" "1 1 "; }
+# Slurm does not count GPUs without slurmdbd, so the broker adds them to its record
+t_gpu_sacct() { j=$(L sbatch $g --wait --gres=gpu:1 --wrap 'sleep 5' | job); r=$(kept -X -j "$j" -o State,ReqTRES,AllocTRES); [[ $r == COMPLETED*"|"*gres/gpu=1*"|"*gres/gpu=1* ]] && ok || no "$r"; }
 
 all=$(declare -F | sed -n 's/^declare -f t_//p' | grep -v '^gpu_\|^long_')
 # the cases do not depend on each other: four at a time

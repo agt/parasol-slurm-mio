@@ -190,6 +190,84 @@ stays in the queue instead, until you cancel it.
 To run the other job again, submit it anew, and those that wait for it, too.
 .B scontrol requeue
 does not bring back what has been cancelled.
+.SH JOBS THAT HAVE ENDED
+.B sacct
+shows your jobs of the last 30 days, and
+.B seff
+how much of its CPUs and its memory a job has used:
+.PP
+.in +4n
+.EX
+sacct \-S now\-7days \-X
+sacct \-j 1234 \-o JobID,State,ExitCode,Elapsed,MaxRSS
+seff 1234
+.EE
+.in
+.PP
+They are some seconds behind.
+The memory is looked at every five seconds, so a short peak can be missing, and a job of some seconds may show too little.
+It does not count the files that the machine keeps in memory for the job.
+.PP
+With a state
+.RB ( \-s )
+and a beginning
+.RB ( \-S ),
+Slurm finds only the jobs that were in this state at that moment.
+For all those since then add an end, too:
+.PP
+.in +4n
+.EX
+sacct \-S now\-7days \-E now \-s FAILED \-X
+.EE
+.in
+.PP
+Each
+.B srun
+in a script, or in the shell of a
+.BR salloc ,
+has a row of its own, such as 1234.0.
+Its numbers come from Slurm, which looks at the memory every ten seconds.
+The memory in the row
+.I batch
+or
+.I interactive
+is that of the whole job, with everything that
+.B srun
+has started in it, and
+.B seff
+goes by that.
+The CPU time there is only what the rows of
+.B srun
+do not have.
+.PP
+There is nothing about the use of the GPUs.
+.BR \-\-nodelist ,
+.B \-\-env\-vars
+and
+.B \-\-batch\-script
+do not work.
+A job that ran out of memory is
+.I OUT_OF_MEMORY
+in
+.BR sacct ,
+and
+.I NODE_FAIL
+in
+.BR squeue .
+.SH CHECKPOINTS WITH SUBMITIT
+A job runs a second time only if it was submitted with
+.BR \-\-requeue .
+So a job of submitit that writes checkpoints needs this, or it fails at its time limit and does not go on:
+.PP
+.in +4n
+.EX
+executor.update_parameters(slurm_additional_parameters={"requeue": True})
+.EE
+.in
+.PP
+Give it at least three minutes of time.
+submitit asks for its signal 90 seconds before the end, and Slurm may send it up to a minute earlier.
+A shorter job gets it at once, and starts again and again until its tries are used up.
 .SH SEVERAL GPUS
 In the GPU classes
 .B xsmall
@@ -511,7 +589,8 @@ slurm-mio \-\-reset
 .BR srun (1),
 .BR salloc (1),
 .BR squeue (1),
-.BR scancel (1)
+.BR scancel (1),
+.BR sacct (1)
 .PP
 .UR https://slurm.schedmd.com/
 The manual of Slurm

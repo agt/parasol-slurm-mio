@@ -18,10 +18,11 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (339), a minute
-test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube  # all but those of the client and of install.sh, some seconds
+test/run.sh                                                             # all unit tests (392), a minute
+test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
+SLURM_TREE=... test/run.sh test_sacct                                   # the real sacct on our record of jobs, with a tree that build-slurm.sh has made
 test/run.sh test_client.Session                                         # one class
 test/run.sh test_client.Session.test_status_and_streams                 # one test
 test/run.sh -k workspace                                                # by part of the name (case-sensitive)
@@ -217,6 +218,19 @@ found is fixed together with the test that shows it.
   manifest: the names of the variables there, `/run/slurmctld/in-use`, and `/run/slurmctld/conf`. `--quota` also runs `slurm_mio.limits` in the controller's
   container, with the environment of the process `slurm_mio.head`, and says so if the image does not have it.
 
+- **Nothing depends on the record of the jobs** (`records.py`, for `sacct` and `seff`). An error there is logged and tried again, and never stops a round of the broker. It is an SQLite file with the tables of Slurm's own database,
+  which `recipe/sacct/tables.sh` takes from Slurm's source. The broker changes a copy on the pod's disk, and puts it into `$DATA/jobs.db` whole, because SQLite's locks do not work on every NFS. Readers take the whole file into memory.
+- **Only `sacct` loads the plugin for that file.** `bin/sacct` starts the real one with `sacct.conf`, which `conf.sacct_conf` and `node-entry.sh` write beside `slurm.conf`. The queries are Slurm's own for MySQL, compiled unchanged (`recipe/sacct`).
+  SQLite can understand one in another way without an error, and then jobs are missing: so each option of `sacct` has a case in `test_sacct.py`, which the build of the image runs.
+- **A step that `srun` starts comes from a plugin of our own in the process that starts it** (`recipe/sacct/steps.c`, `AccountingStorageType` in `slurm.conf`): in a batch job that is the step manager in the first pod, else `slurmctld`. It appends lines
+  to a file on the pod's own disk, never on NFS, or each `srun` would wait for it. The pod copies it to `$DATA/usage/POD.steps` (`tell_steps`), and `records.py` reads both. Reading a line twice must change nothing: a new head begins at the front.
+  `slurmctld` runs this code, so keep it small, and let nothing in it be fatal. A new Slurm needs a run with a real step manager, because no unit test loads this plugin.
+- `sacct` adds up the CPU time of the rows of a job. So `write_usage` takes the CPU time of the steps out of the row `batch`. The memory there stays that of the whole pod.
+- Slurm counts no GPUs in `tres_req_str` and `tres_alloc_str` without slurmdbd, and `AccountingStorageTRES=gres/gpu` stops `slurmctld`. So `records.py` adds them (`with_gpus`): what was asked for from
+  `tres_per_*`, and what the job got from `gres_detail`, which is there only while it runs. Tests must not have GPUs in those two texts, or they hide this.
+- After a requeue Slurm says `PENDING` with the old time of submission until the old pods are gone. That is still the run before, so `job()` in `records.py` leaves its row alone until the new time comes.
+- What a job has used comes from the cgroup of its pod (`used` in `common.sh`, called by the prolog, the epilog and `node-entry.sh`), through a file for each pod in `$DATA/usage`. The memory is `anon` and `shmem`, not `memory.peak`, which counts the kernel's cache of files, too.
+
 ## "module"
 
 There are no modules: `module load NAME` looks whether the image has what the name means, and fails with images that have it if not.
@@ -243,7 +257,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
   `/dsmlp/FS/WORKSPACE/home/USER` (`WORKSPACES` in the client).
 - `$DATA` is `$HOME/private/.slurm-mio`, in the personal home, which every workspace shows at that place. It has
   `slurm.key`, `slurm.conf`, `state/`, `log/` (`slurmctld.log`, `broker.log`, `pods.log`, `slurmd.NODE.log`),
-  `job/VERSION/`, and `workspace`, the name of the one that the head uses, or nothing when it has ended without jobs. After a `--reset` there are also
+  `job/VERSION/`, `jobs.db`, `usage/`, and `workspace`, the name of the one that the head uses, or nothing when it has ended without jobs. After a `--reset` there are also
   `reset`, `first-job`, and `state.before-reset/`, the state that the last one has put away. While a
   file `broker-off` is there, the broker does nothing (for tests and repairs).
 - `/run/slurmctld` in the head pod has the socket, `conf/` with what `slurmctld` and the shell read, and `in-use`, whose time
@@ -277,11 +291,12 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_survey.py` runs `client/slurm-mio-survey` with the kubectl of `test_client.py`. An image is a directory with programs there.
 - `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
+- `test_records.py` tests the record of the jobs, with tables that stand in the file, and what a pod says of its use. `test_sacct.py` is skipped without a `SLURM_TREE` that has our `sacct`.
 - `test_kube.py` tests the watches, with a small server in the file.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `SLURM_MIO_CGROUP`, `SLURM_MIO_USED`, `SLURM_MIO_STEPS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words
