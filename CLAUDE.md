@@ -113,7 +113,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    For a GPU class in `galends_classes` the gang is made asleep (`suspend: true`), and the controller of the GPU reservation system
    wakes it when a booking or a lease covers all its pods (`galends.py`; `docs/SLURM-INTEGRATION.md` in the repository
    `gpu-reservation-controller` is the other side). `--reservation` says which: `res-42`, `on-demand`, which is also the default, or
-   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens.
+   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens; that controller then treats each pod alone, as on demand for an hour.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,

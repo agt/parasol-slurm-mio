@@ -152,7 +152,10 @@ What it costs:
 Adam decided this on the same day. Galends, the GPU reservation system, keeps the machines of
 some GPU classes for those who have a reservation. Before, this Slurm knew nothing of it: a job for
 such a class would have waited for ever. Which classes these are is the list `galends_classes` in
-`settings.json`. It is empty as delivered, and then all is as before.
+`settings.json`. It is empty as delivered, and then nothing of this happens. Adam wants it so (31 December): a site
+names its classes with `SETTINGS` in `client.conf`. Seen on that day: Galends lets a job of one pod in all the same (class xlarge), as
+on demand and for 1 hour, although `--time` was 5 minutes. Without the list a job is safe for that hour only, whatever `--time`
+says, each pod for itself, and `--reservation`, the note at submission, and the words and warnings of Galends are missing.
 
 | Question | Decision |
 |---|---|

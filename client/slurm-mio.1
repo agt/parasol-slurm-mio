@@ -656,6 +656,24 @@ Where the pods have Slurm.
 .B SETTINGS
 Limits and defaults that are to be different, as JSON.
 It is no lock: users can change their own Slurm.
+If a reservation system keeps the GPUs of some classes, name these classes:
+.IP
+.in +4n
+.EX
+SETTINGS='{"galends_classes": ["large", "xlarge"]}'
+.EE
+.in
+.IP
+The list is empty as delivered.
+Then Slurm refuses
+.B \-\-reservation
+("Requested reservation is invalid"), and
+.B squeue
+does not show what the reservation system says of a job.
+And that system does not hear of
+.BR \-\-time :
+on PARASOL it then guarantees each job about an hour, and can stop it after that without a warning in
+.BR squeue .
 .TP
 .B HEAD_COMMAND
 What starts the controller, if it is not in
