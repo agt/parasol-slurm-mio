@@ -238,6 +238,20 @@ and
 .I NODE_FAIL
 in
 .BR squeue .
+.SH CHECKPOINTS WITH SUBMITIT
+A job runs a second time only if it was submitted with
+.BR \-\-requeue .
+So a job of submitit that writes checkpoints needs this, or it fails at its time limit and does not go on:
+.PP
+.in +4n
+.EX
+executor.update_parameters(slurm_additional_parameters={"requeue": True})
+.EE
+.in
+.PP
+Give it at least three minutes of time.
+submitit asks for its signal 90 seconds before the end, and Slurm may send it up to a minute earlier.
+A shorter job gets it at once, and starts again and again until its tries are used up.
 .SH SEVERAL GPUS
 In the GPU classes
 .B xsmall

@@ -78,6 +78,7 @@ class Records:
         self.rows, self.steps = {}, {}                          # what the file has of the jobs that Slurm still knows: by job and run
         self.open, self.gangs = {}, {}                          # the row of each job that has not ended, and of each gang
         self.ended = {}                                         # what Slurm said last of jobs that have ended
+        self.over = {}                                          # when a run ended whose job runs again, by row
         self.missing = {}                                       # jobs that Slurm does not know, since when
         self.dirty, self.published, self.cost = False, 0, 0
         self.pruned = self.looked = 0
@@ -250,6 +251,10 @@ class Records:
         can_change = job["job_state"], job["admin_comment"], job["comment"], job["extra"]       # of one that has ended. Slurm names it for four hours, in each round
         if row and row["time_end"] and self.ended.get(key) == can_change:
             return
+        if row and row["time_start"] and "PENDING" in job["job_state"]:
+            # It will run again, but the pods of this run are still ending. Until they are gone Slurm shows the old time of submission, and as the start only a guess
+            self.over.setdefault(row["job_db_inx"], int(self.now()))
+            return
         if row is None:                                         # a job that runs again has a later time of submission, and gets a row of its own
             for other in [r for r in self.open.values() if r["id_job"] == job["job_id"]]:
                 self.ran_before(other, job, key[1])
@@ -342,7 +347,7 @@ class Records:
         """The run before this one. Slurm has already forgotten how it ended, but the broker has said why."""
         out_of_memory = "out of memory" in (job["admin_comment"] or "").lower()
         state, code = (STATES["OUT_OF_MEMORY"], OUT_OF_MEMORY) if out_of_memory else (REQUEUED, 0)
-        self.close(row, state, code, again)
+        self.close(row, state, code, self.over.pop(row["job_db_inx"], again))
 
     def close(self, row, state, code, at, **more):
         self.write_job(row, {"state": state, "exit_code": code, "time_end": max(at, row["time_start"]), **more})
