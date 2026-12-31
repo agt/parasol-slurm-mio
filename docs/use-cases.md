@@ -1,13 +1,124 @@
 # What the use cases do on PARASOL
 
-**The run is not finished yet.** The tables below are filled in case by case.
+**The answer.** Of the 60 cases 25 work as published, 19 work with a change that a user can make, and 4 work with another program in place of the published one. 7 give a wrong result, 4
+fail, and 1 was not run. A case has the word of its worst part, so most of the 11 bad ones have parts that work. What stops most of them is one thing: `srun` without the right `--mpi`
+starts N separate programs in place of one MPI job, and the job ends as `COMPLETED`. That is behind 5 of the 7 wrong results (U08, U10, E06, T03, X02), and a default of `--mpi=pmix`
+would cure or at least show it. The other two wrong results (T06, X09) are GPU programs that do not fit the driver or the GPU, and hide it. The four failures are Ctrl-Z in an `srun`
+(U06), and three things that PARASOL does not have: `--constraint`, `sacctmgr`, `--res=tpx`. Class `large` cannot be used at all at the moment: the jobs wait without end.
 
 ## What was tested
 
 - 31 December 2026, `main` at b34211e, with the image `ghcr.io/agt/slurm-head:26.11.1-rc6`. `recipe/` did not change between that tag and this commit.
-- A bare-pod head from `test/live/cluster.sh`, on a track of its own. Different from the settings as delivered: `job_limit.pods` is 4, `galends_classes` is `["xlarge"]`, the head stays for an hour, and
-  a job whose `srun` is gone ends after 30 seconds (`inactive_seconds`, delivered: 300).
+- A bare-pod head from `test/live/cluster.sh`, on a track of its own. Different from the settings as delivered: `job_limit.pods` is 4, `galends_classes` is `["xlarge"]`, the head stays
+  for an hour, and a job whose `srun` is gone ends after 30 seconds (`inactive_seconds`, delivered: 300).
+- GPUs: `small` (GTX 1080 Ti), `medium` (slices of 24 GB of RTX PRO 6000), `xlarge` once, on demand. `large` was asked for, and never given.
+- Jobs 1000 to 1315. Images: the default one (PyTorch 2, CUDA 12), and `ghcr.io/ucsd-ets/parasol-nvidia-dl:latest` (CUDA 13, Open MPI 5), called the deep learning image below.
 - Scripts and outputs are in `~/slurm-probes/use-cases-2026-12-31/`.
+
+## Faults, the worst first
+
+### Wrong results that nobody notices
+
+1. **Plain `srun` splits an MPI program** (U08, U10, E06, T03; X02 with Open MPI and the printed `--mpi=pmi2`). Each task says "rank 0 of 1", the job is `COMPLETED`, the exit code is 0,
+   and there is no message. Every time, in 11 jobs, with Open MPI and MPICH. `head/slurm_mio/conf.py` writes no `MpiDefault`, and the manual page does not have the word `--mpi`. I tried
+   a default through `SLURM_MPI_TYPE=pmix`: Open MPI is right with plain `srun` (1313), programs without MPI run as before, and MPICH stops with "Runtime environment uses unsupported
+   PMI version PMIx" (1314) instead of a wrong result. MPICH needs `--mpi=pmi2` (1315). So `MpiDefault=pmix` looks right, with a paragraph in the manual page. A script that says
+   `--mpi=pmi2` and runs Open MPI stays wrong.
+2. **GPU programs that do not fit, and hide it** (X09, T06). A program compiled for CUDA 13 does nothing on the GTX 1080 Ti of `small`, and SDSC's example ends with exit code 0, 3 of 3
+   (1291, 1296, 1303). TensorFlow 2.17 computes on the CPU on one of the two machines of `small`, 2 of 2 there, and on the GPU on the other, 1 of 1. The first has driver 535, the second
+   580. Neither is a fault of this project. But `sbatch` knows the class and the image, and says nothing. The same driver on both machines would cure T06.
+
+### Jobs and commands that hang
+
+3. **Class `large` waits without end** (U04, E08, E09, E13). 2 of 2 jobs waited 15 minutes, until I cancelled them (1027, 1028). Its machines have the taint
+   `gpu-class-reservation=large`, so only Galends lets pods in. But `large` is not in `galends_classes`; as delivered that list is empty. The user reads "Waiting for free GPUs: no
+   machine of class large has 2 free now", which is not the reason, and at other times "0/42 nodes are available", with "untolerated taint(s)". Until the class is in the list, `sbatch
+   -p large` should be refused with a reason. As delivered, `xlarge` has to be in the same state; that is a guess.
+4. **Open MPI hangs if two pods of a job are on one machine** (U10, C04, X02). 6 of 6, until the time limit or `scancel` (1079, 1093, 1095, 1278, 1279, 1301), with `srun --mpi=pmix` and
+   with `mpirun`. The output has "TL_SHM ERROR Child failed to attach to shmseg". With `export OMPI_MCA_coll_ucc_enable=0` it was right each time. Nobody has to ask for it: 8 of 46 jobs
+   with two pods and no class came to one machine by themselves. The deep learning image sets `OMPI_MCA_coll_hcoll_enable=0` already. The scripts in `job/` could add this one.
+5. **Several GPUs of class `medium`: Slurm refuses the pods** (E08). "Slurm rejects the pods: gres/gpu count reported lower than configured (3 < 4)". With 4 GPUs 3 of 3 pods, and then
+   the job was held (1246). With 2 GPUs 1 of 7, and the second try went well (1248). `medium` has slices of GPUs now, and two slices of one card have the same `/dev/nvidia1`.
+   `job/node-entry.sh:39` counts these files, so it finds too few. It should count what `nvidia-smi -L` lists.
+6. **MPICH's `mpirun`, typed after `salloc -N 2`, hangs** (U10), 1 of 1, until I stopped it after 90 seconds: "unable to get host address for probe-t108-head" (1092). `srun --mpi=pmi2`
+   is right there.
+
+### Lost work
+
+7. **Ctrl-Z in an `srun` loses the job** (U06), 1 of 1 (1073). As in any Slurm, it stops `srun`, not the job. Then `inactive_seconds` ends the job, here after 30 seconds, as delivered
+   after 300. The message is "DUE TO TIME LIMIT", though the limit was far away. It should say that `srun` did not answer.
+8. **Rare: a step cannot find the second pod** (U10), 1 of 76 jobs with several pods (1094). "_fwd_tree_get_addr: can't find address for host ...-1, check slurm.conf". The first step
+   was killed with status 244, and the job went on with the next one. A guess: the name of the second pod was not in the cluster's DNS yet. `job/task-prolog.sh` waits for the names, but
+   runs too late for this.
+
+### An error without a cause, and misleading messages
+
+9. **`srun --mpi=pmix` fails after `salloc --container=IMAGE`, and with `srun --container=IMAGE`** (U08, X03). "task 0 launch failed: Unspecified error", 4 of 4 typed lines and 4 of 4
+   sessions of `salloc`. The cause: Slurm puts the option into `SRUN_CONTAINER`, so each step asks for a container of Slurm's own kind. That the PMIx plugin cannot start a task in one is a guess, the rest is tested.
+   `head/slurm_mio/job_submit.lua:109` takes the option away from the job, but not from its steps. After `unset SRUN_CONTAINER` the same line is right (1311).
+10. **`--gpus=h100:1`** (E13): "0/42 nodes are available: 15 node(s) were unschedulable, 22 node(s) had untolerated taint(s), 5 node(s) didn't match Pod's node affinity/selector". It
+   should say that no machine with an H100 is to be had.
+11. **`--constraint=`** (E10): "Invalid feature specification", and nothing about PARASOL. A partition that does not exist is ignored with a note, and a constraint could be, too.
+12. **`sacctmgr` and `sreport`** (T10): "You are not running a supported accounting_storage plugin". It should say that no account is needed here.
+13. **`--exclusive`** (C01): 1 CPU and 2 GB, and no word about it.
+14. **A checkpoint without `--requeue`** (U13, U16): "Requested operation is presently disabled for job 1136". The manual page has the answer for submitit, and it is the same for
+   Lightning.
+15. **"Batch job submission failed: Unspecified error"** is the last line after each refusal of ours (E03, C05). The good reason stands above it.
+16. **Out of memory** is `NODE_FAIL` in `squeue` and `scontrol` (U21). The manual page says so, and the last column has the right reason, but with a limit that is 100 MB higher than
+   what the user asked for.
+
+## What has changed since December 23
+
+Better:
+
+- An interactive job that runs out of memory gives the prompt back, with a reason. It hung before (U06).
+- There is `sacct` and `seff`, and they were right in all cases that I looked at, also after the head had started again (U21, T10). Snakemake, Parsl and submitit use `sacct`.
+- `module load` does not fail any more. It says what the image has, and which image has the rest (U01, E03, T05, T06).
+- Threads follow `-c`. There were 128 of them (U02).
+- The job behind a failed one is cancelled with `DependencyNeverSatisfied`. It waited for ever (U14).
+- Jobs that are too large are refused at once, with the number and the limit. They waited for ever or were held (T04).
+- `whoami` says the user's name (X01).
+- Lightning goes on from its checkpoint, twice in one job. That had never been tried (U13).
+- The pod of TensorFlow 2.9.1 starts (T06).
+
+Worse, and by the look of it all from changes of the cluster, not of this project:
+
+- Class `large` is closed to jobs without Galends (U04, E09).
+- Class `medium` has slices, so jobs with several GPUs can be refused (E08).
+- TensorFlow 2.17 on `small` depends on the machine (T06).
+- Ray wants a token now (U12, U20).
+
+As before: plain `srun` with MPI, Open MPI with two pods on one machine, Ctrl-Z, MPICH's `mpirun` after `salloc`, the typed `srun --container=IMAGE --mpi=pmix`, `--constraint`, and
+`sacctmgr`.
+
+## May a job have several pods?
+
+| Jobs | How many | Seconds between the first pod that ran and the last | Longest time from the first pod's creation to the last pod that ran |
+|---|---|---|---|
+| U10, MPI | 10 | 2 to 10 | 14 |
+| U11, PyTorch | 5 | 2 to 4 | 11 |
+| U12, Ray and Dask | 4 | 2 to 4 | 7 |
+| E03 | 2 | 3 and 4 | 8 |
+| T04, 60 CPUs in each pod | 1 | 2 | 6 |
+| C04 | 8 | 2 to 6 | 11 |
+| X02, 3 pods | 6 | 3 to 9 | 12 |
+| X03 | 2 | 2 and 3 | 7 |
+| `-N 4` without GPUs | 10 | 5 to 7 | 11 |
+| `torchrun -N 4`, `medium` | 1 | 7 | 15 |
+| `torchrun -N 4`, `xlarge` through Galends | 1 | 3 | 9 |
+
+- With the 26 other jobs of several pods that I ran, 76 in all. The broker never gave one back because some of its pods found no room, and no job started only in part. The only jobs
+  that it gave back had one pod (1246, 1248).
+- `-N 4` without GPUs, ten times: it always started, and `srun hostname` always named four pods (1099 to 1108).
+- `torchrun` with `-N 4` on `medium`: world size 4 (1109).
+- The same through Galends (1110): released 2 seconds after `sbatch`, with a lease of 20 minutes for `-t 10`. The first pod was made 3 seconds later, and none before. All four ran 15
+  seconds after `sbatch`. World size 4. `squeue` said only "Pods starting: 0 of 4 ready". The events of the Job were Suspended, JobAdmitted, SuccessfulCreate, Resumed. After the end its
+  Kubernetes Job was gone.
+- I did not see a start in part, so I cannot say what the user reads then. The cluster had room on that day.
+
+This speaks for more than one pod: starts were quick and complete, with and without Galends. For a class in `galends_classes` I see nothing against it. For the rest two things should
+come first. The first is the MPI default and the variable for Open MPI (faults 1 and 4), because each user of several pods will meet them. The second is a test on a full cluster, which
+this was not.
 
 ## All 60 cases
 
@@ -113,4 +224,14 @@ I submitted the printed sizes only with `--hold`, and ran smaller ones.
 | X09 CUDA vector addition | `wrong result` | Compile it in the image that the job runs in, and do not use the deep learning image on `small` | Compiled in the default image: all elements match on `small` and `medium` (1294, 1295). Compiled in the deep learning image (CUDA 13): right on `medium` in that image (1297). The part that is wrong: on `small` "1044480 elements do not match", `COMPLETED`, exit code 0 (1291, 1296, 1303), and the same in the default image on `medium` (1292). CUDA says "no kernel image is available for execution on the device", but the program does not look, and its count of errors is a multiple of 256, so the exit code is 0. `sbatch -p small` with that image gives no warning |
 | X10 Laplace solver with OpenACC | `works with changes` | `--account` for `--acount`, a fault of the page; NVIDIA's HPC image, class `medium` | The residuals of the page, 1.7 s (1293) |
 
+## What was not run
 
+- **E14**, SDSC's PyTorch sample. It is only on Expanse, under `/cm/shared/examples`.
+- **AMBER itself** (E08, E09, T08). It needs a licence. OpenMM read the same input files.
+- **MATLAB** (U01). There is no image with it.
+- **AMD GPUs** (C03). PARASOL has none.
+- **The printed sizes** of E02, E03, E04, E05, E07, E08, E09, X02, X04, X07 and X08. I submitted the scripts with `--hold` to see what `sbatch` says, and ran smaller ones. What such a
+  job says after its release I know from the code and from T04.
+- **Class `large`** beyond 15 minutes of waiting, and `xlarge` with a booking or with `--reservation=wait`. The instructions leave those out. Of three jobs allowed on `xlarge` I used
+  one.
+- **A start in part** of a job with several pods. It would have needed a full cluster.
