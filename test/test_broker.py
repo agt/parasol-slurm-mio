@@ -1182,6 +1182,53 @@ class Reservations(World):
         self.rounds()
         self.assertEqual(self.slurm.jobs["1000"]["partition"], "pods")
 
+    def test_its_advice_is_for_users_of_slurm(self):
+        """The controller speaks to people who use Kubernetes directly. The texts are those of its app/main.py."""
+        other = "Name another: scontrol update jobid=1000 reservation=res-NUMBER (or wait, or on-demand)"
+        no_booking = "No GPU reservation of yours for class medium (usage group ORG_A) is booked. This Job waits for one that holds 2 GPUs for 1 hour"
+        named = "GPU reservation #42 (1 x medium, Dec 30 14:00 to Dec 30 16:00) holds fewer GPUs than this Job's 1 pod of 2 GPUs (2 x medium) need at once, so it can never start under it."
+        for reason, said, shown in (
+                ("NoReservation", no_booking + ": book one, or set its galends/admission-mode label to on-demand to start it without a booking.",
+                 no_booking + ". Book one, or run on demand for a charge: scontrol update jobid=1000 reservation=on-demand"),
+                ("ReservationUnavailable", "GPU reservation #42 has ended. The Job stays suspended: name another reservation in galends/reservation-id, or change its galends/admission-mode label.",
+                 "GPU reservation #42 has ended. The Job stays suspended. " + other),
+                # The reason itself names the annotation here
+                ("ReservationUnavailable", "GPU reservation #42 named in galends/reservation-id is not one of yours. The Job stays suspended: "
+                 "name another reservation in galends/reservation-id, or change its galends/admission-mode label.",
+                 "GPU reservation #42 is not one of yours. The Job stays suspended. " + other),
+                ("ReservationTooSmall", named + " Name a bigger reservation in galends/reservation-id, or run fewer pods at once.",
+                 named + " Name a bigger reservation, or run fewer pods at once. " + other),
+                ("ReservationTooShort", "None of your GPU reservations for class medium that hold 2 GPUs is open for the 2 hours this Job declares in "
+                 "galends/minimum-runtime-seconds; the longest, #42, runs until 16:00. Book a longer one, or lower the duration.",
+                 "None of your GPU reservations for class medium that hold 2 GPUs is open for the 2 hours this Job declares; the longest, #42, runs until 16:00. "
+                 "Book a longer one, or lower the duration."),
+                ("OnDemandPaused", "Nothing about this Job needs to change. A job asking for fewer GPUs or a shorter galends/minimum-runtime-seconds may start sooner. "
+                 "If this persists, contact support: help@example.edu", "Nothing about this Job needs to change. If this persists, contact support: help@example.edu"),
+                ("JobHeld", "On hold (galends/admission-hold), so it is not admitted. Remove the annotation to have it admitted.", "On hold, so it is not admitted."),
+                ("JobNotAdmissible", "This Job cannot be admitted for GPUs as written: on-demand admission is turned off on this cluster -- use reservation or reservation-id instead. "
+                 "It stays suspended until that is fixed; if it looks right, contact support: help@example.edu",
+                 "This Job cannot be admitted for GPUs as written: on-demand admission is turned off on this cluster -- use a booking instead: "
+                 "scontrol update jobid=1000 reservation=res-NUMBER (or wait). It stays suspended until that is fixed; if it looks right, contact support: help@example.edu"),
+                ("NoReservation", "Set its galends/admission-mode label.",                                      # nothing is left of it
+                 "Waiting for your GPU booking res-42. Book one, or run on demand for a charge: scontrol update jobid=1000 reservation=on-demand"),
+                ("JobIgnored", "Set its galends/admission-mode label.", "Waiting for your GPU booking res-42"),
+                ("NoReservation", "Book one: see the calendar.", "Book one: see the calendar.")):               # nothing to replace
+            with self.subTest(said):
+                self.setUp()
+                self.gpu(extra="class=medium resv=42")
+                self.kube.said["uid-" + self.GANG] = (reason, said)
+                self.rounds(20)
+                self.assertEqual(self.comment(), shown)
+
+    def test_our_advice_is_not_cut_off(self):
+        self.gpu(1003, extra="class=medium resv=wait", array_job_id=n(1000), array_task_id=n(3))
+        self.kube.said["uid-slurm-1000-3-t1"] = ("NoReservation", "No GPU reservation is booked" + " for you" * 100 + ": book one, or set its galends/admission-mode label to on-demand.")
+        self.rounds(20)
+        self.assertEqual(len(self.comment("1000_3")), 400)
+        self.assertTrue(self.comment("1000_3").startswith("No GPU reservation is booked for you"))
+        self.assertTrue(self.comment("1000_3").endswith("... Book one, or run on demand for a charge: scontrol update jobid=1000_3 reservation=on-demand"), self.comment("1000_3"))
+        self.assertNotIn("galends/", self.comment("1000_3"))
+
     def test_what_it_says_is_read_now_and_then(self):
         for i in range(10):
             self.gpu(1000 + i, extra="class=medium resv=wait")
@@ -1267,6 +1314,10 @@ class Reservations(World):
         self.rounds(4)
         self.assertEqual(self.kube.deleted, [self.GANG])
         self.assertEqual(self.kube.jobs["slurm-1000-t2"]["metadata"]["annotations"]["galends/reservation-id"], "res-42")
+        self.assertIn("GPU, your GPU booking res-42; back to the queue", str(self.messages))
+        job["extra"] = job["extra"].replace("resv=42", "resv=on-demand")
+        self.rounds(4)
+        self.assertIn("GPU, GPUs on demand for at least 60 minutes; back to the queue", str(self.messages))
 
     def test_who_waits_for_a_booking_is_in_nobodys_way(self):
         self.settings["user_limit"] = {"pods": 3, "cpus": 100, "memory_mb": 10**6, "gpus": 2}
@@ -1319,6 +1370,12 @@ class Reservations(World):
         self.rounds(5)
         self.assertEqual(self.slurm.nodes[self.GANG + "-0"]["state"][0], "DOWN")
         self.assertEqual(self.comment(), "Stopped by the GPU reservation system. Its booking was cancelled.")
+
+    def test_a_stop_is_told_without_kubernetes(self):
+        self.run_it()
+        self.kube.stop(self.GANG, "Suspended: put on hold (galends/admission-hold). Remove the annotation to have it admitted again.", grace=60)
+        self.rounds(3)
+        self.assertEqual(self.comment(), "Stopped by the GPU reservation system. Suspended: put on hold.")
 
     def test_an_old_word_is_not_the_reason(self):
         self.run_it()

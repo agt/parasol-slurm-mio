@@ -221,14 +221,15 @@ class Broker:
     def terms(self, job, shape, marks):
         return galends.terms(job, shape, marks, self.settings)
 
-    def news(self, manifest):
-        """What the reservation system last said of this gang, or nothing."""
-        return self.notices(NOTICES_EVERY).get(manifest["metadata"].get("uid"), ("", ""))[1][:400]
+    def news(self, manifest, sid, otherwise):
+        """What the reservation system last said of this gang, for a user of Slurm."""
+        return galends.news(*self.notices(NOTICES_EVERY).get(manifest["metadata"].get("uid"), ("", "")), sid, otherwise)
 
     def stopped(self, manifest):
         """Why it has stopped a gang that ran. Its last word may still be that it let it in."""
         reason, text = self.notices(2).get(manifest["metadata"].get("uid"), ("", ""))
-        return "Stopped by the GPU reservation system" + (f". {text[:400]}" if reason == "JobSuspended" else "")
+        text = galends.plain(text)[:400] if reason == "JobSuspended" else ""
+        return "Stopped by the GPU reservation system" + (f". {text}" if text else "")
 
     def notices(self, age):
         if self.now() - self.heard_at >= age:
@@ -476,7 +477,7 @@ class Broker:
         must never wait for anything but each other."""
         sid, marks, shape, mine = name_of(job), marks_of(job), self.shape(job), self.pods.get(gang, {})
         manifest, moved = self.going.get(gang), job["partition"] == "pods"
-        terms = self.terms(job, shape, marks)
+        terms, gpu_class = self.terms(job, shape, marks), galends.class_of(shape, marks, self.settings)
         ours, asleep = bool(manifest and galends.mode(manifest)), bool(manifest and galends.asleep(manifest))
         if ours:                                                # pods of an earlier start may still be ending
             mine = {} if asleep else {i: p for i, p in mine.items() if not p["metadata"].get("deletionTimestamp")}
@@ -492,7 +493,7 @@ class Broker:
 
         why, fault, final, text = "", False, False, ""          # why the pods are given back; whether that counts as a failure; whether it is hopeless
         if asleep:
-            text = self.news(manifest) or f"Waiting for {terms.waits_for(galends.class_of(shape, marks, self.settings)) if terms else 'the GPU reservation system'}"
+            text = self.news(manifest, sid, f"Waiting for {terms.waits_for(gpu_class) if terms else 'the GPU reservation system'}")
             for node in [f"{gang}-{i}" for i in range(shape.pods) if not moved and f"{gang}-{i}" in self.nodes]:
                 self.slurm.command("delete", "nodename=" + node)        # of pods that it has stopped. New ones will have the same names
         elif manifest and not moved:
@@ -526,7 +527,7 @@ class Broker:
         elif final:
             why = text
         elif self.lasting("changed " + gang, not moved and changed) > 1:
-            why = f"the request was changed to {shape}"
+            why = f"the request was changed to {shape}" + (f", {terms.words(gpu_class)}" if terms else "")
         elif full and not ours:                                 # with a reservation it stays: it would lose its lease
             why = text
         elif self.lasting("mute " + gang, len(have) < shape.pods and all_run) > MUTE:
