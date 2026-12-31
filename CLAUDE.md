@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (385), a minute
+test/run.sh                                                             # all unit tests (387), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -228,6 +228,7 @@ found is fixed together with the test that shows it.
 - `sacct` adds up the CPU time of the rows of a job. So `write_usage` takes the CPU time of the steps out of the row `batch`. The memory there stays that of the whole pod.
 - Slurm counts no GPUs in `tres_req_str` and `tres_alloc_str` without slurmdbd, and `AccountingStorageTRES=gres/gpu` stops `slurmctld`. So `records.py` adds them (`with_gpus`): what was asked for from
   `tres_per_*`, and what the job got from `gres_detail`, which is there only while it runs. Tests must not have GPUs in those two texts, or they hide this.
+- After a requeue Slurm says `PENDING` with the old time of submission until the old pods are gone. That is still the run before, so `job()` in `records.py` leaves its row alone until the new time comes.
 - What a job has used comes from the cgroup of its pod (`used` in `common.sh`, called by the prolog, the epilog and `node-entry.sh`), through a file for each pod in `$DATA/usage`. The memory is `anon` and `shmem`, not `memory.peak`, which counts the kernel's cache of files, too.
 
 ## "module"

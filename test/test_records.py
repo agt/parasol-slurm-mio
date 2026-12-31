@@ -107,6 +107,27 @@ class Jobs(Base):
         self.assertEqual(self.states(), [(1000, "REQUEUED", True), (1000, "PENDING", False)])
         self.assertEqual(self.ask("select state, time_end from STEPS"), [(records.REQUEUED, NOW + 3)])
 
+    def test_a_run_whose_pods_are_still_ending(self):
+        """After a requeue a real Slurm says for as long as that takes: PENDING and COMPLETING, the old time of submission, a new count, and the time of now as the start."""
+        first = job(1000, "RUNNING", ago=200, wait=10)
+        self.rounds(first)
+        over = self.time
+        for _ in range(3):
+            self.rounds({**first, "job_state": ["PENDING", "COMPLETING"], "restart_cnt": 1, "start_time": n(self.time), "end_time": n(self.time + 300)})
+            self.assertEqual(self.ask("select time_start, time_end, restart_cnt from JOBS"), [(NOW - 190, 0, 0)])
+        again = {**first, "job_state": ["PENDING"], "submit_time": n(self.time), "restart_cnt": 1, "start_time": n(self.time + 120)}
+        self.rounds(again)
+        self.assertEqual(self.states(), [(1000, "REQUEUED", True), (1000, "PENDING", False)])
+        self.assertEqual(self.ask("select time_start, time_end, restart_cnt from JOBS order by time_submit"), [(NOW - 190, over, 0), (0, 0, 1)])
+        self.assertEqual(self.ask("select time_start, time_end from STEPS"), [(NOW - 190, over)])
+
+    def test_a_job_that_had_ended_runs_again(self):
+        done = job(1000)
+        self.rounds(done)
+        before = self.ask("select * from JOBS")
+        self.rounds({**done, "job_state": ["PENDING"], "restart_cnt": 1, "end_time": n(NOW + 900)}, count=2)
+        self.assertEqual(self.ask("select * from JOBS"), before)
+
     def test_out_of_memory(self):
         """Slurm calls it NODE_FAIL, and programs would think that the machine is bad."""
         text = "Out of memory: the job used more than its 356Mi"

@@ -688,7 +688,7 @@ run with a stand-in for Kubernetes.
 
 **Not tried yet:** `slurm-mio` on `dsmlp-login` itself; the client taking a pod off the list whose machine does not
 answer, but for a unit test; a head that gives way to another workspace on a real cluster (another image was tried);
-submitit and Snakemake since the change; a second user; a course that `agt` is not in;
+Snakemake since the change; a second user; a course that `agt` is not in;
 waits of hours, and jobs of hours but for a `salloc`; a real preemption; `recipe/build-slurm.sh` on Ubuntu 20.04
 since Lua came in, on PARASOL. The
 script was run from start to end on Ubuntu 24.04, and what it made was used in the last
@@ -944,7 +944,13 @@ The rest was right in that test, which ran 26.11.1-rc4: the states of jobs that 
 cases that `check.sh` had then. A PyTorch job had 553 MB, and the counters of its pod said 552. So a pod there can read its own cgroup. Another PyTorch job ran for less than five seconds and showed 10 MB, and `seff` said 0.06% without a word of
 warning. Now `seff` says each time that a short peak may be missing.
 
-Not tried there: `sacct` in a job on a GPU machine, a large record over NFS, a head that is replaced while a job runs, submitit and Snakemake.
+Not tried there: `sacct` in a job on a GPU machine, a large record over NFS, a head that is replaced while a job runs, and Snakemake.
+
+**submitit 1.5.4 worked as it is**, without GPUs: a result, an exception, a process that dies without a result (which it never noticed before), a lack of memory, `scancel`, an array of four with two at a time, and the time limit with and without checkpoints.
+With checkpoints the job needs `slurm_additional_parameters={"requeue": True}` (D8), and more than two and a half minutes: submitit asks for its signal 90 seconds before the end, and Slurm may send it a minute earlier. Both are on the manual page.
+
+It showed one more fault, in one of four requeues: `sacct -D` gave the first run the start `Unknown` and no time. After a requeue Slurm says `PENDING` and `COMPLETING` until the pods of the old run are gone, with the old time of submission, so the
+broker took it for the same run, and one that waits. A real `slurmctld` showed it for as long as a program did not end at its signal. Now the row stays as it is, and its end is the moment at which that began. That cure has not run on PARASOL yet.
 
 An earlier plugin with some 60 lines, which read a text file and did the filtering itself, gave the right answers to the calls of submitit and Snakemake. It knew four filters, and each further one would have been ours to write.
 
@@ -988,7 +994,7 @@ The database `slurmdbd` with MariaDB stays out. It would be one more server in e
 2. Is `MaxRSS` right for a job that takes 2 GB, and for one that reads a file of 20 GB with little memory of its own?
 3. Does the last file of a pod reach the broker in time: at a normal end, at the time limit, after `scancel`, and when the pod is killed for memory?
 4. A job that ends while there is no head: is its time of end right, and does the next head still see it if it comes more than four hours later?
-5. submitit and Snakemake, run as they are, with jobs that succeed, fail, run out of time and run out of memory, and with an array. Nextflow as well: it adds `-p` with
+5. Snakemake, run as it is (submitit was), with jobs that succeed, fail, run out of time and run out of memory, and with an array. Nextflow as well: it adds `-p` with
    the name of its queue to `squeue`. If a pipeline names a GPU class there, it should find no jobs, because here they are in the partitions `batch` and `pods`. That has nothing to do with `sacct`, but belongs to C2.
 6. `sacct` with 30 days of 1,000 jobs each: how long does it take over NFS, and how long does the head need to put such a file there?
 7. How long after a job has ended does `sacct` say so in a pod on another machine? NFS may show the old file for a while. And does a reader get over it when the file is replaced again and again?
@@ -1013,7 +1019,7 @@ Tried in a container with a real `slurmctld`, `slurmd` and step manager: steps t
 ### What is left
 
 1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three. `sacct_json` and, with a GPU, `gpu_sacct` are for the two faults that the cluster showed.
-2. submitit and Snakemake as they are (5 above), before everyone gets it.
+2. Snakemake as it is (5 above), before everyone gets it.
 3. The rows for each `srun`: `sacct_steps`, `sacct_steps_lost` and `sacct_steps_salloc` in `test/live/check.sh`.
 4. The use of the GPUs. Slurm's own way needs NVIDIA's library in the build, and it has no numbers for MIG slices. `nvidia-smi` in the pod is the other way.
 
