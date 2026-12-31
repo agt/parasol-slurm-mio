@@ -208,6 +208,19 @@ They are some seconds behind.
 The memory is looked at every five seconds, so a short peak can be missing, and a job of some seconds may show too little.
 It does not count the files that the machine keeps in memory for the job.
 .PP
+With a state
+.RB ( \-s )
+and a beginning
+.RB ( \-S ),
+Slurm finds only the jobs that were in this state at that moment.
+For all those since then add an end, too:
+.PP
+.in +4n
+.EX
+sacct \-S now\-7days \-E now \-s FAILED \-X
+.EE
+.in
+.PP
 Each
 .B srun
 in a script, or in the shell of a

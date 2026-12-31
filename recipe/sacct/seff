@@ -50,7 +50,8 @@ show() {
     asked=$(grep -oE '(^|,)mem=[^,]*' <<< "$tres"); asked=$(bytes "${asked#*mem=}")
     echo "Memory Utilized: $(size "$used")$( (( nodes > 1 )) && echo ' (all pods together)')"
     echo "Memory Efficiency: $(percent "$used" "$asked") of $(size "$asked")"
-    [[ $state != OUT_OF_ME* ]] || echo "NOTE: The job ran out of memory. The memory was looked at every 5 seconds, so its last peak is probably missing above."
+    [[ $state == OUT_OF_ME* ]] && echo "NOTE: The job ran out of memory. The memory was looked at every 5 seconds, so its last peak is probably missing above." ||
+        echo "NOTE: The memory was looked at every 5 seconds. A shorter peak may be missing above, so do not lower --mem by this number alone."
     [[ $state != RUNNING* ]] || echo "WARNING: The job still runs, so these numbers are not the last ones."
 }
 # The first row of a job is the whole of it. The memory of its pods is in the row "batch" or "interactive", or in "0" of a typed srun. Other rows are parts of it

@@ -940,6 +940,12 @@ time zone files, which is cured.
 
 A real `slurmctld` and `slurmd` with four pretended GPUs showed both faults, and that they are gone.
 
+The rest was right in that test, which ran 26.11.1-rc4: the states of jobs that failed, ran out of time or memory, or were cancelled; three jobs with a booking of GPUs; the filters `-S`, `-E`, `-s`, `-r`, `--name` and `-X`; and the six `sacct_*`
+cases that `check.sh` had then. A PyTorch job had 553 MB, and the counters of its pod said 552. So a pod there can read its own cgroup. Another PyTorch job ran for less than five seconds and showed 10 MB, and `seff` said 0.06% without a word of
+warning. Now `seff` says each time that a short peak may be missing.
+
+Not tried there: `sacct` in a job on a GPU machine, a large record over NFS, a head that is replaced while a job runs, submitit and Snakemake.
+
 An earlier plugin with some 60 lines, which read a text file and did the filtering itself, gave the right answers to the calls of submitit and Snakemake. It knew four filters, and each further one would have been ours to write.
 
 How it is put in:

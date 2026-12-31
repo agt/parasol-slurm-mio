@@ -184,6 +184,8 @@ class Sacct(unittest.TestCase):
         for line in ("State: COMPLETED (exit code 0)", "Nodes: 2", "CPU Utilized: 00:00:04", "CPU Efficiency: 4.00% of 00:01:40 core-walltime", "Memory Utilized: 3.81 MB (all pods together)", "Memory Efficiency: 0.18% of 2.00 GB"):
             self.assertIn(line + "\n", out)
         self.assertIn("Memory Efficiency: 50.00% of 2.00 GB\n", self.run_it("1000", tool="seff").stdout)
+        self.assertEqual(self.run_it("1000", tool="seff").stdout.count("A shorter peak may be missing"), 1)
+        self.assertNotIn("A shorter peak", self.run_it("1001", tool="seff").stdout)              # nothing is known of its memory
         self.assertIn("What it has used is not known\n", self.run_it("1001", tool="seff").stdout)
         self.assertIn("The job has not started yet\n", self.run_it("1005", tool="seff").stdout)
         for words, code in ((["77"], 1), ([], 2), (["x"], 2)):
