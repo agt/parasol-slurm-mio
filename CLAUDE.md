@@ -58,6 +58,8 @@ test/live/faults.sh DIR TRACK [FAULT ...]                    # export restart st
 test/live/remove.sh TRACK
 ```
 
+`test/live/use-cases.md` has the instructions for a run of 60 use cases, among them the examples of SDSC's guides, before a release. Its results go to `docs/use-cases.md`.
+
 A track's objects are named `probe-TRACK-...` and labelled `slurm-probe=TRACK`; its data is in
 `~/private/slurm-probes/TRACK/data`, and the code that it runs beside it, in `code`: after a change call `cluster.sh`
 again. The fault `open` (ten first commands at once, closing when idle, and changing the image) runs only when named, and needs `IDLE=20` for
