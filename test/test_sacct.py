@@ -35,7 +35,8 @@ def job(number, state="COMPLETED", ago=1000, wait=10, run=100, **more):
          "memory_per_cpu": n(2048), "memory_per_node": UNSET, "node_count": n(1), "tasks": n(1), "nodes": "" if waits else f"slurm-{number}-t1-0", "partition": "batch" if waits else "pods",
          "features": "", "tres_req_str": "cpu=1,mem=2G,node=1,billing=1", "tres_alloc_str": "" if waits else "cpu=1,mem=2G,node=1,billing=1", "comment": "", "admin_comment": " ",
          "extra": f"gang=slurm-{number}-t1 serial=1", "system_comment": "", "submit_line": "sbatch x.sh", "current_working_directory": "/home/u", "standard_input": "/dev/null",
-         "standard_output": "slurm-%j.out", "standard_error": "", "licenses": "", "container": "", "batch_flag": True}
+         "standard_output": "slurm-%j.out", "standard_error": "", "licenses": "", "container": "", "batch_flag": True,
+         "tres_per_job": "", "tres_per_node": "", "tres_per_task": "", "tres_per_socket": ""}
     j.update(more)
     return j
 
@@ -43,7 +44,7 @@ def job(number, state="COMPLETED", ago=1000, wait=10, run=100, **more):
 JOBS = [
     job(1000, name="two words", exit_code=status()),
     job(1001, "FAILED", name="it's", exit_code=status(3), group_id=7, ago=50000),
-    job(1002, "TIMEOUT", cpus=n(4), time_limit=n(1), tres_req_str="cpu=4,mem=1.50G,node=1,billing=4", tres_alloc_str="cpu=4,mem=1.50G,node=1,billing=4,gres/gpu=2,gres/gpu:a30=2",
+    job(1002, "TIMEOUT", cpus=n(4), time_limit=n(1), tres_req_str="cpu=4,mem=1.50G,node=1,billing=4", tres_alloc_str="cpu=4,mem=1.50G,node=1,billing=4", tres_per_node="gres/gpu:a30:2",
         memory_per_cpu=UNSET, memory_per_node=n(1536), extra="prio=low resv=res-42 gang=slurm-1002-t1 serial=1"),
     job(1003, "NODE_FAIL", admin_comment="Out of memory: the job used more than its 2148Mi"),
     job(1004, "RUNNING", features="own&slurm-1004-t1", time_limit={"set": True, "infinite": True, "number": 0}),
@@ -130,6 +131,7 @@ class Sacct(unittest.TestCase):
         for number, columns, expected in (
                 ("1000", "JobName,State,ExitCode,Elapsed,Partition,QOS,User,Account,NNodes,NodeList", "two words|COMPLETED|0:0|00:01:40|pods|normal|u|u|1|slurm-1000-t1-0"),
                 ("1002", "State,AllocCPUS,ReqMem,Timelimit,QOS,Reservation,AllocTRES", "TIMEOUT|4|1.50G|00:01:00|low|res-42|billing=4,cpu=4,gres/gpu:a30=2,gres/gpu=2,mem=1.50G,node=1"),
+                ("1002", "ReqTRES", "billing=4,cpu=4,gres/gpu:a30=2,gres/gpu=2,mem=1.50G,node=1"),
                 ("1001", "State,ExitCode,JobName", "FAILED|3:0|it`s"),
                 ("1003", "State,ExitCode,AdminComment", "OUT_OF_MEMORY|0:125|Out of memory: the job used more than its 2148Mi"),
                 ("1004", "State,End,Timelimit,Constraints", "RUNNING|Unknown|UNLIMITED|own&slurm-1004-t1"),
@@ -160,6 +162,21 @@ class Sacct(unittest.TestCase):
         answer = json.loads("\n".join(self.lines("--json", "-j", "1002")))["jobs"]
         self.assertEqual([(j["job_id"], j["state"]["current"]) for j in answer], [(1002, ["TIMEOUT"])])
         self.assertTrue(self.lines("-j", "1000", "--long"))
+
+    def test_json_names_the_resources(self):
+        """The writer of JSON looks the names up over the connection of the plugin. Without one it only warns, and leaves them empty."""
+        for version in "", "=v0.0.45", "=v0.0.44":
+            with self.subTest(version):
+                answer = json.loads("\n".join(self.lines("--json" + version, "-j", "1000,1002")))
+                self.assertEqual((answer["warnings"], answer["errors"]), ([], []))
+                first, second = sorted(answer["jobs"], key=lambda j: j["job_id"])
+                self.assertEqual((first["qos"], second["qos"]), ("normal", "low"))
+                for which in "requested", "allocated":
+                    self.assertEqual({(t["type"], t["name"], t["count"]) for t in second["tres"][which]},
+                                     {("cpu", "", 4), ("mem", "", 1536), ("node", "", 1), ("billing", "", 4), ("gres", "gpu", 2), ("gres", "gpu:a30", 2)})
+                self.assertEqual([(t["type"], t["count"]) for t in first["steps"][0]["tres"]["requested"]["total"]], [("cpu", 1000), ("mem", 1 << 30)])      # the other second is that of its step
+
+    def test_units(self):
         self.assertIn("4G", self.lines("-n", "-P", "-X", "-j", "1000", "-o", "ReqMem", "--units=G")[0].replace("2G", "4G"))
 
     def test_seff(self):

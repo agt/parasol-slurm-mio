@@ -39,11 +39,16 @@ extern void fini(void)
 {
 }
 
-/* sacct looks at errno after it, and not at the answer. Something may have left one there: an image without time zones does */
+/*
+ * sacct looks at errno after it, and not at the answer. Something may have left one there: an image without time zones does.
+ * But the part that writes --json asks for the names of the resources and of the QOS only if the answer is not NULL. Nobody looks into it.
+ */
 extern void *acct_storage_p_get_connection(int conn_num, uint16_t *persist_conn_flags, bool rollback, char *cluster_name)
 {
+	static char connection;
+
 	errno = 0;
-	return NULL;
+	return &connection;
 }
 
 extern list_t *acct_storage_p_get_tres(void *db_conn, slurmdb_tres_cond_t *tres_cond)

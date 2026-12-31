@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "src/interfaces/jobacct_gather.h"
+#include "src/interfaces/gres.h"
 
 const char plugin_name[] = "Writer of the steps of jobs, for sacct";
 const char plugin_type[] = "accounting_storage/steps";
@@ -124,6 +125,34 @@ static uint32_t _tasks(step_record_t *step)
 	return MAX(step->cpu_count, 1);
 }
 
+/* Without slurmdbd Slurm counts no GPUs in its own text, so they are added here as it would: the sum, and each model that it knows */
+static void _tres(char **line, step_record_t *step)
+{
+	char *text = xstrdup(step->tres_fmt_alloc_str), *models = NULL;
+	uint32_t gpu = gres_build_id("gpu");
+	uint64_t all = 0;
+	list_itr_t *each;
+	gres_state_t *gres;
+
+	if (step->gres_list_alloc) {
+		each = list_iterator_create(step->gres_list_alloc);
+		while ((gres = list_next(each))) {
+			gres_step_state_t *has = gres->gres_data;
+			if (gres->plugin_id != gpu || !has || !has->total_gres || has->total_gres >= NO_CONSUME_VAL64)
+				continue;
+			all += has->total_gres;
+			if (has->type_name)
+				xstrfmtcat(models, ",gres/gpu:%s=%"PRIu64, has->type_name, has->total_gres);
+		}
+		list_iterator_destroy(each);
+	}
+	if (all && !xstrstr(text, "gres/gpu"))
+		xstrfmtcat(text, "%sgres/gpu=%"PRIu64"%s", text ? "," : "", all, models ? models : "");
+	_text(line, "tres", text);
+	xfree(models);
+	xfree(text);
+}
+
 extern int jobacct_storage_p_step_start(void *db_conn, step_record_t *step)
 {
 	slurm_step_layout_t *layout = step->step_layout;
@@ -140,7 +169,7 @@ extern int jobacct_storage_p_step_start(void *db_conn, step_record_t *step)
 	_number(&line, "nodes_alloc", layout ? layout->node_cnt : step->job_ptr->total_nodes);
 	_text(&line, "nodelist", layout ? layout->node_list : step->job_ptr->nodes);
 	_text(&line, "step_name", step->name);
-	_text(&line, "tres", step->tres_fmt_alloc_str);
+	_tres(&line, step);
 	_text(&line, "cwd", step->cwd);
 	_text(&line, "std_err", step->std_err);
 	_text(&line, "std_in", step->std_in);

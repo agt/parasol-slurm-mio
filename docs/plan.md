@@ -844,7 +844,7 @@ Slurm does not know these, so the rules or the broker keep them.
 A design of 30 December, for C2. Adam agreed to records that the head writes, one for each job, kept for 30 days, with
 `sacct` and `seff` reading them, and then asked for SQLite as the place for them, with Slurm's own queries for MySQL. That was tried and works (see
 "Who reads them"). On the same day he chose this: `sacct` stays Slurm's own program and gets a plugin
-that reads SQLite with Slurm's queries, instead of a script of ours that imitates it. **It was built on that day, and has not run on PARASOL yet**: `head/slurm_mio/records.py`, `recipe/sacct/`, and
+that reads SQLite with Slurm's queries, instead of a script of ours that imitates it. **It was built on that day, and Adam ran it on PARASOL** (see "What the cluster showed"): `head/slurm_mio/records.py`, `recipe/sacct/`, and
 `used` and what follows in `job/common.sh`.
 
 **What happened before.** Slurm 26.11.1 was built with our four patches in a container and run there with one `slurmctld` and one
@@ -931,7 +931,14 @@ It was tried in a container with a real `slurmctld` and `slurmd`: a batch job, a
 The image was also built as `Dockerfile.head` says, with Slurm made on Ubuntu 20.04, and `sacct` and `seff` ran from it as an ordinary user in plain Ubuntu 20.04 and 24.04. That showed that `sacct` stopped in an image without
 time zone files, which is cured.
 
-Not tried: anything over NFS, and a pod of PARASOL.
+**What the cluster showed.** Adam's first test on PARASOL, on 30 December, found two faults, both cured. Neither cure has run there yet:
+
+- **GPUs were missing from `ReqTRES` and `AllocTRES`.** Without `slurmdbd` Slurm does not count them, and with `AccountingStorageTRES=gres/gpu` `slurmctld` refuses to start. Our tests had GPUs in the text that Slurm should give, so they saw nothing.
+  Now `records.py` adds them: to `ReqTRES` from the options (`tres_per_job` and its siblings), and to `AllocTRES` what `gres_detail` names, with the model, also if the job named none. Slurm says that only while the job runs. A job that has come and
+  gone before the broker saw it run shows what it asked for. The rows of each `srun` have their own GPUs from `steps.c`, which asks Slurm what the step has.
+- **`sacct --json` named no resource and no QOS**, and warned that it could not look them up. Slurm's writer of JSON asks our plugin for the names only if the plugin has given it a connection, and ours gave none, because it needs none. Now it gives one that means nothing.
+
+A real `slurmctld` and `slurmd` with four pretended GPUs showed both faults, and that they are gone.
 
 An earlier plugin with some 60 lines, which read a text file and did the filtering itself, gave the right answers to the calls of submitit and Snakemake. It knew four filters, and each further one would have been ours to write.
 
@@ -999,7 +1006,7 @@ Tried in a container with a real `slurmctld`, `slurmd` and step manager: steps t
 
 ### What is left
 
-1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three.
+1. The checks above, on PARASOL. `sacct_states`, `sacct_memory`, `sacct_files` and `sacct_array` in `test/live/check.sh` are for the first three. `sacct_json` and, with a GPU, `gpu_sacct` are for the two faults that the cluster showed.
 2. submitit and Snakemake as they are (5 above), before everyone gets it.
 3. The rows for each `srun`: `sacct_steps`, `sacct_steps_lost` and `sacct_steps_salloc` in `test/live/check.sh`.
 4. The use of the GPUs. Slurm's own way needs NVIDIA's library in the build, and it has no numbers for MIG slices. `nvidia-smi` in the pod is the other way.

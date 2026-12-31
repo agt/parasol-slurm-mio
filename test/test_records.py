@@ -138,6 +138,41 @@ class Jobs(Base):
         self.assertEqual(self.ask("select type, name from tres_table where id > 1000"), [("gres", "gpu"), ("gres", "gpu:a30")])
         self.assertEqual(self.ask("select mem_req, sluid = job_db_inx from JOBS where id_job = 1000"), [(9, 1)])
 
+    def gpus(self, *columns):
+        names = dict(self.ask("select id, type || '/' || name from tres_table where id > 1000"))
+        return [tuple(" ".join(f"{names[int(i)]}={v}" for i, v in (part.split("=") for part in text.split(",") if part) if int(i) in names) for text in row)
+                for row in self.ask(f"select {', '.join(columns)} from JOBS order by id_job")]
+
+    def test_gpus_that_slurm_does_not_count(self):
+        """tres_req_str and tres_alloc_str never name a GPU without slurmdbd. These fields are from a real Slurm 26.11.1."""
+        two = "gres/gpu=2"
+        for number, (more, expected) in enumerate([
+                ({"tres_per_node": "gres/gpu:1"}, "gres/gpu=1"), ({"tres_per_job": "gres/gpu:2"}, two), ({"tres_per_job": "gres/gpu:a30:1"}, "gres/gpu=1 gres/gpu:a30=1"),
+                ({"tres_per_task": "gres/gpu=1", "tasks": n(2)}, two), ({"tres_per_node": "gres/gpu:2080ti:1", "node_count": n(2)}, two + " gres/gpu:2080ti=2"),
+                ({"tres_per_job": "gres/gpu:1", "node_count": n(2)}, "gres/gpu=1"), ({"tres_per_node": "gres/gpu"}, "gres/gpu=1"), ({"tres_per_socket": "gres/gpu:1"}, "gres/gpu=1"),
+                ({"tres_per_node": "gres/gpu:a30:1,gres/gpu:a100:1"}, two + " gres/gpu:a100=1 gres/gpu:a30=1"), ({}, "")], 1000):
+            with self.subTest(more):
+                self.rounds(job(number, "PENDING", tres_alloc_str="", **more), count=2)
+                self.assertEqual(sorted(self.gpus("tres_req")[-1][0].split()), sorted(expected.split()))
+                self.assertEqual(self.gpus("tres_alloc")[-1], ("",))
+                self.rounds(job(number, **more), count=2)        # it was so short that nobody saw it run
+                self.assertEqual(sorted(self.gpus("tres_alloc")[-1][0].split()), sorted(expected.split()))
+
+    def test_the_model_that_a_job_got(self):
+        """Slurm says it only while the job runs."""
+        asked = {"tres_per_job": "gres/gpu:3", "node_count": n(2)}
+        has = {"gres_detail": ["gpu:a30:2(IDX:0,2)", "gpu:a30:1(IDX:0)"]}
+        self.rounds(job(1000, "RUNNING", **asked, **has), job(1001, "RUNNING", tres_per_node="gres/gpu:1", gres_detail=["gpu:1(IDX:0)"]))
+        for _ in range(2):
+            self.rounds(job(1000, **asked), job(1001, tres_per_node="gres/gpu:1"), count=2)
+            self.assertEqual(self.gpus("tres_req", "tres_alloc"), [("gres/gpu=3", "gres/gpu=3 gres/gpu:a30=3"), ("gres/gpu=1", "gres/gpu=1")])
+            self.assertEqual(self.ask("select tres_alloc from STEPS"), self.ask("select tres_alloc from JOBS"))
+            self.new_head()
+
+    def test_a_job_with_gpus_that_never_started(self):
+        self.rounds(job(1000, "CANCELLED", nodes="", tres_alloc_str="", tres_per_node="gres/gpu:1"))
+        self.assertEqual(self.gpus("tres_req", "tres_alloc"), [("gres/gpu=1", "")])
+
 
 class Files(Base):
     def test_a_new_head_goes_on(self):
@@ -306,6 +341,20 @@ class Steps(Base):
         self.new_head()
         self.rounds(job(1000), going=self.going, count=2)
         self.assertEqual(self.ask("select user_sec, sys_sec from STEPS where id_step = -5"), [(0, 2)])
+
+    def test_the_gpus_of_a_step(self):
+        """The plugin adds them to Slurm's text (steps.c). Slurm knows the model only if the step has named it, but the job has only one."""
+        said = "cpu=1,gres/gpu=1", "cpu=1,gres/gpu=2,gres/gpu:a30=2", "cpu=1"
+        self.says("".join(begins(step=i, tres=t) for i, t in enumerate(said)))
+        self.rounds(job(1000, "RUNNING", tres_per_node="gres/gpu:2", gres_detail=["gpu:a30:2(IDX:0-1)"]), going=self.going)
+        names = {i: n for i, n in self.ask("select id, name from tres_table where id > 1000")}
+        self.assertEqual([{names[int(k)]: v for k, v in (p.split("=") for p in t.split(",")) if int(k) in names} for t, in self.ask("select tres_alloc from STEPS where id_step >= 0 order by id_step")],
+                         [{"gpu": "1", "gpu:a30": "1"}, {"gpu": "2", "gpu:a30": "2"}, {}])
+
+    def test_two_models_in_a_job(self):
+        self.says(begins(tres="gres/gpu=1"))
+        self.rounds(job(1000, "RUNNING", gres_detail=["gpu:a30:1(IDX:0),gpu:a100:1(IDX:1)"]), going=self.going)
+        self.assertEqual([len(t.split(",")) for t, in self.ask("select tres_alloc from STEPS where id_step = 0")], [1])
 
     def test_two_programs_of_one_srun(self):
         self.says(begins(part=0) + begins(part=1) + ends(part=1, state=5, exit_code=512) + ends(part=0))
