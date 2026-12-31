@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -25,7 +26,7 @@ class Install(unittest.TestCase):
         self.recipe("one")
         with open(self.dir + "/fake/places", "w") as f:
             json.dump({"/home/u/": self.root + "/", "/build/": self.dir + "/build/"}, f)
-        self.env = {"PATH": f"{HERE}/fake:/usr/bin:/bin", "HOME": self.dir + "/login", "FAKE": self.dir + "/fake", "PARASOL_TEST_USER": "u", "WORKSPACES": self.workspaces}
+        self.env = {"PATH": f"{HERE}/fake:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "HOME": self.dir + "/login", "FAKE": self.dir + "/fake", "PARASOL_TEST_USER": "u", "WORKSPACES": self.workspaces}
 
     def recipe(self, what, end=""):
         """Instead of the real one, which takes many minutes."""

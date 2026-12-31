@@ -31,7 +31,7 @@ class World(unittest.TestCase):
         with open(self.dir + "/client.conf", "w") as f:
             f.write(f"user=u NAMESPACE=u CLUSTER=c MANIFEST={HERE}/../client/head.json IMAGE=nb HEAD_IMAGE=hd SLURM={self.dir}/slurm\n"
                     f"WORKSPACES='^({self.dir}/fs/([^/]+)/home/u)(/.*)?$' PROC={self.dir}/proc MODULES={self.dir}/modules SITE_IMAGES={self.dir}/site.images SITE_NAMES={self.dir}/site.names\n")
-        self.env = {"PATH": f"{HERE}/fake:/usr/bin:/bin", "HOME": self.home, "FAKE": self.dir + "/fake", "SLURM_MIO_CLIENT_CONF": self.dir + "/client.conf", "K8S_COURSE": "ORG_A"}
+        self.env = {"PATH": f"{HERE}/fake:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "HOME": self.home, "FAKE": self.dir + "/fake", "SLURM_MIO_CLIENT_CONF": self.dir + "/client.conf", "K8S_COURSE": "ORG_A"}
 
     def process(self, pid, name, session):
         os.makedirs(f"{self.dir}/proc/{pid}")
