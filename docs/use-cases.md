@@ -108,7 +108,7 @@ As before: plain `srun` with MPI, Open MPI with two pods on one machine, Ctrl-Z,
 | `torchrun -N 4`, `xlarge` through Galends | 1 | 3 | 9 |
 
 - With the 26 other jobs of several pods that I ran, 76 in all. The broker never gave one back because some of its pods found no room, and no job started only in part. The only jobs
-  that it gave back had one pod (1246, 1248).
+  that it gave back, but for those that asked for a requeue, had one pod (1246, 1248).
 - `-N 4` without GPUs, ten times: it always started, and `srun hostname` always named four pods (1099 to 1108).
 - `torchrun` with `-N 4` on `medium`: world size 4 (1109).
 - The same through Galends (1110): released 2 seconds after `sbatch`, with a lease of 20 minutes for `-t 10`. The first pod was made 3 seconds later, and none before. All four ran 15
