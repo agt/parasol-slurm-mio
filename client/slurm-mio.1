@@ -432,8 +432,9 @@ In the GPU classes
 and
 .B medium
 a GPU can be a slice of a larger one (NVIDIA calls this MIG).
-A CUDA program uses only one slice, however many the job has, and slices cannot reach each other directly.
-So ask for one GPU there.
+Several slices suit a job that runs several programs with one GPU each.
+But one program is often slower on several slices than on one, because most of them cannot reach each other directly.
+So ask for one GPU there, if you can.
 For a program that uses several GPUs, take a class with whole ones:
 .PP
 .in +4n
@@ -441,6 +442,21 @@ For a program that uses several GPUs, take a class with whole ones:
 sbatch \-p large \-\-gpus=2 train.sh
 .EE
 .in
+.PP
+If you take several slices, some can be of the same GPU, which you do not know before.
+Then
+.B CUDA_VISIBLE_DEVICES
+has their UUIDs in the place of numbers, and some programs need a variable in the script of the job:
+.TP
+.B VLLM_WORKER_MULTIPROC_METHOD=spawn
+for a Python program with vLLM
+("Cannot re\-initialize CUDA in forked subprocess").
+.TP
+.B NCCL_MULTI_RANK_GPU_ENABLE=1
+for
+.B torchrun
+and others that use NCCL, if the job has several pods.
+In a job of one pod it is set already.
 .SH THREADS
 A pod shows all cores of its machine, not only those of the job.
 So that programs do not start a thread for each of them,

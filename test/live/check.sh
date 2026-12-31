@@ -166,12 +166,15 @@ t_array_cancelled() {
     [[ -z $left ]] && ok || no "still there: $left"
 }
 
-# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model gpu_sacct
+# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_five gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model gpu_sacct
 # GPU_CLASS=medium takes most of them to that class. There a job gets slices of GPUs, and nvidia-smi -L shows the whole GPU, too
 g="--mem=4G -t 5 ${GPU_CLASS:+-p $GPU_CLASS}"
 count="awk '/MIG/ { n++ } END { print n ? n : NR }'"
 t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap "nvidia-smi -L | $count; echo \$CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | $count; srun -n1 sh -c 'echo \$CUDA_VISIBLE_DEVICES'" > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
-t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap "nvidia-smi -L | $count; srun --gpus-per-task=1 sh -c 'echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3' | sort" > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
+t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap "nvidia-smi -L | $count; srun --gpus-per-task=1 sh -c 'echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3' | sort" > /dev/null; r=$(tr '\n' ' ' < g2.out); [[ $r == "2 0 0 1 1 " || $r =~ ^"2 0 "(MIG-[^ ]+)" 1 "(MIG-[^ ]+)" "$ && ${BASH_REMATCH[1]} != "${BASH_REMATCH[2]}" ]] && ok || no "$r"; }     # UUIDs if both are slices of one GPU
+# Each task computes on another GPU, by what CUDA itself says. The machine of class medium has four GPUs, so with five slices two are always of the same one
+one='import ctypes as t; c = t.CDLL("libcuda.so.1"); d = t.c_int(); x = t.c_void_p(); u = t.create_string_buffer(16); c.cuInit(0); c.cuDeviceGet(t.byref(d), 0); c.cuDeviceGetUuid_v2(u, d); print(c.cuCtxCreate_v2(t.byref(x), 0, d), u.raw.hex())'
+t_gpu_five() { L sbatch $g --wait -o g5.out -n 5 --gpus-per-task=1 --wrap "srun --gpus-per-task=1 python3 -c '$one' | sort -u" > /dev/null; [[ $(grep -c '^0 [0-9a-f]*$' g5.out) == 5 && $(wc -l < g5.out) == 5 ]] && ok || no "$(cat g5.out)"; }
 t_gpu_two_pods() { L sbatch $g --wait -o g3.out -N 2 --gres=gpu:1 --wrap "srun sh -c \"nvidia-smi -L | $count\"; srun nvidia-smi -L | sort -u | $count" > /dev/null; same "$(tr '\n' ' ' < g3.out)" "1 1 2 "; }
 t_gpu_none() { L sbatch $small --wait -o g4.out --wrap 'echo "[$CUDA_VISIBLE_DEVICES]"; ls /dev/nvidia[0-9]* 2>/dev/null | wc -l; scontrol show node $(hostname) | grep -i "^ *Gres="' > /dev/null; cat g4.out; [[ $(cat g4.out) == *"Gres=(null)"* ]] && ok || no "$(cat g4.out)"; }
 t_gpu_torch() { cat > t.py <<'P'

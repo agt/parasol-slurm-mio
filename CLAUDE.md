@@ -289,7 +289,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
 - `test_modules.py` runs scripts with `job/modules` as slurmd starts them, with a directory in the place of `/tmp/slurm` and images that are lists of facts.
 - `test_survey.py` runs `client/slurm-mio-survey` with the kubectl of `test_client.py`. An image is a directory with programs there.
-- `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
+- `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack. It also runs the lines of `node-entry.sh` that tell Slurm which GPUs the pod has.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_records.py` tests the record of the jobs, with tables that stand in the file, and what a pod says of its use. `test_sacct.py` is skipped without a `SLURM_TREE` that has our `sacct`.
 - `test_kube.py` tests the watches, with a small server in the file.

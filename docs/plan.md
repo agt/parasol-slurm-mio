@@ -44,7 +44,7 @@ words had to change because of the two containers, it says so.
 
 | Question | Decision |
 |---|---|
-| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead |
+| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead. *Changed on 31 December:* Slurm rejected pods with two slices of one GPU, and now it takes them (`node-entry.sh`) |
 | A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
 | `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers a `salloc` without a command, whose shell is a step in the job's pod. *New:* it does not cover `salloc COMMAND`, which runs in the shell of the head. To be looked at again with each new Slurm. *Added on 29 December:* if `--gpus-per-task` names the model, too, nothing is taken out, because all fits together as it is. And now a script that says `srun --gpus-per-task=MODEL:1` after `--gpus=MODEL:n` is refused, as in any Slurm after `--gpus=n` |
 | A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them. *Built on 29 December,* see "The workspace" below. It does not cancel the jobs one by one, but puts the whole state away, because the state may be what is wrong |
@@ -746,10 +746,12 @@ From a check of 21 December with Guaranteed pods, without GPUs
 
 **Still open, for C1.** Where a cure was chosen on 21 December, it is in the table above:
 
-- Class medium hands out MIG slices. With two slices on one GPU, CUDA counts them wrongly,
-  and `gres.conf` cannot tell them apart. The same is so in class xsmall, which is slices of an
-  A30. Adam decided on 30 December that this is not handled in the code. The manual page says to
-  ask for one GPU there.
+- Class medium hands out MIG slices, and so does class xsmall, of an A30. The manual page says to
+  ask for one GPU there, and nothing refuses more. Two slices of one GPU have one device file, and
+  PyTorch takes numbers in `CUDA_VISIBLE_DEVICES` for whole GPUs. So `node-entry.sh` then gives Slurm the UUIDs. With those PyTorch starts CUDA when it counts
+  the GPUs, and a Python program with vLLM fails ("Cannot re-initialize CUDA in forked subprocess") unless `VLLM_WORKER_MULTIPROC_METHOD` is `spawn`; the command `vllm` works. So it does that only
+  then. NCCL joins two slices of one GPU only with `NCCL_MULTI_RANK_GPU_ENABLE=1` in all pods. `node-entry.sh` sets that, but the steps of a batch job of several pods
+  have only what the first pod says, so there the script has to set it. Seen with driver 580, where a program sees all slices of the job; NVIDIA's older ones showed only one.
 - `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. That is cured for job
   scripts and for the shell of a `salloc`, but not for `salloc COMMAND`. The price: a step there
   that names the model again (`srun --gpus-per-task=MODEL:1`) is refused now. If the variables were

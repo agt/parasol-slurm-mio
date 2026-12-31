@@ -102,6 +102,44 @@ class Tools(unittest.TestCase):
                 ignored = int(f.read().split()[1], 16)
         self.assertFalse(ignored & (1 << signal.SIGINT - 1 | 1 << signal.SIGQUIT - 1))
 
+    def gpu_lines(self, asked, files, shows=None, model=""):
+        """What node-entry.sh tells Slurm of the pod's GPUs, and NCCL's variable. "shows" is what nvidia-smi says; without it the image has none."""
+        with open(JOB + "/node-entry.sh") as f:
+            text = re.search(r"(?ms)^echo \"AutoDetect=off\".*?^fi$", f.read()).group()
+        with tempfile.TemporaryDirectory() as d:
+            for name in files:
+                os.symlink("/dev/null", f"{d}/{name}")
+            os.mkdir(d + "/bin")
+            if shows is not None:
+                with open(d + "/bin/nvidia-smi", "w") as f:
+                    f.write(f"#!/bin/bash\n[[ $* == -L ]] && cat <<'X'\n{shows}\nX\n")
+                os.chmod(d + "/bin/nvidia-smi", 0o755)
+            text = 'log() { echo "$*"; }\n' + text.replace("/tmp/slurm/conf", d).replace("/dev/nvidia", d + "/nvidia") + "\nenv | grep ^NCCL"
+            r = subprocess.run(["/bin/bash", "-pc", text], env={"PATH": d + "/bin:/usr/bin:/bin", "SLURM_MIO_GPUS": str(asked), "SLURM_MIO_GPU_TYPE": model}, capture_output=True, text=True, timeout=20)
+            with open(d + "/gres.conf") as f:
+                lines = f.read().replace(d, "/dev").splitlines()
+        self.assertEqual((r.stderr, lines.pop(0)), ("", "AutoDetect=off"))
+        return lines, r.stdout.replace(d, "/dev").strip()
+
+    def test_each_slice_of_a_gpu_counts(self):
+        """Two slices of one GPU have one file. Slurm rejected such a pod: "gres/gpu count reported lower than configured (3 < 4)"."""
+        files, gpu, mig = ("nvidia1", "nvidia2", "nvidiactl", "nvidia-uvm"), "GPU {}: NVIDIA RTX PRO 6000 (UUID: GPU-f904{})", "  MIG 1g.24gb     Device  {}: (UUID: MIG-5114{})"
+        shows = "\n".join([gpu.format(0, 1), mig.format(0, "a"), mig.format(1, "b"), gpu.format(1, 2), mig.format(0, "c")])
+        slices = [f"Name=gpu Type=h100 MultipleFiles=/dev/nvidiactl,/dev/nvidia-uvm Flags=env_uuid UUID=MIG-5114{x}" for x in "abc"]
+        self.assertEqual(self.gpu_lines(3, files, shows, "h100"), (slices, "NCCL_MULTI_RANK_GPU_ENABLE=1"))
+        # Where each has a file, whole GPU or slice, nothing is asked, and CUDA_VISIBLE_DEVICES has numbers
+        each = ["Name=gpu File=/dev/nvidia1", "Name=gpu File=/dev/nvidia2"]
+        self.assertEqual(self.gpu_lines(2, files, "\n".join([gpu.format(0, 1), mig.format(0, "a"), gpu.format(1, 2), mig.format(0, "b")])), (each, ""))
+        # One GPU is lost, and nvidia-smi cannot help, or is not there
+        for shows in "\n".join([gpu.format(0, 1), gpu.format(1, 2)]), None:
+            lines, said = self.gpu_lines(3, files, shows)
+            self.assertEqual(lines, each)
+            self.assertRegex(said, "^asked for 3 GPUs, and the pod shows 2: /dev/nvidia")
+        lines, said = self.gpu_lines(1, files[2:])
+        self.assertEqual(lines, [])
+        self.assertRegex(said, "^asked for 1 GPUs, and the pod shows 0: ")
+        self.assertEqual(self.gpu_lines(0, files), ([], ""))        # an image may ask for all GPUs of the machine
+
     def test_the_log_names_the_pod(self):
         with tempfile.TemporaryDirectory() as data:
             os.mkdir(data + "/log")
