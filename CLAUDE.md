@@ -18,8 +18,8 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (392), a minute
-test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records  # all but those of the client and of install.sh, some seconds
+test/run.sh                                                             # all unit tests (397), a minute
+test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records test_watch  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
 SLURM_TREE=... test/run.sh test_sacct                                   # the real sacct on our record of jobs, with a tree that build-slurm.sh has made
@@ -59,6 +59,7 @@ test/live/remove.sh TRACK
 ```
 
 `test/live/use-cases.md` has the instructions for a run of 60 use cases, among them the examples of SDSC's guides, before a release. Its results go to `docs/use-cases.md`.
+`test/live/film.md` and `test/live/night.md` are two tests with the whole cluster: one user who renders a film on all GPUs (`film/`), and many users at once (`night/`). `watch.py` looks at the pods of both. Neither has run on the cluster yet.
 
 A track's objects are named `probe-TRACK-...` and labelled `slurm-probe=TRACK`; its data is in
 `~/private/slurm-probes/TRACK/data`, and the code that it runs beside it, in `code`: after a change call `cluster.sh`
@@ -294,6 +295,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_records.py` tests the record of the jobs, with tables that stand in the file, and what a pod says of its use. `test_sacct.py` is skipped without a `SLURM_TREE` that has our `sacct`.
+- `test_watch.py` tests `test/live/watch.py`, with lists of pods and Jobs that stand in the file.
 - `test_kube.py` tests the watches, with a small server in the file.
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
