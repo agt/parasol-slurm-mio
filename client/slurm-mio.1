@@ -337,6 +337,7 @@ Write this into
 .PP
 .in +4n
 .EX
+process.executor = \(aqslurm\(aq
 executor {
     queueGlobalStatus = true
     exitReadTimeout = \(aq30 sec\(aq
@@ -344,7 +345,10 @@ executor {
 .EE
 .in
 .PP
-The first line is needed if
+Without the first line Nextflow runs everything in the shell itself, and says nothing about it.
+.PP
+.B queueGlobalStatus
+is needed if
 .B queue
 names a GPU class, such as
 .BR medium .
@@ -357,7 +361,9 @@ and
 .IR pods ,
 and after some minutes it reports a job as failed that still runs.
 .PP
-With the second line Nextflow notices sooner that a job has ended without an exit status, as one does that ran out of memory.
+With
+.B exitReadTimeout
+Nextflow notices sooner that a job has ended without an exit status, as one does that ran out of memory.
 Without it that takes some minutes longer.
 .PP
 .B accelerator
@@ -372,10 +378,19 @@ process {
     withName: TRAIN {
         queue = \(aqxlarge\(aq
         clusterOptions = \(aq\-\-gpus=1 \-\-container=IMAGE\(aq
+        time = \(aq2h\(aq
     }
 }
 .EE
 .in
+.PP
+If the GPUs of the class need a reservation, such a job runs on demand and is charged, and Nextflow does not show you the note about it.
+To use a booking of yours, add
+.B \-\-reservation=wait
+to
+.BR clusterOptions .
+See
+.BR "GPU RESERVATIONS" .
 .SH SNAKEMAKE
 The Slurm plugin of Snakemake asks
 .B sacct
