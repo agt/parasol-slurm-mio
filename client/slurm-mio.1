@@ -1,6 +1,6 @@
 .\" The manual page of client/slurm-mio. recipe/build-client.sh puts it into the packages.
 .\" To read it from here: man -l client/slurm-mio.1
-.TH SLURM-MIO 1 "2026-12-30" "PARASOL" "User Commands"
+.TH SLURM-MIO 1 "2026-12-31" "PARASOL" "User Commands"
 .SH NAME
 slurm-mio \- open a shell in your own small Slurm on PARASOL
 .SH SYNOPSIS
@@ -175,6 +175,69 @@ If such a job has to wait for more than some seconds, the terminal says what for
 It also says when the time of the job is nearly up.
 A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
+.SH GPU RESERVATIONS
+Some sites keep the GPUs of some classes for those who have a reservation.
+If the GPUs that a job asks for need one,
+.B \-\-reservation
+says which it uses:
+.TP
+.B \-\-reservation=res\-42
+Your booking with this number.
+.B 42
+alone means the same.
+.TP
+.B \-\-reservation=wait
+Whichever of your bookings has room and time enough.
+The job waits until there is one.
+.TP
+.B \-\-reservation=on\-demand
+No booking: the job gets GPUs when some are free, and is charged for them.
+This is also what happens without the option, and a note says so when you submit the job.
+.PP
+Name the class of your booking, too, and how long the job may run:
+.PP
+.in +4n
+.EX
+sbatch \-p medium \-\-gpus=1 \-\-time=4:00:00 \-\-reservation=res\-42 train.sh
+.EE
+.in
+.PP
+Nobody looks at the number when you submit the job.
+With a wrong one it waits, and the last column of
+.B squeue
+says what for.
+As long as the job has no pods, you can correct it:
+.PP
+.in +4n
+.EX
+scontrol update jobid=1234 reservation=res\-43
+.EE
+.in
+.PP
+.B wait
+and
+.B on\-demand
+work there, too.
+.PP
+Where the GPUs need no reservation, leave the option out.
+.SH OPTIONS IN THE WRONG PLACE
+Options of
+.B sbatch
+come before the name of the script.
+What comes after it goes to the script, and
+.B sbatch
+says nothing about it:
+.PP
+.in +4n
+.EX
+sbatch \-\-gpus=1 job.sh     # right
+sbatch job.sh \-\-gpus=1     # wrong: the job has no GPU
+.EE
+.in
+.PP
+With
+.B \-\-reservation
+in the wrong place, a job can run on demand and be charged, although you have a booking.
 .SH JOBS THAT WAIT FOR OTHERS
 With
 .B \-\-dependency=afterok:ID
@@ -268,6 +331,80 @@ executor.update_parameters(slurm_additional_parameters={"requeue": True})
 Give it at least three minutes of time.
 submitit asks for its signal 90 seconds before the end, and Slurm may send it up to a minute earlier.
 A shorter job gets it at once, and starts again and again until its tries are used up.
+.SH NEXTFLOW
+Write this into
+.IR nextflow.config :
+.PP
+.in +4n
+.EX
+process.executor = \(aqslurm\(aq
+executor {
+    queueGlobalStatus = true
+    exitReadTimeout = \(aq30 sec\(aq
+}
+.EE
+.in
+.PP
+Without the first line Nextflow runs everything in the shell itself, and says nothing about it.
+.PP
+.B queueGlobalStatus
+is needed if
+.B queue
+names a GPU class, such as
+.BR medium .
+Nextflow then asks
+.B squeue
+for the jobs of a partition with that name.
+There are none, because all jobs are in the partitions
+.I batch
+and
+.IR pods ,
+and after some minutes it reports a job as failed that still runs.
+.PP
+With
+.B exitReadTimeout
+Nextflow notices sooner that a job has ended without an exit status, as one does that ran out of memory.
+Without it that takes some minutes longer.
+.PP
+.B accelerator
+does not reach Slurm.
+Ask for GPUs with
+.BR clusterOptions ,
+and name the image there, too:
+.PP
+.in +4n
+.EX
+process {
+    withName: TRAIN {
+        queue = \(aqxlarge\(aq
+        clusterOptions = \(aq\-\-gpus=1 \-\-container=IMAGE\(aq
+        time = \(aq2h\(aq
+    }
+}
+.EE
+.in
+.PP
+If the GPUs of the class need a reservation, such a job runs on demand and is charged, and Nextflow does not show you the note about it.
+To use a booking of yours, add
+.B \-\-reservation=wait
+to
+.BR clusterOptions .
+See
+.BR "GPU RESERVATIONS" .
+.SH SNAKEMAKE
+The Slurm plugin of Snakemake asks
+.B sacct
+for the state of its jobs, and may advise you to take
+.B squeue
+with
+.BR "\-\-slurm\-status\-command squeue" .
+Stay with
+.BR sacct .
+In
+.B squeue
+a job that ran out of memory is
+.IR NODE_FAIL ,
+which looks like a broken machine.
 .SH SEVERAL GPUS
 In the GPU classes
 .B xsmall
