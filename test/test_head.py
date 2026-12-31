@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import re
 import sqlite3
 import struct
 import tempfile
@@ -54,9 +55,15 @@ class Files(Base):
             text = f.read()
         self.assertRegex(text, rf"(?m)^SlurmctldHost={head.socket.gethostname()}$")
         self.assertIn("JobSubmitPlugins=lua\n", text)
-        self.assertNotIn("AccountingStorage", text)
+        self.assertNotIn("AccountingStorage", text)             # a Slurm without our plugin for the steps
         with open(head.SHARED + "/conf/sacct.conf") as f:                               # only sacct reads this one
             self.assertEqual(f.read(), f"{text}AccountingStorageType=accounting_storage/sqlite\nAccountingStorageParameters=jobs={self.data}/jobs.db\n")
+        os.makedirs(self.data + "/tree/lib/slurm")
+        with open(self.data + "/tree/lib/slurm/accounting_storage_steps.so", "w"), mock.patch.object(head.slurm, "PREFIX", self.data + "/tree"):
+            self.head.local_conf()
+        for name, lines in {"slurm": ["Type=accounting_storage/steps", f"Parameters=steps={head.LOCAL}/steps"], "sacct": ["Type=accounting_storage/sqlite", f"Parameters=jobs={self.data}/jobs.db"]}.items():
+            with open(f"{head.SHARED}/conf/{name}.conf") as f:
+                self.assertEqual(re.findall("^AccountingStorage(.*)", f.read(), re.M), lines)
         with open(head.SHARED + "/conf/job_submit.lua") as f:
             first = f.readline()
         self.assertRegex(first, r'^PARASOL = \{classes = \{"xsmall", "small", "medium", "large", "xlarge"\}, models = \{"1080", .*pod_only = \{"/tmp", ')

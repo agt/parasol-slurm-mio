@@ -181,7 +181,7 @@ class Head:
         conf.write(SHARED + "/conf/job_submit.lua", conf.submit_rules(self.settings, self.home))
         # This pod's own name, not the Service's, which leads nowhere until Kubernetes has seen that slurmctld answers
         text = re.sub(r"^SlurmctldHost=.*", "SlurmctldHost=" + socket.gethostname(), self.read("slurm.conf") + "\n", flags=re.M)
-        text += conf.plugin_dir(slurm.PREFIX)
+        text += conf.plugin_dir(slurm.PREFIX) + conf.steps_conf(slurm.PREFIX, LOCAL + "/steps")
         conf.write(SHARED + "/conf/slurm.conf", text)
         conf.write(SHARED + "/conf/sacct.conf", conf.sacct_conf(text, self.cluster))
         os.environ["SLURM_CONF"] = SHARED + "/conf/slurm.conf"
@@ -288,7 +288,7 @@ class Head:
         def tell(*words):
             log(*words, file=out)
         broker = Broker(self.cluster, self.settings, Slurm(), kube.Kube(self.cluster["namespace"], tell), tell)
-        record = records.Records(self.cluster, tell, LOCAL + "/jobs.db")
+        record = records.Records(self.cluster, tell, LOCAL + "/jobs.db", steps=LOCAL + "/steps")
         tell("broker start")
         while not self.stopping.is_set():
             waits = True

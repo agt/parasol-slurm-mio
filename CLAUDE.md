@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (373), a minute
+test/run.sh                                                             # all unit tests (387), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -222,6 +222,10 @@ found is fixed together with the test that shows it.
   which `recipe/sacct/tables.sh` takes from Slurm's source. The broker changes a copy on the pod's disk, and puts it into `$DATA/jobs.db` whole, because SQLite's locks do not work on every NFS. Readers take the whole file into memory.
 - **Only `sacct` loads the plugin for that file.** `bin/sacct` starts the real one with `sacct.conf`, which `conf.sacct_conf` and `node-entry.sh` write beside `slurm.conf`. The queries are Slurm's own for MySQL, compiled unchanged (`recipe/sacct`).
   SQLite can understand one in another way without an error, and then jobs are missing: so each option of `sacct` has a case in `test_sacct.py`, which the build of the image runs.
+- **A step that `srun` starts comes from a plugin of our own in the process that starts it** (`recipe/sacct/steps.c`, `AccountingStorageType` in `slurm.conf`): in a batch job that is the step manager in the first pod, else `slurmctld`. It appends lines
+  to a file on the pod's own disk, never on NFS, or each `srun` would wait for it. The pod copies it to `$DATA/usage/POD.steps` (`tell_steps`), and `records.py` reads both. Reading a line twice must change nothing: a new head begins at the front.
+  `slurmctld` runs this code, so keep it small, and let nothing in it be fatal. A new Slurm needs a run with a real step manager, because no unit test loads this plugin.
+- `sacct` adds up the CPU time of the rows of a job. So `write_usage` takes the CPU time of the steps out of the row `batch`. The memory there stays that of the whole pod.
 - Slurm counts no GPUs in `tres_req_str` and `tres_alloc_str` without slurmdbd, and `AccountingStorageTRES=gres/gpu` stops `slurmctld`. So `records.py` adds them (`with_gpus`): what was asked for from
   `tres_per_*`, and what the job got from `gres_detail`, which is there only while it runs. Tests must not have GPUs in those two texts, or they hide this.
 - After a requeue Slurm says `PENDING` with the old time of submission until the old pods are gone. That is still the run before, so `job()` in `records.py` leaves its row alone until the new time comes.
@@ -292,7 +296,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_broker.py` drives the `Broker` with a Slurm (modes `up`, `away`, `empty`) and a Kubernetes that live in the file,
   on a clock of its own: `rounds(count, seconds)`. With `kube.others` it enforces the quota. This Kubernetes says as the watches do whether something has changed; `watched = False` is one without them.
 - The code reads environment variables so that the tests can run it unchanged: `SLURM_PREFIX`, `SLURMCTLD_PORT`,
-  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `SLURM_MIO_CGROUP`, `SLURM_MIO_USED`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
+  `SLURM_MIO_CLIENT_CONF`, `SLURM_MIO_PREFIX`, `SLURM_MIO_PROC`, `SLURM_MIO_JOB_SCRIPTS`, `SLURM_MIO_CGROUP`, `SLURM_MIO_USED`, `SLURM_MIO_STEPS`, `START_LIMIT`, `PULL_LIMIT`, `START_QUIET`, `BEAT`.
 - "Fault 1" in `test_broker.py` has the number of `docs/plan.md`: pods deleted on an empty answer.
 
 ## Names and words
