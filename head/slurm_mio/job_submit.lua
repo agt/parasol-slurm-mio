@@ -124,6 +124,10 @@ function slurm_job_submit(job, partitions, uid)
 
     -- --oversubscribe, if no --exclusive came after it. Slurm keeps it, but does not show it to the broker
     if job.shared == 1 then marks.share = 1 end
+    -- Elsewhere --exclusive gives a job all CPUs of a machine. Without -c, pn_min_cpus is not set. No number in the note: Slurm counts --ntasks-per-gpu only after this
+    if job.shared == 0 and job.pn_min_cpus == slurm.NO_VAL16 and (job.min_cpus == 1 or job.min_cpus == job.min_nodes) then
+        slurm.log_user("note: --exclusive does not give you a whole machine: a pod has only this job in any case, and is as large as -c, -n and --mem say")
+    end
 
     -- --signal, or SBATCH_SIGNAL and the like. The broker sends it when a pod is about to end, and Slurm does not show it. Without our patch 0006 these fields are nil.
     -- Slurm gives numbers with a point (10.0)

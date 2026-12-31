@@ -17,7 +17,7 @@ SETTINGS = {"gpu_classes": settings.load()["gpu_classes"], "gpu_types": ["1080",
 NO_VAL = 0xfffffffe           # Slurm's number for "not given"
 # Slurm's own functions, and the job as text afterwards. Slurm gives all numbers as floats
 AROUND = """
-slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe, STEPMGR_ENABLED = 2.0^41}
+slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe, NO_VAL16 = 0xfffe, STEPMGR_ENABLED = 2.0^41}
 function slurm.log_user(...) print("say " .. string.format(...)) end
 %s
 local job = %s
@@ -131,6 +131,18 @@ class Marks(Rules):
             for script in "#!/bin/bash\n", None:
                 with self.subTest(shared, script=script):
                     self.assertEqual(self.accepted(shared=shared, script=script)[0]["extra"], extra)
+
+    def test_exclusive(self):
+        """Elsewhere it gives all CPUs of a machine. The numbers are those that Slurm gives for the options beside them."""
+        none = float(NO_VAL)
+        for options, shared, min_cpus, pn_min_cpus, min_nodes, told in (
+                ("", 0.0, 1.0, 65534.0, none, True), ("-n 1 -N 1", 0.0, 1.0, 65534.0, 1.0, True), ("-N 2", 0.0, 2.0, 65534.0, 2.0, True),
+                ("-c 1", 0.0, 1.0, 1.0, none, False), ("-c 4", 0.0, 4.0, 4.0, none, False), ("-n 4", 0.0, 4.0, 65534.0, none, False),
+                ("-N 2 --ntasks-per-node=3", 0.0, 6.0, 65534.0, 2.0, False), ("--exclusive=user", 2.0, 1.0, 65534.0, none, False), ("no --exclusive", 65534.0, 1.0, 65534.0, none, False)):
+            for script in "#!/bin/bash\n", None:
+                with self.subTest(options, script=script):
+                    said = self.accepted(script=script, shared=shared, min_cpus=min_cpus, pn_min_cpus=pn_min_cpus, min_nodes=min_nodes)[1]
+                    self.assertEqual(said, ["note: --exclusive does not give you a whole machine: a pod has only this job in any case, and is as large as -c, -n and --mem say"] * told)
 
     def test_the_broker_keeps_every_mark(self):
         self.galends = ["medium"]
