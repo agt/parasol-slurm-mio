@@ -49,4 +49,28 @@ All of these need several pods, so `job_limit.pods` above 1.
 | U20 Server job and client jobs | `works with changes` | A token for Ray, or `RAY_AUTH_MODE=disabled` | MLflow server and client, by host name (1189, 1191). One Optuna study, three jobs, 24 trials (1192). Ray stopped at once: "Token authentication is enabled but no authentication token was found" (1188). With a token file that both jobs read, 4 CPUs on 2 hosts (1204, 1205). That is Ray's own new rule. Switched off, any other pod of the cluster that reaches the port can run code as the user |
 | U21 Looking at finished jobs | `works` | Nothing | State, exit code, time and memory are right for jobs that succeeded, failed, ran out of time or memory, or were cancelled (1206 to 1211), and word for word the same after I had removed the pod of the head and it had started again. Out of memory: `sacct` and `seff` say `OUT_OF_MEMORY`, `squeue` and `scontrol` say `NODE_FAIL`, with the right comment. The manual page knows that. The comment speaks of "400Mi" for `--mem=300M` |
 
+### SDSC: Expanse
+
+`<<project*>>` stayed in the account line, and names of partitions stayed as printed; both are accepted. `module` is a command of ours by now. For `mvapich2` it says
+"this image does not have it", and names the image that has Open MPI. I took MPICH 5, which speaks PMI-2 like MVAPICH2, and Open MPI from the deep learning image.
+I submitted the printed sizes only with `--hold`, and ran smaller ones.
+
+
+| Case | Result | What a user has to change | What happened |
+|---|---|---|---|
+| E01 Interactive session | `works` | Nothing | A prompt after some seconds, 4 tasks, 4 CPUs in the control group (1239, 1245). `nproc` says 1, because it follows `OMP_NUM_THREADS`, and that is 1 for each task. Four lines "groups: cannot find name for group ID" before the prompt |
+| E02 Interactive session with a GPU | `works` | Nothing | With 4 tasks and 8 GB instead of 10 and 96 GB: a GTX 1080 Ti of class `small` computes with the default image's PyTorch (1243) |
+| E03 MPI on 2 nodes | `works with changes` | `--mem=8G` instead of `--mem=0`, fewer tasks. With MPICH the printed `--mpi=pmi2` stays; with Open MPI it is `--mpi=pmix` | As printed it is refused, with a good reason: "--mem=0 (all the memory of a node) means nothing here: a pod is made as large as the job asks. Say how much the job needs". But the last line is "Batch job submission failed: Unspecified error". With 2 x 4: 8 ranks of 8 with MPICH (1228) and Open MPI (1229) |
+| E04 OpenMP | `works` | Nothing. With 8 GB instead of 249 GB here | 24 threads (1230). The printed size was accepted on hold (1215) |
+| E05 MPI and OpenMP | `works with changes` | Fewer tasks, and no `-genv` of Intel MPI | The printed size, 128 x 16 = 2,048 CPUs, is accepted without a word while it is on hold (1216). By the code the broker then holds it with "it asks for 2048 CPUs in one pod, and the limit is 128". With 2 x 4: 2 ranks of 2 with 4 threads each, with `mpirun` (1231) and with `srun --mpi=pmix` (1232). `module load intel-mpi` says that Open MPI takes its place |
+| E06 Shared node, 8 tasks | `wrong result` | `--mpi=pmi2` for MPICH, `--mpi=pmix` for Open MPI | As printed, without `--mpi`: eight times "Number of MPI tasks is: 1", `COMPLETED`, exit code 0, no message. With MPICH (1233) and with Open MPI (1234). With the option 8 of 8 (1235, 1236) |
+| E07 Large memory | `works with changes` | `#!/bin/bash` in the first line, and less than 640 GB | Without that line: "This does not look like a batch script". The printed example is only the header. By the code 2 TB are held with "it asks for 2055638 MB of memory in one pod, and the limit is 655360". With 4 tasks and 16 GB it ran (1237) |
+| E08 AMBER on 4 GPUs | `works with a substitute` | OpenMM for AMBER, and class `small` instead of `large` | On `medium` Slurm refused the pods, 3 of 3: "Slurm rejects the pods: gres/gpu count reported lower than configured (3 < 4)", and the job was held (1246). See the faults. `large` cannot be used at all, see U04. On four GTX 1080 Ti: 478 ns/day, energy steady (1254) |
+| E09 AMBER on shared GPUs | `works with a substitute` | OpenMM for AMBER, and class `medium` instead of `large` | Two slices: 582 ns/day, energy steady (1253) |
+| E10 `--constraint=` | `fails` | Leave the line out | All four forms: "Batch job submission failed: Invalid feature specification". Nothing says that PARASOL has no features, as it does for partitions |
+| E11 `--no-requeue` | `works` | Nothing | Ran, `Requeue=0` (1238) |
+| E12 `--dependency=afterok` | `works` | Nothing | The second job started 9 s after the end of the first (1240, 1241) |
+| E13 `--gpus=h100:1` | `works with changes` | `--gpus=1 -p medium` | It waits, and the user reads only "Waiting for Kubernetes: 0/42 nodes are available: 15 node(s) were unschedulable, 22 node(s) had untolerated taint(s), 5 node(s) didn't match Pod's node affinity/selector" (1242, cancelled after 5 minutes). Nothing says that there is no H100 to be had. With `-p medium` it started at once (1244); `-p large` waits without end, see U04 |
+| E14 PyTorch sample | `not run` | | Still only under `/cm/shared/examples` on Expanse. The guide and SDSC's public repositories do not have it |
+
 
