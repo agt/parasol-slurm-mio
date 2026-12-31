@@ -20,7 +20,7 @@ end
 
 local function refuse(...)
     slurm.log_user(...)
-    return slurm.ERROR
+    return slurm.ESLURM_NOT_SUPPORTED           -- the last line is then "Requested operation not supported on this system". slurm.ERROR is an "Unspecified error"
 end
 
 -- A partition here is a GPU class. Names from other clusters are common in job

@@ -17,7 +17,7 @@ SETTINGS = {"gpu_classes": settings.load()["gpu_classes"], "gpu_types": ["1080",
 NO_VAL = 0xfffffffe           # Slurm's number for "not given"
 # Slurm's own functions, and the job as text afterwards. Slurm gives all numbers as floats
 AROUND = """
-slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe, NO_VAL16 = 0xfffe, STEPMGR_ENABLED = 2.0^41}
+slurm = {SUCCESS = 0, ERROR = -1, NO_VAL = 0xfffffffe, NO_VAL16 = 0xfffe, ESLURM_NOT_SUPPORTED = 2036, STEPMGR_ENABLED = 2.0^41}
 function slurm.log_user(...) print("say " .. string.format(...)) end
 %s
 local job = %s
@@ -64,6 +64,7 @@ class Rules(unittest.TestCase):
             else:
                 name, _, value = rest.partition("=")
                 (after if kind == "job" else env)[name] = value
+        self.assertIn(rc, (0, 2036))                            # with slurm.ERROR the last line for the user would be "Unspecified error"
         after["environment"] = env
         return rc == 0, after, said
 
