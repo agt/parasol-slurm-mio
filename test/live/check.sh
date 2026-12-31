@@ -103,6 +103,7 @@ t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ 
 t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
 
 t_mpi() { L sbatch $small --wait -n 2 -o mpi.out --wrap 'srun bash -c "echo \$PMIX_RANK" | sort; srun -N1 --external-launcher bash -c "echo [\$PMIX_RANK]"' > /dev/null; same "$(cat mpi.out)" $'0\n1\n[]'; }     # the second is how MPICH's mpirun starts its helpers
+t_head_name() { out=$(L srun $small bash -c 'getent hosts $SLURM_SUBMIT_HOST | wc -l' 2> hn.err); same "$out" 1; }
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
 t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }

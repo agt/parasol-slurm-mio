@@ -394,6 +394,7 @@ such variables at all (`enableServiceLinks: false`).
 |---|---|
 | Service `svc-slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
 | Service `slurm-mio-nodes`, headless | The same. It gives job pods names that resolve |
+| Service `slurm-mio-head`, headless | The same, for the name of the head's pod. `salloc -N 2 mpirun` of MPICH needs it |
 | Pod `slurm-mio-head` | Made by the first command. It deletes itself when nothing has been going on for half an hour. If it is lost, the next `slurm-mio` makes a new one |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 

@@ -189,7 +189,8 @@ found is fixed together with the test that shows it.
   the image's `BASH_ENV` has several. `initenv-createhomedir.sh` stays the third word, where `kubesh` looks for it.
 - **Files are written whole or not at all**: a new file, then a rename (`conf.write`).
 - `slurmctld` and the shell use the pod's host name (`local_conf`). All other pods reach the head by the Service, an
-  ordinary one with an address of its own; a headless one was slower when a head was replaced. A waiting srun is called
+  ordinary one with an address of its own; a headless one was slower when a head was replaced. The headless `CLUSTER-head` only makes the
+  name of its pod known, which MPICH's `mpirun` gives to its helpers. A waiting srun is called
   back by slurmctld, so pods must reach each other directly, and under their own addresses.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
   GPUs until its time is up. One that Ctrl-Z has stopped keeps its job: the kernel still takes the pings for it, and patch `0009` counts

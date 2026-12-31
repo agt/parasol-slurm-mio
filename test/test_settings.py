@@ -159,6 +159,14 @@ class Manifest(unittest.TestCase):
         for cluster in self.clusters():
             self.assertEqual([self.env("slurmctld", cluster)["SLURM_MIO_SERVICE"]], self.services(cluster))
 
+    def test_jobs_find_the_head_by_the_name_of_its_pod(self):
+        """The mpirun of MPICH tells its helpers that name, when it is started with "salloc -N 2 mpirun"."""
+        for cluster in self.clusters():
+            head_pod = next(i for i in self.items(cluster) if i["kind"] == "Pod")
+            service = next(i for i in self.items(cluster) if i["kind"] == "Service" and i["metadata"]["name"] == head_pod["spec"]["hostname"])
+            self.assertLessEqual(service["spec"]["selector"].items(), head_pod["metadata"]["labels"].items())
+            self.assertEqual((service["spec"]["clusterIP"], service["spec"]["publishNotReadyAddresses"]), ("None", True))
+
     def test_the_two_containers_meet_in_one_directory(self):
         """slurmctld says there who the user is, and leaves slurm.conf there. Without it no command in the shell works."""
         for name in ("shell", "slurmctld"):
