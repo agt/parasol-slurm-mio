@@ -143,9 +143,10 @@ What it costs:
 - `sbatch` cannot always say whether a job was taken, if `slurmctld` ends in just that
   moment. That is so with any Slurm. The wrapper used to find out.
 - PARASOL's own options have to look like Slurm's: `--container=IMAGE` instead of
-  `--image`, and `--qos=low` instead of `--priority=low`, which `sbatch` ignores
-  without a word. In an `#SBATCH` line `--priority=low` still works. `--course` is
-  gone: a job runs in the workspace of the head.
+  `--image`. `--course` is gone: a job runs in the workspace of the head.
+- The priorities of `launch.sh`, normal and low, are gone, too (1 January 2027): with the GPU
+  reservations they no longer matter. All pods have the PriorityClass `normal`. `--qos=low` and
+  `--priority=low` are ignored without a word, as any other QOS is.
 
 ### GPU reservations
 
@@ -349,11 +350,8 @@ pods that were killed as for a lack of memory. The rows about held and requeued 
 **New work, or work that moves forward:**
 
 - The broker must know what `launch.sh` knows: labels, limits, defaults, GPU
-  classes, priorities. When a policy changes in `launch.sh`, somebody has to
+  classes. When a policy changes in `launch.sh`, somebody has to
   change it here too. A test compares the two, so that a difference is seen.
-- The 12-hour limit at normal priority is enforced by the broker alone.
-  Admission does not check it. A user who edits their own broker can get round
-  it, as they can today by calling `kubectl` directly.
 - Until this is released, users have no Slurm commands at all. Arrays, requeue
   and `sacct` are common in published scripts, so the first version is for
   volunteers, and everyone gets it one step later.

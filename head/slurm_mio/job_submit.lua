@@ -118,10 +118,6 @@ function slurm_job_submit(job, partitions, uid)
         marks.image, job.container = job.container, ""
     end
 
-    if job.qos == "low" or job.qos == "normal" then marks.prio, job.qos = job.qos, "" end
-    -- sbatch itself drops this one without a word, as it is not a number
-    if job.script and job.script:match("\n#SBATCH[^\n]*%-%-priority[= ]low%f[%W]") then marks.prio = marks.prio or "low" end
-
     -- --oversubscribe, if no --exclusive came after it. Slurm keeps it, but does not show it to the broker
     if job.shared == 1 then marks.share = 1 end
     -- Elsewhere --exclusive gives a job all CPUs of a machine. Without -c, pn_min_cpus is not set. No number in the note: Slurm counts --ntasks-per-gpu only after this
@@ -222,7 +218,7 @@ function slurm_job_submit(job, partitions, uid)
 
     if job.extra then slurm.log_user("note: ignoring --extra: PARASOL uses it itself") end
     local extra = {}
-    for _, name in ipairs{"image", "class", "prio", "share", "resv", "untimed", "signal"} do
+    for _, name in ipairs{"image", "class", "share", "resv", "untimed", "signal"} do
         if marks[name] then extra[#extra + 1] = name .. "=" .. marks[name] end
     end
     job.extra = table.concat(extra, " ")

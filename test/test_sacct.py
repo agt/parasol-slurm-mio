@@ -45,7 +45,7 @@ JOBS = [
     job(1000, name="two words", exit_code=status()),
     job(1001, "FAILED", name="it's", exit_code=status(3), group_id=7, ago=50000),
     job(1002, "TIMEOUT", cpus=n(4), time_limit=n(1), tres_req_str="cpu=4,mem=1.50G,node=1,billing=4", tres_alloc_str="cpu=4,mem=1.50G,node=1,billing=4", tres_per_node="gres/gpu:a30:2",
-        memory_per_cpu=UNSET, memory_per_node=n(1536), extra="prio=low resv=res-42 gang=slurm-1002-t1 serial=1"),
+        memory_per_cpu=UNSET, memory_per_node=n(1536), extra="resv=res-42 gang=slurm-1002-t1 serial=1"),
     job(1003, "NODE_FAIL", admin_comment="Out of memory: the job used more than its 2148Mi"),
     job(1004, "RUNNING", features="own&slurm-1004-t1", time_limit={"set": True, "infinite": True, "number": 0}),
     job(1005, "PENDING", array_job_id=n(1005), array_task_string="3-5%2", array_max_tasks=n(2), extra=""),
@@ -116,7 +116,7 @@ class Sacct(unittest.TestCase):
                 "-j 1000": "1000", "-j 1000,1002": "1000 1002", "-j 1005_2": "1005_2", "-j 1005_1,1000": "1000 1005_1", "-j 1006": "1005_1",
                 "-E now -s F": "1001", "-E now -s OOM,TO": "1002 1003", "-E now -s CA": "1010",
                 "-u 1000 -j 1000": "1000", "-g 7": "1001", "-A u -j 1000": "1000", "-A nobody": "", "-r batch -j 1005": "1005_[3-5%2]", "-r nowhere": "",
-                "--name=other": "1005_2", "--name=never,other": "1010 1005_2", "-q low": "1002", "-I 4": "1002", "-I 1 -j 1000,1002": "1000", "-I 2-5": "1002", "-i 2": "1008", "-i 2-3": "1008",
+                "--name=other": "1005_2", "--name=never,other": "1010 1005_2", "-q normal -j 1000,1002": "1000 1002", "-I 4": "1002", "-I 1 -j 1000,1002": "1000", "-I 2-5": "1002", "-i 2": "1008", "-i 2-3": "1008",
                 "-k 1": "1002", "-k 1 -K 5": "1002", "-C own&slurm-1004-t1": "1004", "-W none": "", "-F SchedBackfill": "", "-x 1 -j 1000": "1000", "-x 2": "",
                 f"-S {when(NOW - 51000)} -E {when(NOW - 40000)}": "1001"}.items():
             with self.subTest(words):
@@ -130,7 +130,7 @@ class Sacct(unittest.TestCase):
     def test_what_it_says(self):
         for number, columns, expected in (
                 ("1000", "JobName,State,ExitCode,Elapsed,Partition,QOS,User,Account,NNodes,NodeList", "two words|COMPLETED|0:0|00:01:40|pods|normal|u|u|1|slurm-1000-t1-0"),
-                ("1002", "State,AllocCPUS,ReqMem,Timelimit,QOS,Reservation,AllocTRES", "TIMEOUT|4|1.50G|00:01:00|low|res-42|billing=4,cpu=4,gres/gpu:a30=2,gres/gpu=2,mem=1.50G,node=1"),
+                ("1002", "State,AllocCPUS,ReqMem,Timelimit,QOS,Reservation,AllocTRES", "TIMEOUT|4|1.50G|00:01:00|normal|res-42|billing=4,cpu=4,gres/gpu:a30=2,gres/gpu=2,mem=1.50G,node=1"),
                 ("1002", "ReqTRES", "billing=4,cpu=4,gres/gpu:a30=2,gres/gpu=2,mem=1.50G,node=1"),
                 ("1001", "State,ExitCode,JobName", "FAILED|3:0|it`s"),
                 ("1003", "State,ExitCode,AdminComment", "OUT_OF_MEMORY|0:125|Out of memory: the job used more than its 2148Mi"),
@@ -170,7 +170,7 @@ class Sacct(unittest.TestCase):
                 answer = json.loads("\n".join(self.lines("--json" + version, "-j", "1000,1002")))
                 self.assertEqual((answer["warnings"], answer["errors"]), ([], []))
                 first, second = sorted(answer["jobs"], key=lambda j: j["job_id"])
-                self.assertEqual((first["qos"], second["qos"]), ("normal", "low"))
+                self.assertEqual((first["qos"], second["qos"]), ("normal", "normal"))
                 for which in "requested", "allocated":
                     self.assertEqual({(t["type"], t["name"], t["count"]) for t in second["tres"][which]},
                                      {("cpu", "", 4), ("mem", "", 1536), ("node", "", 1), ("billing", "", 4), ("gres", "gpu", 2), ("gres", "gpu:a30", 2)})

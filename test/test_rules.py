@@ -86,9 +86,9 @@ class Marks(Rules):
             self.assertEqual((job["partition"], job["extra"], job["admin_comment"], said), ("batch", "", " ", []))
 
     def test_what_is_for_the_broker(self):
-        job, said = self.accepted(partition="medium", container="ghcr.io/x/y:z", qos="low", tres_per_job="gres/gpu:1")
-        self.assertEqual((job["partition"], job["extra"], said), ("batch", "image=ghcr.io/x/y:z class=medium prio=low", []))
-        self.assertEqual((job["container"], job["qos"]), ("", ""))         # or Slurm would look for a directory of that name, and for an account
+        job, said = self.accepted(partition="medium", container="ghcr.io/x/y:z", tres_per_job="gres/gpu:1")
+        self.assertEqual((job["partition"], job["extra"], said), ("batch", "image=ghcr.io/x/y:z class=medium", []))
+        self.assertEqual(job["container"], "")         # or Slurm would look for a directory of that name
 
     def test_every_class(self):
         """A class that is missing in settings.json passes for a partition of another cluster. The job then goes to "small", which may cost more."""
@@ -113,11 +113,12 @@ class Marks(Rules):
             self.assertEqual((job["features"], job["prefer"], job["batch_features"], job["extra"]), ("", "", "", ""))
             self.assertEqual(said, [f"note: ignoring --{o}: PARASOL's machines have no features. To choose a GPU: -p CLASS or --gpus=MODEL:N" for o in ("constraint=lustre&exclusive", "prefer=ib", "batch=lustre")])
 
-    def test_priority_in_a_script(self):
-        """sbatch drops this one without a word."""
-        for line, extra in ("#SBATCH --priority=low", "prio=low"), ("#SBATCH -n 1 --priority low # x", "prio=low"), ("#SBATCH --priority=lower", ""), ("# --priority=low", ""):
-            with self.subTest(line):
-                self.assertEqual(self.accepted(script=f"#!/bin/bash\n{line}\ntrue\n")[0]["extra"], extra)
+    def test_priorities_are_ignored(self):
+        """All jobs have the same priority. A script from before, or from another cluster, runs as if it had not asked."""
+        for asked in {"qos": "low"}, {"qos": "normal"}, {"qos": "hotel"}, {"script": "#!/bin/bash\n#SBATCH --priority=low\ntrue\n"}:
+            with self.subTest(asked):
+                job, said = self.accepted(**asked)
+                self.assertEqual((job["extra"], said), ("", []))
 
     def test_the_signal(self):
         """--signal and SBATCH_SIGNAL come as numbers: 1 in warn_flags is B:, 256 is R:. Without --signal it is 0, and without the patch 0006 there is nothing."""
@@ -147,7 +148,7 @@ class Marks(Rules):
 
     def test_the_broker_keeps_every_mark(self):
         self.galends = ["medium"]
-        extra = self.accepted(partition="medium", container="x", qos="low", shared=1, tres_per_job="gres/gpu:1", reservation="wait", warn_signal=10.0)[0]["extra"]          # and no --time
+        extra = self.accepted(partition="medium", container="x", shared=1, tres_per_job="gres/gpu:1", reservation="wait", warn_signal=10.0)[0]["extra"]          # and no --time
         self.assertEqual(tuple(m.partition("=")[0] for m in extra.split()), broker.OURS)
 
     def test_an_image_that_would_break_the_marks(self):
