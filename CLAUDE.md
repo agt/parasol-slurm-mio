@@ -15,6 +15,8 @@ user's work, what has and has not been tried on the cluster, and what is still o
 Numbers such as D8 or D21 point to `docs/slurm-roadmap.md` in the separate `launch-sh` repository, and t25, t34 or t42
 to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repository.
 
+`docs/site-inventory.md` lists what here is PARASOL's own, where it is, and what it would be on another cluster (1 January 2027).
+
 ## Commands
 
 ```sh
