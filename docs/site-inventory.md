@@ -1,7 +1,7 @@
 # What is PARASOL's own here, and what it stands for elsewhere
 
 Status on 2027-01-01, at commit `428a5ad` with [pull request 43](https://github.com/agt/parasol-slurm-mio/pull/43), which takes out the priorities. This is an inventory and no plan: it says what in this repository belongs to PARASOL, where it is,
-and which general function of a shared cluster it fills. Nothing here is to be built.
+and which general function of a shared cluster it fills. Nothing here is to be built. One suggestion for later is in [its own section](#a-suggestion-for-later-one-description-of-the-site).
 
 An earlier look at the same question is the plan `docs/site-split.md` of 23 December, in [pull request 10](https://github.com/agt/parasol-slurm-mio/pull/10),
 which was closed and never merged. What has changed since is [at the end](#what-has-changed-since-23-december).
@@ -14,6 +14,7 @@ which was closed and never merged. What has changed since is [at the end](#what-
   user, and who pays. So "workspace" has no single counterpart elsewhere.
 - Limits, defaults, GPU names and images are settings already. What the pods look like, and how the login node finds the workspace,
   are in the code.
+- The head's pod and the pods of jobs are described in two places, and neither is made from the other. What is PARASOL's in them is there twice.
 - The core is not PARASOL's: a Slurm for each user, the broker and its gangs, the patches, the steps and the records of jobs.
 
 ## How firmly each part is bound
@@ -378,6 +379,51 @@ Our own labels (`slurm-mio/...`), variables (`SLURM_MIO_*`) and paths (`/opt/slu
 **In general.** Acceptance tests on a real cluster. What they check is mostly general, and how they reach the cluster is PARASOL's: `/etc/podinfo/labels` and `COURSE` for the workspace, `~/private/slurm-probes`, the images,
 a name of a file server at UCSD (`t_names` in `test/live/check.sh`), and the pod for the build in `test/live/install.sh`, which relies on the webhook. Unit tests have PARASOL's names in what they expect, above all
 `test_settings.py`, `test_broker.py` and `test_rules.py`.
+
+## Where the pods are described
+
+The pod of a job is not made from the one of the head. There are two descriptions:
+
+| | The head's pod | The pods of a job |
+|---|---|---|
+| Where | `client/head.json`, a whole manifest with names such as `@USER@` | `job_manifest` in `head/slurm_mio/pods.py`, which puts it together in Python |
+| Who fills it in | `create` in `client/slurm-mio`, on the login node, which has only bash and `kubectl` and cannot put JSON together | The broker, for each Slurm job |
+
+`job_manifest` takes its parts from these:
+
+| From | What |
+|---|---|
+| The request, as Slurm has understood it (`head/slurm_mio/shape.py`) | Number of pods, and the CPUs, memory, GPUs and GPU model of each. It becomes one Indexed Job with that many pods. The time limit gives the deadline |
+| The marks of `head/slurm_mio/job_submit.lua` | Image, GPU class, `--oversubscribe`, and the reservation |
+| The environment of the controller's container (`head/slurm_mio/head.py`) | User, workspace, namespace, name of the cluster, the image of the shell as the default, and the image that brings Slurm |
+| `head/slurm_mio/settings.json`, with `SETTINGS` | More labels and variables (`labels`, `job_env`), memory for slurmd (`overhead_mb`), the part that is reserved, and the longest wait |
+| `head/slurm_mio/galends.py` | For a class with reservations: the Job is made asleep, with what it asks for |
+| The webhook, after that | Home directories, data sets, groups, and the rest of area 5. The only volumes in our own text are empty ones: `run-slurm`, `scratch` and `slurm` |
+
+So a change of `client/head.json` does not reach the pods of jobs. A mount or a toleration that both need has to go into `pods.py`, too. On a cluster without such a webhook, `pods.py` would have to
+add the storage and the identity of the user itself, as `client/head.json` does already with the mounts of the controller's container.
+
+These parts are in both, and would have to change together:
+
+| Part | Does a test compare them? |
+|---|---|
+| The init container that brings Slurm | Yes, `test_the_shell_gets_the_slurm_of_the_controllers_image` in `test/test_settings.py` |
+| The labels `dsmlp/user` and `dsmlp/course` | No |
+| The start through `/opt/k8s-support` (area 6) | No |
+| The preference against `dsmlp/unique-node` (area 17) | No |
+| `priorityClassName` (area 14) | No |
+| The time zone (area 20) | Only beside a copy of `launch-sh`, by `SameAsLaunchSh` |
+
+The labels and the priority are also in two smaller pods: the one of `client/slurm-mio-survey`, and the one for the build in `test/live/install.sh`.
+
+### A suggestion for later: one description of the site
+
+This is an idea, and nothing is decided. The two pods do different work, so neither should be made from the other. But if this is ever made for other sites, what belongs to the site could be
+in one small template that both read: the labels, the start command, the mounts and the identity of the user, the preference among machines and tolerations, the priority, and the site's variables.
+
+One thing has to be solved for that: the login node has only bash and `kubectl`. So either the template is text that bash can fill in, as it does with `client/head.json` now, or both are made from
+it when the client and the image are built. The second has a price: a site could then not change it without a build. The plan in pull request 10 chose a third way for the same reason,
+a whole `head.json` for each site and a test that compares it with the settings.
 
 ## What we expect of any cluster
 
