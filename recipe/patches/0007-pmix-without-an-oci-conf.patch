@@ -1,0 +1,25 @@
+--container is the image of the job here, and there is no oci.conf. Then slurmstepd runs the
+task of a step with this option as any other. But mpi/pmix took the directories of the
+container that was never set up, which are NULL, and could not start: each typed
+"srun --container=IMAGE" with PMIx ended with "launch failed: Unspecified error".
+
+--- a/src/plugins/mpi/pmix/pmixp_info.c
++++ b/src/plugins/mpi/pmix/pmixp_info.c
+@@ -413,7 +413,7 @@
+ 	 */
+ 	_parse_pmix_conf_env(env, slurm_pmix_conf.env);
+ 
+-	if (step->container) {
++	if (step->container && step->container->spool_dir) {
+ 		/*
+ 		 * In this case PMIx tmp files/dirs are created under:
+ 		 * ContainerPath/oci-<jobid>-<stepid>/
+@@ -461,7 +461,7 @@
+ 
+ 	if (p){
+ 		_pmixp_job_info.cli_tmpdir_base = xstrdup(p);
+-	} else if (step->container) {
++	} else if (step->container && step->container->spool_dir) {
+ 		_pmixp_job_info.cli_tmpdir_base = xstrdup(
+ 			step->container->spool_dir);
+ 	} else if (slurm_pmix_conf.cli_tmpdir_base) {

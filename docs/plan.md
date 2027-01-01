@@ -44,7 +44,7 @@ words had to change because of the two containers, it says so.
 
 | Question | Decision |
 |---|---|
-| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead |
+| A pod of class medium, which hands out MIG slices, asks for more than one GPU | One slice per pod. Such a job is refused, with a pointer to class large, unless it names a model of whole GPUs. One CUDA process sees only one slice, and slices cannot reach each other directly, so a second slice helps little. *Changed on 30 December:* nothing is refused, and nothing is built for it. The manual page says it instead. *Changed on 31 December:* Slurm rejected pods with two slices of one GPU, and now it takes them (`node-entry.sh`) |
 | A step started with `--gres=none` sees the job's GPUs | `TaskProlog` sets `CUDA_VISIBLE_DEVICES` empty for a step without GPUs. That hides them from CUDA only: without cgroups, `nvidia-smi` and the devices still show them |
 | `--gpus=MODEL:n`, then `srun --gpus-per-task=1` in the script | `TaskProlog` takes the model out of `SLURM_GPUS*` in the job script's environment. That covers a `salloc` without a command, whose shell is a step in the job's pod. *New:* it does not cover `salloc COMMAND`, which runs in the shell of the head. To be looked at again with each new Slurm. *Added on 29 December:* if `--gpus-per-task` names the model, too, nothing is taken out, because all fits together as it is. And now a script that says `srun --gpus-per-task=MODEL:1` after `--gpus=MODEL:n` is refused, as in any Slurm after `--gpus=n` |
 | A head is lost while its workspace is gone | A command that the message names. After it, the next head cancels the jobs of the other workspace, with a message. Nothing is cancelled unless the user asks. *Changed:* it has to be an option, `slurm-mio --reset`, because `slurm-mio reset` runs a program of that name in the shell. No job needs a mark for its workspace: the file `workspace` says it for all of them. *Built on 29 December,* see "The workspace" below. It does not cancel the jobs one by one, but puts the whole state away, because the state may be what is wrong |
@@ -54,7 +54,7 @@ words had to change because of the two containers, it says so.
 
 | Question | Decision |
 |---|---|
-| PyTorch in `parasol-nvidia-dl` fails on class small | One GPU run finds out why. If the image does not suit the machines, the image's maintainers get the report, and nothing changes here: `launch.sh` has the same problem |
+| PyTorch in `parasol-nvidia-dl` fails on class small | One GPU run finds out why. If the image does not suit the machines, the image's maintainers get the report, and nothing changes here: `launch.sh` has the same problem. *31 December:* the image has CUDA 13, which does not run on the GTX 1080 Ti of that class. The manual page says how a user sees it |
 | A job names a model that has no class | Left as it is until Adam's table comes: the job waits, with Kubernetes' reason, up to the pods' deadline of 14 days |
 | GPUs after 15 January | Adam asks for GPU use until the C1 checks have run from `dsmlp-login`, and for the GPU gang in production in March |
 | The test that compares the settings with `launch.sh` | Run by hand before each release |
@@ -120,7 +120,7 @@ take both containers, 4 CPUs and 10 GB of the quota for as long as the shell is 
 on a machine that runs short the head can go before the jobs, and each `srun` and `salloc`
 in it ends. Jobs from `sbatch` go on, and there is a new head with the next `slurm-mio`.
 
-**One Slurm for all pods**, with the patches. They change only `slurmctld` and its Lua plugin, so nothing
+**One Slurm for all pods**, with the patches. They change nothing in the protocol, so nothing
 speaks against it, and there is one build and one place, `/opt/slurm-mio/slurm` in the
 head's image. An init container copies it from there for the shell and into each job pod,
 beside the init container of the webhook. So `/opt/k8s-support` needs no change, and the
@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 4 |
+| Patches | 5 | 5 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -152,7 +152,10 @@ What it costs:
 Adam decided this on the same day. Galends, the GPU reservation system, keeps the machines of
 some GPU classes for those who have a reservation. Before, this Slurm knew nothing of it: a job for
 such a class would have waited for ever. Which classes these are is the list `galends_classes` in
-`settings.json`. It is empty as delivered, and then all is as before.
+`settings.json`. It is empty as delivered, and then nothing of this happens. Adam wants it so (31 December): a site
+names its classes with `SETTINGS` in `client.conf`. Seen on that day: Galends lets a job of one pod in all the same (class xlarge), as
+on demand and for 1 hour, although `--time` was 5 minutes. Without the list a job is safe for that hour only, whatever `--time`
+says, each pod for itself, and `--reservation`, the note at submission, and the words and warnings of Galends are missing.
 
 | Question | Decision |
 |---|---|
@@ -391,6 +394,7 @@ such variables at all (`enableServiceLinks: false`).
 |---|---|
 | Service `svc-slurm-mio`, port 6817 | Made once, by the first command. Never removed by us |
 | Service `slurm-mio-nodes`, headless | The same. It gives job pods names that resolve |
+| Service `slurm-mio-head`, headless | The same, for the name of the head's pod. `salloc -N 2 mpirun` of MPICH needs it |
 | Pod `slurm-mio-head` | Made by the first command. It deletes itself when nothing has been going on for half an hour. If it is lost, the next `slurm-mio` makes a new one |
 | One Job per Slurm job | Made when the job is eligible to start, deleted when it ends |
 
@@ -473,8 +477,11 @@ moment `sbatch` says "Required partition not available (inactive or drain)", and
 
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then
-whether it is still there (`InactiveLimit`), and ends the job after 7 to 11 minutes
-without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either.
+whether it is still there (`InactiveLimit`), and ends the job after 80 to 120 minutes
+without an answer. The clock starts with the next head, so somebody has to call `slurm-mio`. An `srun` that is stopped with Ctrl-Z gives no answer either, and Slurm cannot tell the two apart.
+So the limit is an hour: within it, `fg` goes on with the job. It was 5 minutes before, and a break cost the job.
+One case needs no limit: when `srun` still waits for its pods and is stopped at the moment when they are there, Slurm
+ends the job (`FAILED`). Both are on the manual page. A patch to Slurm could tell them apart, but each new Slurm would need it again.
 
 **In a job** all commands are Slurm's own, and talk to the head through its Service.
 The rules for `sbatch` are the same there, because they are in `slurmctld`.
@@ -490,7 +497,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has four small patches; without two of them a
+`slurmctld` writes each change at once and has five small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -543,7 +550,7 @@ plan under "Faults still open". They belong to C1, except those of arrays and
 
 | When | What |
 |---|---|
-| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Still to try: why PyTorch fails on class small. Adam asks for GPU use after this date |
+| Until 15 January 2027 | GPUs may be used: one and two GPUs in a pod, steps with a GPU each, a GPU job over two pods, a pod without GPUs on a GPU node, and the whole chain from `sbatch` to a trained model. Adam asks for GPU use after this date |
 | Late January 2027 | v1.38 on the development cluster: the first gangs on real machines, with CPU jobs (C4) |
 | Late March 2027 | v1.38 in production. A GPU gang is tried there before C4 is released |
 
@@ -583,7 +590,7 @@ The faults (`test/live/faults.sh`), first the four that could lose work:
 | 4. `srun` runs twice | 60 runs, `slurmctld` killed 17 times | All ran once and to the end, with their whole output and exit status |
 | A program in the shell takes too much memory | One that takes all it can get | It is killed. `slurmctld` does not notice, a running job goes on, and the shell is back at once |
 | The connection to the shell is gone | `slurm-mio` killed, with a terminal and without, while an `srun` ran | The `srun` and its job ended within 2 seconds |
-| The pod of the head is gone with an `srun` in it | The pod deleted without notice | The job ended after 105 seconds, by `InactiveLimit`, which was 30 s instead of 300 s for this |
+| The pod of the head is gone with an `srun` in it | The pod deleted without notice | The job ended after 105 seconds, by `InactiveLimit`, which was 30 s for this |
 | The machine of the head is lost | Its `kubelet` and `containerd` stopped, and its containers left running | Kubernetes made a new head after 5 minutes and a half. It waited for the lock until the old `slurmctld` was gone, and answered 4 seconds later. The job on the other machine went on |
 
 The rest:
@@ -607,7 +614,7 @@ each has tests that failed before:
 | `scancel -u` or `-n` for an array whose pods were starting left a pod that no job owned, once with a GPU | Slurm's record of the array no longer said which element was the last one | The broker goes by the mark `gang` on that record, too |
 
 What the first cure costs: the steps of a typed `srun` or `salloc` need `slurmctld` when
-they start, and `srun --async`, new in 26.11, needs `salloc --stepmgr`. It also makes
+they start, and `srun --async`, new in 26.11, needs `salloc --stepmgr` and `--mpi=none`. It also makes
 something quicker: in a `salloc COMMAND`, steps that wait for a CPU now start at once.
 Twelve steps of one second on four CPUs took 130 seconds before, and take 3.5 now.
 
@@ -746,23 +753,24 @@ From a check of 21 December with Guaranteed pods, without GPUs
 
 **Still open, for C1.** Where a cure was chosen on 21 December, it is in the table above:
 
-- Class medium hands out MIG slices. With two slices on one GPU, CUDA counts them wrongly,
-  and `gres.conf` cannot tell them apart. The same is so in class xsmall, which is slices of an
-  A30. Adam decided on 30 December that this is not handled in the code. The manual page says to
-  ask for one GPU there.
+- Class medium hands out MIG slices, and so does class xsmall, of an A30. The manual page says to
+  ask for one GPU there, and nothing refuses more. Two slices of one GPU have one device file, and
+  PyTorch takes numbers in `CUDA_VISIBLE_DEVICES` for whole GPUs. So `node-entry.sh` then gives Slurm the UUIDs. With those PyTorch starts CUDA when it counts
+  the GPUs, and a Python program with vLLM fails ("Cannot re-initialize CUDA in forked subprocess") unless `VLLM_WORKER_MULTIPROC_METHOD` is `spawn`; the command `vllm` works. So it does that only
+  then. NCCL joins two slices of one GPU only with `NCCL_MULTI_RANK_GPU_ENABLE=1` in all pods. `node-entry.sh` sets that, but the steps of a batch job of several pods
+  have only what the first pod says, so there the script has to set it. Seen with driver 580, where a program sees all slices of the job; NVIDIA's older ones showed only one.
 - `--gpus=MODEL:n` followed by `srun --gpus-per-task=1` fails in Slurm. That is cured for job
   scripts and for the shell of a `salloc`, but not for `salloc COMMAND`. The price: a step there
   that names the model again (`srun --gpus-per-task=MODEL:1`) is refused now. If the variables were
   taken away and not made a number, both would work, but not `srun --ntasks-per-gpu=1` in a job without `-n`,
   nor `torchrun --nproc_per_node=$SLURM_GPUS_PER_NODE`, which Mila recommends. Of 920 published files
   with `#SBATCH` lines none names the model in a step.
-- PyTorch in `parasol-nvidia-dl` fails on class small. Next: one GPU run to see why.
 - A head that is lost while its workspace is gone leaves the user unable to start a new
   one. Cured: `slurm-mio --reset`.
 - A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
   pod dies, because a batch job has a step manager. Only a change in Slurm could cure it.
-- A job that got its number less than 10 ms before `slurmctld` was killed is lost: it was
-  not saved yet. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
+- A job that got its number some milliseconds before `slurmctld` was killed is lost: it was
+  not saved yet. It takes longer the more jobs `slurmctld` remembers; with 400 it was once more than 10 ms. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
 - The same for a step of a `salloc` that ended in such a moment: the next `srun` there says
   only "queued" and waits for ever. `srun --overlap` works, and so does a new `salloc`.
 - The check of `--output` only compares names. It does not see a link that leads to `/tmp`,
@@ -788,7 +796,7 @@ Before volunteers get it (C1):
   workspace while a shell is open and while none is, and with a connection that breaks;
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
-- `srun` of a program with MPI in the new default image (Slurm has PMIx, but `slurm.conf` has no `MpiDefault`), and `slurm-mio-survey` with the images of the site;
+- `slurm-mio-survey` with the images of the site;
 - before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
   delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
   cancelled under a job, a warning, and a job of two pods of which one gets no place;
@@ -971,7 +979,7 @@ How it is put in:
 - It is built with Slurm, in the same tree, and is under Slurm's licence like the patches. SQLite is in the public domain.
 
 **Only the reading is taken from Slurm, not the whole database.** The other 35,000 lines of the MySQL plugin write the rows, keep accounts and limits, and add up the usage. They are full of what only MySQL has:
-`on duplicate key` in 41 places, stored procedures, variables in queries. To translate that would be a port, and `slurmdbd` would have to run in each head for it. We have one user and need no accounts. So `sreport` and `sacctmgr` stay without an answer.
+`on duplicate key` in 41 places, stored procedures, variables in queries. To translate that would be a port, and `slurmdbd` would have to run in each head for it. We have one user and need no accounts. So `sreport` and `sacctmgr` only say that there are no accounts (`recipe/sacct/no-accounts`).
 
 **`seff`** is a small bash script of ours, which calls `sacct` and prints what the usual `seff` prints. That one needs Perl and Slurm's library for it, which the tree does not have. For a job
 that runs it says that the numbers are not the last ones.
@@ -1048,12 +1056,13 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to `slurmctld`.** Four, about fifteen lines, carried to each
+- **Private patches to Slurm.** Five, about twenty lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.
 - **A listening daemon in each pod.** Until C2 the key, readable only by the user, is the
-  only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted.
+  only guard. Then a NetworkPolicy keeps other namespaces out. What Slurm sends is not encrypted,
+  and who can read it on the way could send it again for a week (`AuthInfo`), not only for a minute.
 - **The head is one more thing that can fail.** The steps of batch jobs go on without it, and
   jobs are not lost. An `srun` or `salloc` goes on when `slurmctld` ends, but not when the pod
   does.

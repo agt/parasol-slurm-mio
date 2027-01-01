@@ -23,6 +23,8 @@ def slurm_conf(cluster, settings):
         f"SlurmUser={user}",
         f"SlurmdUser={user}",
         "AuthType=auth/slurm",
+        # An srun that Ctrl-Z has stopped reads its messages when it goes on. Slurm would refuse those that are older than 60 s, and srun never hear that its program has ended
+        "AuthInfo=ttl=604800",
         "CredType=cred/slurm",
         f"StateSaveLocation={data}/state",
         "SlurmdSpoolDir=/tmp/slurm/spool",
@@ -30,6 +32,8 @@ def slurm_conf(cluster, settings):
         "SlurmdPidFile=/tmp/slurm/slurmd.pid",
         "ProctrackType=proctrack/linuxproc",
         "TaskPlugin=task/none",
+        # Plain srun of an MPI program: right with Open MPI, and an error with MPICH 5. Without a default each task is a program of its own, "rank 0 of 1", and the job ends as COMPLETED
+        "MpiDefault=pmix",
         f"TaskProlog={scripts}/task-prolog.sh",
         f"TaskEpilog={scripts}/task-epilog.sh",
         "SelectType=select/cons_tres",
@@ -57,7 +61,7 @@ def slurm_conf(cluster, settings):
         "JobSubmitPlugins=lua",                         # PARASOL's rules: job_submit.lua
         "SlurmdTimeout=30",
         "KillWait=10",
-        # A job ends when its srun or salloc has not answered for about one and a half to two times as long: its pod is gone, or Ctrl-Z has stopped it
+        # A job ends when its srun or salloc has been gone for about one and a third to two times as long, perhaps with its pod. One that Ctrl-Z has stopped looks the same, so not too soon
         f"InactiveLimit={settings['inactive_seconds']}",
         "MinJobAge=14400",
         f"FirstJobId={cluster.get('first_job', FIRST_JOB)}",

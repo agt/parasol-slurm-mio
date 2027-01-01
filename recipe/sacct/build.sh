@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh SLURM SQLITE TREE : Slurm's sacct with our two plugins, and seff, into a tree of Slurm. build-slurm.sh calls it, with CC and CFLAGS.
+# build.sh SLURM SQLITE TREE : Slurm's sacct with our two plugins, seff, and an answer for sacctmgr and sreport, into a tree of Slurm. build-slurm.sh calls it, with CC and CFLAGS.
 #   SLURM    the source, configured and made     SQLITE   its source, with sqlite3.c     TREE   where Slurm was installed
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd) slurm=$(cd "$1" && pwd) sqlite=$(cd "$2" && pwd) tree=$(cd "$3" && pwd)
@@ -24,5 +24,6 @@ done
 # The program itself goes out of the PATH, and in its place comes the script that tells it where the jobs are
 [[ $(head -c 2 "$tree/bin/sacct") == "#!" ]] || mv "$tree/bin/sacct" "$tree/lib/slurm/sacct"
 install -m 755 "$here/sacct" "$here/seff" "$tree/bin/"
+for name in sacctmgr sreport; do install -m 755 "$here/no-accounts" "$tree/bin/$name"; done
 mkdir -p "$tree/share/sacct"
 "$here/tables.sh" "$slurm" > "$tree/share/sacct/tables.sql"

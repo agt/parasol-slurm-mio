@@ -44,8 +44,9 @@ t_module_sh() { printf '#!/bin/sh\nmodule load gcc && echo yes\n' > ms.sh; L sba
 t_module_probe() { out=$(L module probe "$OTHER_IMAGE" 2>&1); again=$(L module spider python 2>&1); [[ $out == *"python/"* && $again == *"$OTHER_IMAGE"* ]] && ok || no "$out $again"; }
 t_module_batch_memory() { j=$(L sbatch --mem=100M -t 5 --wait -o mm.out --wrap 'module load python && echo yes' | job); [[ $(tail -n 1 mm.out) == yes ]] && ok || no "$(state "$j") $(cat mm.out)"; }
 t_low_priority() { j=$(L sbatch $small --qos=low --wrap true | job); sleep 4; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.priorityClassName}'); L scancel "$j"; same "$c" low; }
-t_unknown_model() { out=$(L sbatch $small --gpus=k80:1 --wrap true 2>&1); [[ $? != 0 && $out == *"there is no GPU model k80 here. There are: 1080, "* ]] && ok || no "$out"; }
+t_unknown_model() { out=$(L sbatch $small --gpus=k80:1 --wrap true 2>&1); [[ $? != 0 && $out == *"there is no GPU model k80 here. There are: 1080, "*"Requested operation not supported on this system"* ]] && ok || no "$out"; }
 t_foreign_partition() { out=$(L sbatch $small -p gpu-a100 --wrap true 2>&1); j=$(job <<< "$out"); L scancel "$j"; [[ $out == *"note: ignoring --partition=gpu-a100"* && -n $j ]] && ok || no "$out"; }
+t_foreign_features() { out=$(L sbatch $small -C 'lustre&ib' --prefer=ib --wait --wrap true 2>&1); [[ $? == 0 && $out == *"note: ignoring --constraint=lustre&ib: "*"note: ignoring --prefer=ib: "* ]] && ok || no "$out"; }
 t_messages() { j=$(L sbatch $small --wait --wrap true | job); r=$(L squeue -t all -h -j "$j"); [[ $r == *CD* && $r != *null* ]] && ok || no "$r"; }
 t_time_limit() { j=$(L sbatch --mem=256M -t 1 --wait -o tl.out --wrap 'sleep 400' | job); same "$(state "$j")" TIMEOUT; }
 t_srun_code() { L srun $small bash -c 'exit 9' 2> /dev/null; same $? 9; }
@@ -53,6 +54,8 @@ t_srun_streams() { L srun $small bash -c 'echo out; echo err >&2' > o 2> e; grep
 t_srun_binary() { head -c 30000000 /dev/urandom > bin.in; L srun $small cat < bin.in > bin.out 2> bin.err; cmp -s bin.in bin.out && ok || no "$(ls -l bin.in bin.out; tail -3 bin.err)"; }
 t_srun_interrupt() { ( exec timeout -s INT 25 env --default-signal=INT "$run" srun $small -J interrupt bash -c 'trap "echo INT; exit 3" INT; echo up; for i in {1..200}; do sleep .2; done' > int.out 2> int.err ) ; grep -q up int.out || no "never ran"; sleep 6; [[ -z $(L squeue -h -n interrupt) ]] && ok || no "$(L squeue)"; }
 t_srun_killed() { "$run" srun $small -J killme sleep 300 > /dev/null 2>&1 & p=$!; for i in {1..40}; do [[ -n $(L squeue -h -t R -n killme) ]] && break; sleep 1; done; kill -KILL $p; for i in {1..90}; do [[ -z $(L squeue -h -n killme) ]] && { ok; return; }; sleep 1; done; no "$(L squeue)"; }
+# Ctrl-Z stops srun, but not its job. Afterwards srun still hears that the program has ended. On a cluster of its own with SETTINGS=.inactive_seconds=3600, STOP=460 shows that the messages may be old, too (AuthInfo in slurm.conf)
+t_srun_stopped() { out=$(T=700 L bash -c "srun $small -t 15 -J stopped$$ bash -c 'echo up; sleep 15; echo on; exit 3' 2> /dev/null & until squeue -h -t R -n stopped$$ | grep -q .; do sleep 1; done; sleep 3; kill -STOP \$!; sleep ${STOP:-25}; squeue -h -n stopped$$ -o %T; kill -CONT \$!; wait \$!; echo \$?"); same "$out" $'up\nRUNNING\non\n3'; }
 t_pty() { out=$(TERM=vt220 T=90 script -qec "stty rows 33 cols 99; $run srun $small --pty bash -c 'tty; stty size; echo \$TERM'" /dev/null < /dev/null | tr -d '\r'); [[ $out == *"/dev/pts/"* && $out == *"33 99"* && $out == *vt220* ]] && ok || no "$out"; }
 t_salloc() { out=$(L salloc $small srun hostname 2> sal.err); [[ $out == *-0 ]] && ok || no "$out $(cat sal.err)"; }
 t_salloc_shell() { out=$(printf 'echo "in $SLURM_JOB_ID"; srun echo step; exit 4\n' | L salloc $small bash 2> sals.err); rc=$?; [[ $out == *"in 1"* && $out == *step* && $rc == 4 ]] && ok || no "rc=$rc $out $(cat sals.err)"; }
@@ -62,7 +65,7 @@ t_from_a_job() { L sbatch $small --wait -o in.out --wrap 'squeue -h -j $SLURM_JO
 t_hold_release() { j=$(L sbatch $small -H -o h.out --wrap 'echo x' | job); sleep 4; [[ $(state "$j") == PENDING ]] || no "did not hold"; L scontrol release "$j"; until_state "$j" COMPLETED && ok || no "$(state "$j")"; }
 t_update() { j=$(L sbatch $small -H --wrap true | job); L scontrol update jobid="$j" jobname="new name" timelimit=7; r=$(L scontrol show job "$j"); L scancel "$j"; [[ $r == *"JobName=new name"* && $r == *TimeLimit=00:07:00* ]] && ok || no "$r"; }
 t_requeue() { j=$(L sbatch $small --requeue -o rq.out --open-mode=append --wrap 'echo run $SLURM_RESTART_COUNT; [ $SLURM_RESTART_COUNT = 1 ] || sleep 100' | job); until_state "$j" RUNNING; sleep 2; L scontrol requeue "$j"; until_state "$j" COMPLETED 90; ls > /dev/null; same "$(grep ^run rq.out | tr '\n' '|')" "run 0|run 1|"; }
-t_memory() { j=$(L sbatch --mem=256M -t 5 --wait -o m.out --wrap 'python3 -c "x=bytearray(900000000); print(len(x))"' | job); s=$(state "$j"); r=$(L squeue -t all -h -j "$j"); [[ $s != COMPLETED && $r == *"Out of memory"* ]] && ok || no "$s $r"; }
+t_memory() { j=$(L sbatch --mem=256M -t 5 --wait -o m.out --wrap 'python3 -c "x=bytearray(900000000); print(len(x))"' | job); s=$(state "$j"); r=$(L squeue -t all -h -j "$j"); [[ $s != COMPLETED && $r == *"Out of memory"*" more than its 256M, "* ]] && ok || no "$s $r"; }
 # With --requeue it gets one more run, because it may have been the machine that had no memory left
 t_memory_requeue() { j=$(L sbatch --mem=256M -t 5 --requeue --open-mode=append -o mr.out --wrap 'echo run $SLURM_RESTART_COUNT; python3 -c "x=bytearray(900000000); print(len(x))"' | job); for i in {1..90}; do [[ $(L squeue -t all -h -j "$j") == *"second time"* ]] && break; sleep 1; done; ls > /dev/null; same "$(grep ^run mr.out | tr '\n' '|')" "run 0|run 1|"; }
 # What waits for a job that ran out of memory waits for its second run, too
@@ -95,8 +98,10 @@ t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /de
 t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ $? == 1 && $out == *"--output=/scratch/oo.out: each pod has a /scratch of its own"* ]] && ok || no "$out"; }
-t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
+t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(grep -x /tmp nd.out) ]] && ok || no "$out $(cat nd.out)"; }
 
+t_mpi() { L sbatch $small --wait -n 2 -o mpi.out --wrap 'srun bash -c "echo \$PMIX_RANK" | sort; SLURM_MPI_TYPE=none srun -N1 --external-launcher bash -c "echo [\$PMIX_RANK]"' > /dev/null; same "$(cat mpi.out)" $'0\n1\n[]'; }     # the second is how MPICH's mpirun starts its helpers, with the variable that the manual page names
+t_head_name() { out=$(L srun $small bash -c 'getent hosts $SLURM_SUBMIT_HOST | wc -l' 2> hn.err); same "$out" 1; }
 t_names() { L sbatch $small --wait -N 2 -o n.out --wrap 'getent hosts its-dsmlp-fs05.ucsd.edu | wc -l; for n in $(scontrol show hostnames); do getent hosts $n | wc -l; done; srun -N2 -n2 sh -c "getent hosts $(scontrol show hostnames | tail -1) | wc -l"' > /dev/null; same "$(tr '\n' ' ' < n.out)" "1 1 1 1 1 "; }
 t_time_zone() { L sbatch $small --wait -o z.out --wrap 'date +%Z' > /dev/null; [[ $(cat z.out) == P[SD]T ]] && [[ $(L scontrol show config | grep -c .) -gt 50 ]] && ok || no "$(cat z.out)"; }
 t_no_such_image() { printf '#!/bin/bash\n#SBATCH --container=ghcr.io/ucsd-ets/scipy-ml-notebook:no-such-tag\ntrue\n' > ni.sh; j=$(L sbatch $small ni.sh | job); for i in {1..40}; do r=$(L squeue -h -j "$j"); [[ $r == *no-such-tag* ]] && break; sleep 1; done; L scancel "$j"; [[ $r == *no-such-tag* ]] && ok || no "$r"; }
@@ -130,6 +135,8 @@ t_salloc_tty() { in_salloc st.out 'echo "in <$(tty)> of <$SLURMD_NODENAME>"; sru
 t_salloc_image() { in_salloc si.out 'echo "in <$PARASOL_IMAGE>"; exit' --container="$OTHER_IMAGE"; [[ $(cat si.out) == *"in <$OTHER_IMAGE>"* ]] && ok || no "$(tail -n 5 si.out)"; }
 t_salloc_module() { in_salloc sm.out 'module load python && echo "with <$LOADEDMODULES> $(type -t ml)"; conda activate base && echo "in <$CONDA_DEFAULT_ENV>"; exit' --container="$OTHER_IMAGE"; [[ $(cat sm.out) == *"with <python> function"*"in <base>"* ]] && ok || no "$(tail -n 6 sm.out)"; }
 t_salloc_no_shell() { L salloc $small --no-shell > ns.out 2>&1; j=$(sed -n 's/^salloc: Granted job allocation //p' ns.out); out=$(L srun --jobid="$j" sh -c 'echo "$SLURM_JOB_ID $SLURMD_NODENAME"' 2>> ns.out); L scancel "$j"; [[ -n $j && $out == "$j "*-0 ]] && ok || no "$out $(cat ns.out)"; }
+# The shell itself is no program with MPI, but what is started in it can be one
+t_salloc_mpi() { in_salloc sp.out 'echo "shell <$PMIX_RANK>"; srun bash -c "echo rank \<\$PMIX_RANK\>"; exit'; [[ $(cat sp.out) == *"shell <>"*"rank <0>"* ]] && ok || no "$(tail -n 5 sp.out)"; }
 # Its user hears of the end before it comes, and that a job that runs gets no more time
 t_salloc_time() { T=240 STAY=70 in_salloc tm.out 'scontrol update jobid=$SLURM_JOB_ID timelimit=60' -t 1; [[ $(cat tm.out) == *"cannot get more time"*"Your job ends in "*" seconds, at "* ]] && ok || no "$(tail -n 5 tm.out)"; }
 # The client is killed, as when its connection breaks. It takes the place of the shell that writes its number to the file pid
@@ -165,12 +172,15 @@ t_array_cancelled() {
     [[ -z $left ]] && ok || no "still there: $left"
 }
 
-# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model gpu_sacct
+# With GPUs; only when named: check.sh RUN gpu_one gpu_two gpu_five gpu_two_pods gpu_none gpu_torch gpu_class gpu_hidden gpu_salloc gpu_model gpu_sacct
 # GPU_CLASS=medium takes most of them to that class. There a job gets slices of GPUs, and nvidia-smi -L shows the whole GPU, too
 g="--mem=4G -t 5 ${GPU_CLASS:+-p $GPU_CLASS}"
 count="awk '/MIG/ { n++ } END { print n ? n : NR }'"
 t_gpu_one() { L sbatch $g --wait -o g1.out --gres=gpu:1 --wrap "nvidia-smi -L | $count; echo \$CUDA_VISIBLE_DEVICES; srun -n1 nvidia-smi -L | $count; srun -n1 sh -c 'echo \$CUDA_VISIBLE_DEVICES'" > /dev/null; same "$(tr '\n' ' ' < g1.out)" "1 0 1 0 "; }
-t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap "nvidia-smi -L | $count; srun --gpus-per-task=1 sh -c 'echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3' | sort" > /dev/null; same "$(tr '\n' ' ' < g2.out)" "2 0 0 1 1 "; }
+t_gpu_two() { L sbatch $g --wait -o g2.out -n 2 --gpus-per-task=1 --wrap "nvidia-smi -L | $count; srun --gpus-per-task=1 sh -c 'echo \$SLURM_PROCID \$CUDA_VISIBLE_DEVICES; sleep 3' | sort" > /dev/null; r=$(tr '\n' ' ' < g2.out); [[ $r == "2 0 0 1 1 " || $r =~ ^"2 0 "(MIG-[^ ]+)" 1 "(MIG-[^ ]+)" "$ && ${BASH_REMATCH[1]} != "${BASH_REMATCH[2]}" ]] && ok || no "$r"; }     # UUIDs if both are slices of one GPU
+# Each task computes on another GPU, by what CUDA itself says. The machine of class medium has four GPUs, so with five slices two are always of the same one
+one='import ctypes as t; c = t.CDLL("libcuda.so.1"); d = t.c_int(); x = t.c_void_p(); u = t.create_string_buffer(16); c.cuInit(0); c.cuDeviceGet(t.byref(d), 0); c.cuDeviceGetUuid_v2(u, d); print(c.cuCtxCreate_v2(t.byref(x), 0, d), u.raw.hex())'
+t_gpu_five() { L sbatch $g --wait -o g5.out -n 5 --gpus-per-task=1 --wrap "srun --gpus-per-task=1 python3 -c '$one' | sort -u" > /dev/null; [[ $(grep -c '^0 [0-9a-f]*$' g5.out) == 5 && $(wc -l < g5.out) == 5 ]] && ok || no "$(cat g5.out)"; }
 t_gpu_two_pods() { L sbatch $g --wait -o g3.out -N 2 --gres=gpu:1 --wrap "srun sh -c \"nvidia-smi -L | $count\"; srun nvidia-smi -L | sort -u | $count" > /dev/null; same "$(tr '\n' ' ' < g3.out)" "1 1 2 "; }
 t_gpu_none() { L sbatch $small --wait -o g4.out --wrap 'echo "[$CUDA_VISIBLE_DEVICES]"; ls /dev/nvidia[0-9]* 2>/dev/null | wc -l; scontrol show node $(hostname) | grep -i "^ *Gres="' > /dev/null; cat g4.out; [[ $(cat g4.out) == *"Gres=(null)"* ]] && ok || no "$(cat g4.out)"; }
 t_gpu_torch() { cat > t.py <<'P'

@@ -175,6 +175,64 @@ If such a job has to wait for more than some seconds, the terminal says what for
 It also says when the time of the job is nearly up.
 A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
+.PP
+.B Ctrl-Z
+stops an
+.B srun
+that you have typed in the shell of
+.BR slurm-mio ,
+but not the program in its job.
+Go on with
+.B fg
+or
+.B bg
+within an hour.
+Later Slurm takes
+.B srun
+for gone and ends the job, with the words
+.IR "DUE TO TIME LIMIT" .
+If you stop it again within 20 minutes after
+.BR fg ,
+the hour counts from the first time.
+The job keeps its GPUs all the time, also when the program has ended.
+.PP
+While
+.B srun
+still waits for the job to start, use
+.B bg
+at once.
+If it is still stopped when the job starts, the job ends as
+.IR FAILED ,
+without any output.
+With
+.B salloc
+use
+.BR fg :
+in the background it would end your shell.
+.PP
+.B fg
+shows what the program has written since, and gives its exit status.
+A program that writes much waits for
+.BR fg .
+The last output may be missing if the time of the job has run out before
+.BR fg ,
+or if the program wrote much and ended more than a minute before.
+So let it write what you must not lose to a file of its own.
+.PP
+When you leave the shell while
+.B srun
+is stopped, the job ends.
+After
+.B bg
+it goes on if you leave with
+.BR exit ,
+but not if the terminal is closed or the connection is lost.
+If Slurm itself was lost while
+.B srun
+ran,
+.B squeue
+still shows the job in the next shell.
+Cancel it, or it may keep its GPUs for two more hours.
 .SH GPU RESERVATIONS
 Some sites keep the GPUs of some classes for those who have a reservation.
 If the GPUs that a job asks for need one,
@@ -322,10 +380,26 @@ and
 .I NODE_FAIL
 in
 .BR squeue .
-.SH CHECKPOINTS WITH SUBMITIT
+.SH CHECKPOINTS
+Some programs save their state shortly before the time of the job is up, and put the job back into the queue to go on later.
 A job runs a second time only if it was submitted with
 .BR \-\-requeue .
-So a job of submitit that writes checkpoints needs this, or it fails at its time limit and does not go on:
+Without it Slurm says "Requested operation is presently disabled", and the job does not go on.
+.PP
+PyTorch Lightning needs this in the script of the job:
+.PP
+.in +4n
+.EX
+#SBATCH \-\-requeue
+#SBATCH \-\-signal=SIGUSR1@90
+#SBATCH \-\-open\-mode=append
+srun python train.py
+.EE
+.in
+.PP
+Without the last of the three options each run writes over the output of the one before.
+.PP
+For submitit it is a parameter, and submitit asks for the signal itself:
 .PP
 .in +4n
 .EX
@@ -333,9 +407,9 @@ executor.update_parameters(slurm_additional_parameters={"requeue": True})
 .EE
 .in
 .PP
-Give it at least three minutes of time.
-submitit asks for its signal 90 seconds before the end, and Slurm may send it up to a minute earlier.
-A shorter job gets it at once, and starts again and again until its tries are used up.
+Give such a job at least three minutes of time.
+The signal comes 90 seconds before the end, and Slurm may send it up to a minute earlier.
+A shorter job gets it at once, and with submitit it starts again and again until its tries are used up.
 .SH NEXTFLOW
 Write this into
 .IR nextflow.config :
@@ -416,8 +490,9 @@ In the GPU classes
 and
 .B medium
 a GPU can be a slice of a larger one (NVIDIA calls this MIG).
-A CUDA program uses only one slice, however many the job has, and slices cannot reach each other directly.
-So ask for one GPU there.
+Several slices suit a job that runs several programs with one GPU each.
+But one program is often slower on several slices than on one, because most of them cannot reach each other directly.
+So ask for one GPU there, if you can.
 For a program that uses several GPUs, take a class with whole ones:
 .PP
 .in +4n
@@ -425,6 +500,121 @@ For a program that uses several GPUs, take a class with whole ones:
 sbatch \-p large \-\-gpus=2 train.sh
 .EE
 .in
+.PP
+If you take several slices, some can be of the same GPU, which you do not know before.
+Then
+.B CUDA_VISIBLE_DEVICES
+has their UUIDs in the place of numbers, and some programs need a variable in the script of the job:
+.TP
+.B VLLM_WORKER_MULTIPROC_METHOD=spawn
+for a Python program with vLLM
+("Cannot re\-initialize CUDA in forked subprocess").
+.TP
+.B NCCL_MULTI_RANK_GPU_ENABLE=1
+for
+.B torchrun
+and others that use NCCL, if the job has several pods.
+In a job of one pod it is set already.
+.SH DOES THE PROGRAM USE THE GPU?
+Some programs go on with the CPU if they cannot use the GPU, and some end without having done anything.
+Slurm still says
+.IR COMPLETED .
+So look once while the job runs:
+.PP
+.in +4n
+.EX
+srun \-\-jobid=1234 \-\-overlap nvidia\-smi
+.EE
+.in
+.PP
+If hardly any memory is in use, the program has not found the GPU.
+Memory in use means only that it has found it, not that it computes there.
+.I GPU\-Util
+tells that: 0% each time that you look means that the program does nothing on the GPU.
+A slice shows N/A there, so look at the results of the program.
+.PP
+The GPU of the class or its driver may be too old for the CUDA of the image.
+Then another class or an image with an older CUDA helps.
+.SH MPI
+A program that was built with Open MPI starts with a plain
+.BR srun .
+One that was built with MPICH or MVAPICH needs
+.BR \-\-mpi=pmi2 :
+.PP
+.in +4n
+.EX
+srun \-\-mpi=pmi2 ./program
+.EE
+.in
+.PP
+Without it, version 5 of both stops with an error that has the word
+.IR PMIx .
+.PP
+With the wrong one of the two, or with none and an older MPICH or MVAPICH or Intel MPI, every task can be a program of its own that says it is rank 0 of 1.
+The job still ends as
+.IR COMPLETED .
+So a script from another cluster that has
+.B \-\-mpi=pmi2
+needs a change if you have built the program with Open MPI here, which then says that
+.IR "singletons will be started" :
+take it out, or write
+.BR \-\-mpi=pmix .
+.B ldd ./program
+shows
+.I libmpi.so.40
+if it is Open MPI.
+For Python,
+.B python \-c 'from mpi4py import MPI; print(MPI.Get_library_version())'
+names it.
+.PP
+.B mpirun
+is the way for Intel MPI, and works with the others, too.
+It starts the tasks in the pods of the job by itself, so write no
+.B srun
+before it.
+Version 5 of MPICH and MVAPICH needs a variable before it:
+.PP
+.in +4n
+.EX
+SLURM_MPI_TYPE=none mpirun ./program
+SLURM_MPI_TYPE=none salloc \-N 2 \-n 8 mpirun ./program
+.EE
+.in
+.PP
+Without it, they stop with an error that has the word
+.IR PMIX_NAMESPACE .
+Do not export the variable, or a plain
+.B srun
+starts programs with Open MPI as tasks that are all rank 0 of 1.
+.PP
+With Open MPI write
+.BR "mpirun \-\-bind\-to none" .
+Else it ties the tasks to the first cores of the machine, where those of other pods may be, too, and all of them get very slow.
+.B srun
+does not do that.
+.PP
+.B srun
+treats all that it starts as a program with MPI.
+So use version 5 of MPICH or MVAPICH by hand in the shell of
+.BR salloc ,
+or in one from
+.BR "srun \-\-mpi=none \-\-pty bash" .
+For a shell or a script that submits jobs with MPI, give
+.B srun
+this option, too.
+Else these programs stop with the same error, or crash.
+In a shell that runs already,
+.B \%unset ${!PMIX_*}
+helps.
+.PP
+.B srun \-\-async
+needs
+.BR \-\-mpi=none ,
+and a job that was started with
+.BR \-\-stepmgr .
+A step of a program without MPI starts in half the time with
+.BR \-\-mpi=none ,
+which counts if a script has hundreds of short ones.
 .SH THREADS
 A pod shows all cores of its machine, not only those of the job.
 So that programs do not start a thread for each of them,
@@ -624,6 +814,24 @@ Where the pods have Slurm.
 .B SETTINGS
 Limits and defaults that are to be different, as JSON.
 It is no lock: users can change their own Slurm.
+If a reservation system keeps the GPUs of some classes, name these classes:
+.IP
+.in +4n
+.EX
+SETTINGS='{"galends_classes": ["large", "xlarge"]}'
+.EE
+.in
+.IP
+The list is empty as delivered.
+Then Slurm refuses
+.B \-\-reservation
+("Requested reservation is invalid"), and
+.B squeue
+does not show what the reservation system says of a job.
+And that system does not hear of
+.BR \-\-time :
+on PARASOL it then guarantees each job about an hour, and can stop it after that without a warning in
+.BR squeue .
 .TP
 .B HEAD_COMMAND
 What starts the controller, if it is not in

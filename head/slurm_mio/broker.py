@@ -79,8 +79,9 @@ def last_words(pod):
     # process, so it was still the kernel, unless somebody has deleted the pod: that ends in the same way when the grace period is over
     unsaid = why == "Error" and ended.get("exitCode") == 137 and not pod["metadata"].get("deletionTimestamp")
     if why == "OOMKilled" or unsaid:
-        # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart
-        return f"{OOM}{', probably (exit code 137)' if unsaid else ''}: the job used more than its {pod['spec']['containers'][0]['resources']['limits']['memory']}, or its machine had none left. If it was the job, ask for more with --mem"
+        # Kubernetes says the same when the whole machine ran out, and nothing on the pod tells the two apart. The pod's limit is higher than what the job asked for
+        asked = re.search(r"RealMemory=(\d+)", str(pod["spec"]["containers"][0]["env"]))[1]
+        return f"{OOM}{', probably (exit code 137)' if unsaid else ''}: the job used more than its {asked}M, or its machine had none left. If it was the job, ask for more with --mem"
     message = " ".join((pod["status"].get("message") or ended.get("message") or "").split())[-300:]
     return f"Pod {index_of(pod)} ended: {why}, exit code {ended.get('exitCode', '?')}{message and ': ' + message}"
 
@@ -90,7 +91,7 @@ def marks_of(job):
 
 
 def marks_text(job, gang, serial, bad, features, oom=None):
-    """The Extra field: "rq" is whether it was submitted with --requeue, "user" its own --constraint, "oom" the gang that ran out of memory."""
+    """The Extra field: "rq" is whether it was submitted with --requeue, "user" the features that the user gave with "scontrol update", "oom" the gang that ran out of memory."""
     old = marks_of(job)
     oom = old.get("oom", "") if oom is None else oom
     new = {k: old[k] for k in OURS if old.get(k)}
@@ -591,10 +592,12 @@ class Broker:
         for pod in pods.values():
             for c in pod["status"].get("conditions") or []:
                 if c["type"] == "PodScheduled" and c["status"] == "False":
+                    wants, model = pod["spec"]["containers"][0]["resources"]["limits"].get("nvidia.com/gpu"), (pod["spec"].get("nodeSelector") or {}).get("gputype")
+                    machine = f"no machine with GPU model {model}" if model else f"no machine of class {pod['metadata']['labels'].get('gpu-class', 'small')}"
                     if "Insufficient nvidia.com/gpu" in c.get("message", ""):
-                        wants, kind = pod["spec"]["containers"][0]["resources"]["limits"].get("nvidia.com/gpu"), pod["metadata"]["labels"].get("gpu-class", "small")
-                        return f"Waiting for free GPUs: no machine of class {kind} has {wants} free now", False
-                    return "Waiting for Kubernetes: " + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
+                        return f"Waiting for free GPUs: {machine} has {wants} free now", False
+                    # Kubernetes counts all of its machines here, and nobody could see that it speaks of the job's model
+                    return f"Waiting for Kubernetes: {machine + ' takes this job now. ' if wants else ''}" + re.sub(r"( no new claims.*| preemption: .*)", "", c.get("message", "")), False
             for c in (pod["status"].get("initContainerStatuses") or []) + (pod["status"].get("containerStatuses") or []):
                 state = c["state"].get("waiting") or {}
                 if state.get("reason") not in (None, "PodInitializing", "ContainerCreating"):
