@@ -814,7 +814,12 @@ Where the pods have Slurm.
 .B SETTINGS
 Limits and defaults that are to be different, as JSON.
 It is no lock: users can change their own Slurm.
-If a reservation system keeps the GPUs of some classes, name these classes:
+If a reservation system keeps the GPUs of other classes than
+.BR medium ,
+.B large
+and
+.BR xlarge ,
+name all of its classes:
 .IP
 .in +4n
 .EX
@@ -822,8 +827,10 @@ SETTINGS='{"galends_classes": ["large", "xlarge"]}'
 .EE
 .in
 .IP
-The list is empty as delivered.
-Then Slurm refuses
+If there is no such system, write an empty list,
+.BR [] ,
+or jobs with GPUs of these three classes wait for ever.
+With an empty list, Slurm refuses
 .B \-\-reservation
 ("Requested reservation is invalid"), and
 .B squeue
