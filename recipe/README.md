@@ -3,7 +3,7 @@
 | File | What it is |
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
-| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
+| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
 | `patches/` | seven small changes to Slurm |

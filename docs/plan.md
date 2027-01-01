@@ -768,8 +768,8 @@ From a check of 21 December with Guaranteed pods, without GPUs
   one. Cured: `slurm-mio --reset`.
 - A typed `srun --jobid=N` that goes into a running batch job waits for ever if that job's
   pod dies, because a batch job has a step manager. Only a change in Slurm could cure it.
-- A job that got its number less than 10 ms before `slurmctld` was killed is lost: it was
-  not saved yet. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
+- A job that got its number some milliseconds before `slurmctld` was killed is lost: it was
+  not saved yet. It takes longer the more jobs `slurmctld` remembers; with 400 it was once more than 10 ms. Then `sbatch` has named a job that is not there, and an `srun` waits for ever.
 - The same for a step of a `salloc` that ended in such a moment: the next `srun` there says
   only "queued" and waits for ever. `srun --overlap` works, and so does a new `salloc`.
 - The check of `--output` only compares names. It does not see a link that leads to `/tmp`,
