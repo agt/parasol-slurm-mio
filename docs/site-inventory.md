@@ -1,6 +1,6 @@
 # What is PARASOL's own here, and what it stands for elsewhere
 
-Status on 2027-01-01, at commit `428a5ad` with [pull request 43](https://github.com/agt/parasol-slurm-mio/pull/43), which takes out the priorities. This is an inventory and no plan: it says what in this repository belongs to PARASOL, where it is,
+Status on 2027-01-01, at commit `ffecee6`. This is an inventory and no plan: it says what in this repository belongs to PARASOL, where it is,
 and which general function of a shared cluster it fills. Nothing here is to be built. One suggestion for later is in [its own section](#a-suggestion-for-later-one-description-of-the-site).
 
 An earlier look at the same question is the plan `docs/site-split.md` of 23 December, in [pull request 10](https://github.com/agt/parasol-slurm-mio/pull/10),
