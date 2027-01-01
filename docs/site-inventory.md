@@ -1,6 +1,6 @@
 # What is PARASOL's own here, and what it stands for elsewhere
 
-Status on 2027-01-01, at commit `428a5ad`. This is an inventory and no plan: it says what in this repository belongs to PARASOL, where it is,
+Status on 2027-01-01, at commit `428a5ad` with [pull request 43](https://github.com/agt/parasol-slurm-mio/pull/43), which takes out the priorities. This is an inventory and no plan: it says what in this repository belongs to PARASOL, where it is,
 and which general function of a shared cluster it fills. Nothing here is to be built.
 
 An earlier look at the same question is the plan `docs/site-split.md` of 23 December, in [pull request 10](https://github.com/agt/parasol-slurm-mio/pull/10),
@@ -12,8 +12,8 @@ which was closed and never merged. What has changed since is [at the end](#what-
   identity, the GPU class and the tools for the start of the pod. Our code asks for little and relies on much.
 - One label, `dsmlp/course`, stands for three things that other clusters mostly keep apart: the shared storage, the groups of the
   user, and who pays. So "workspace" has no single counterpart elsewhere.
-- Limits, defaults, GPU names and images are settings already. What the pods look like, how the login node finds the workspace, and
-  the two values of `--qos` are in the code.
+- Limits, defaults, GPU names and images are settings already. What the pods look like, and how the login node finds the workspace,
+  are in the code.
 - The core is not PARASOL's: a Slurm for each user, the broker and its gangs, the patches, the steps and the records of jobs.
 
 ## How firmly each part is bound
@@ -42,7 +42,7 @@ which was closed and never merged. What has changed since is [at the end](#what-
 | [11](#11-how-a-pod-gets-its-gpus) | NVIDIA, slices (MIG), `NVIDIA_VISIBLE_DEVICES=void` | How devices reach a container, and are kept from others | Code, platform |
 | [12](#12-gpu-reservations-galends) | Galends | Advance reservations, leases and preemption: admission of jobs | Setting, code, platform |
 | [13](#13-who-pays) | The workspace as `galends/usage-group` | Accounts and allocations | Code |
-| [14](#14-priorities) | `normal` and `low` | Quality of service (QOS) | Code, manifest, platform |
+| [14](#14-priorities) | The PriorityClass `normal` | Quality of service (QOS) | Code, manifest, platform |
 | [15](#15-limits-and-defaults) | The values of `launch.sh` | Limits and defaults for jobs | Setting |
 | [16](#16-quotas) | ResourceQuota, and a GPU quota that only the webhook knows | Limits for each user or group, enforced by the cluster | Code, platform |
 | [17](#17-special-machines) | `dsmlp/unique-node` | Preference among machines | Code, manifest |
@@ -260,15 +260,15 @@ Much of what the broker does for it is of use without it as well: a gang that is
 
 ### 14. Priorities
 
-**On PARASOL.** There are the Kubernetes PriorityClasses `normal` and `low`. Users choose with `--qos`, or with `#SBATCH --priority=low`, which was the word of `launch.sh`.
+**On PARASOL.** All pods have the Kubernetes PriorityClass `normal`. Users have no choice. The two levels of `launch.sh`, `normal` and `low`, no longer matter since there are
+GPU reservations, and `--qos=low` and `--priority=low` are ignored without a word.
 
-**In general.** Quality of service: levels that differ in who starts first and who has to go. Slurm's `--qos` fits well. Only the names, and that there are two, are the site's.
+**In general.** Quality of service: levels that differ in who starts first and who has to go. In Slurm that is `--qos`. Here Galends (area 12) decides who has to go. Only the name of the PriorityClass is the site's.
 
 | Where | What |
 |---|---|
-| `head/slurm_mio/job_submit.lua` | The two names. Another `--qos` is left to Slurm |
-| `head/slurm_mio/pods.py`, `client/head.json`, `client/slurm-mio-survey` | `priorityClassName`, with `normal` as the default |
-| `head/slurm_mio/records.py`, `recipe/sacct/plugin.c` | The same two with their numbers, for `sacct`. The second is compiled into Slurm's tree |
+| `head/slurm_mio/pods.py`, `client/head.json`, `client/slurm-mio-survey` | `priorityClassName`, which is always `normal`. A cluster without a PriorityClass of this name refuses the pods |
+| `head/slurm_mio/records.py`, `recipe/sacct/plugin.c` | The one QOS `normal`, which `sacct` shows for all jobs. It has nothing to do with the PriorityClass |
 
 ### 15. Limits and defaults
 
@@ -355,7 +355,6 @@ The numbers of threads in `job/task-prolog.sh` are general: a pod shows all core
 | `client/head.json` | `initenv-createhomedir.sh` is the third word of the shell's command, because `kubesh` looks for it there. The same command sets the environment for SSH, because `launch.sh -H` takes it from the first process |
 | `job/task-prolog.sh` | `IMPORT_TINI_ENV`, which comes from `launch.sh -H`, is taken out |
 | `client/slurm-mio` | The hint `workspace --list` |
-| `head/slurm_mio/job_submit.lua` | `--priority=low`, the word of `launch.sh` |
 | `test/test_settings.py` | `SameAsLaunchSh` and `test_where_others_look_for_initenv` |
 
 ### 22. Names, words and packages
@@ -397,7 +396,7 @@ These are not PARASOL's, but another cluster may not have them:
 
 ## What has changed since 23 December
 
-The plan in pull request 10 was written before any of this had run on PARASOL. It named the labels, the start command, the GPU names, the priorities, the data directory, the webhook's words and the time zone. All of them are still there.
+The plan in pull request 10 was written before any of this had run on PARASOL. It named the labels, the start command, the GPU names, the priorities, the data directory, the webhook's words and the time zone. All of them are still there, but for the choice between two priorities.
 
 **Less is bound now**
 
@@ -406,12 +405,12 @@ The plan in pull request 10 was written before any of this had run on PARASOL. I
 - `module` was made with a place for the site's own lists from the start.
 - What Galends says is turned into our words in one place, `galends.py`. Some texts about reservations are still in `broker.py`.
 - The quota of the namespace is handled as plain Kubernetes.
+- Users no longer choose between two priorities. One name of a PriorityClass is left.
 
 **More is bound now**
 
 - The head's manifest names the webhook's volumes, and the head is a bare pod for the same reason.
 - `galends_classes` has three classes as delivered. It was empty. A site without Galends has to empty it, or jobs of these classes wait for ever.
-- `normal` and `low` are also in `records.py` and in the plugin for `sacct`, which is compiled.
 - The shell's command follows `kubesh` and `launch.sh -H`.
 - `one_name` repairs what PARASOL's machines and `initenv` do together.
 
