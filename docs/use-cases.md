@@ -66,7 +66,8 @@ an hour.
    the manual page. So is this: a job that a step of plain `srun` has submitted gets the variables of that step, and there a program with Open MPI crashes if neither `srun` nor
    `mpirun` starts it (1 of 1).
 7. **Ctrl-Z for more than an hour loses the job**, after 80 to 120 minutes, and so does an `srun` that is still stopped when its job starts (5 of 5: `FAILED` after ten seconds). Slurm
-   cannot tell a stopped `srun` from one that is gone. The job of one that is really gone, with the pod of the head, keeps its GPUs for as long. The manual page says all this.
+   cannot tell a stopped `srun` from one that is gone. The job of one that is really gone, with the pod of the head, keeps its GPUs for as long. Both were tried once: Slurm ended both jobs
+   after 118 minutes, and the pod of the stopped one stayed 5 minutes more (t150/1008, 1009). The manual page says all this, but for the 5 minutes.
 8. **After Ctrl-Z the end of the output can be missing** without a message, if the program wrote more than about half a megabyte and ended more than a minute before `fg`: 5 of 5
    with 1.3 MB. `main` does the same. The manual page says so.
 9. **Small things.** They were not looked into, unless it says so:
