@@ -20,7 +20,7 @@ end
 
 local function refuse(...)
     slurm.log_user(...)
-    return slurm.ERROR
+    return slurm.ESLURM_NOT_SUPPORTED           -- the last line is then "Requested operation not supported on this system". slurm.ERROR is an "Unspecified error"
 end
 
 -- A partition here is a GPU class. Names from other clusters are common in job
@@ -103,6 +103,15 @@ function slurm_job_submit(job, partitions, uid)
     if job.partition then marks.class = gpu_class(job.partition) end
     job.partition = "batch"
 
+    -- Names of machines' features come from other clusters, too. The only feature here is the broker's own, the name of the gang
+    for _, o in ipairs{{"--constraint", "features"}, {"--prefer", "prefer"}, {"--batch", "batch_features"}} do
+        local typed = job[o[2]]
+        if typed and typed ~= "" then
+            slurm.log_user("note: ignoring %s=%s: PARASOL's machines have no features. To choose a GPU: -p CLASS or --gpus=MODEL:N", o[1], typed)
+            job[o[2]] = ""
+        end
+    end
+
     -- The image of the job. For Slurm this option is a directory for runc, which PARASOL has not
     if job.container and job.container ~= "" then
         if not job.container:match("^[%w%._/:@+-]+$") then return refuse("cannot read --container=%s", job.container) end
@@ -115,6 +124,10 @@ function slurm_job_submit(job, partitions, uid)
 
     -- --oversubscribe, if no --exclusive came after it. Slurm keeps it, but does not show it to the broker
     if job.shared == 1 then marks.share = 1 end
+    -- Elsewhere --exclusive gives a job all CPUs of a machine. Without -c, pn_min_cpus is not set. No number in the note: Slurm counts --ntasks-per-gpu only after this
+    if job.shared == 0 and job.pn_min_cpus == slurm.NO_VAL16 and (job.min_cpus == 1 or job.min_cpus == job.min_nodes) then
+        slurm.log_user("note: --exclusive does not give you a whole machine: a pod has only this job in any case, and is as large as -c, -n and --mem say")
+    end
 
     -- --signal, or SBATCH_SIGNAL and the like. The broker sends it when a pod is about to end, and Slurm does not show it. Without our patch 0006 these fields are nil.
     -- Slurm gives numbers with a point (10.0)
@@ -232,7 +245,7 @@ function slurm_job_modify(job, record, partitions, uid)
         if not asked then return refuse(RESERVATION, job.reservation) end
         if record.partition ~= "batch" then return refuse("this job has its pods already, and they stay under the reservation that they have") end
         local extra = (" " .. (record.extra or "")):gsub(" resv=%S+", ""):sub(2)
-        -- Before the rest: the last mark is the user's --constraint, which may have spaces
+        -- Before the rest: the last mark has the features that the user gave with "scontrol update", and may have spaces
         job.extra = "resv=" .. asked .. (extra ~= "" and " " .. extra or "")
         job.reservation = ""
     end

@@ -36,11 +36,18 @@ SLURM_HEAD=$(sed -n 's/^SlurmctldHost=.*(\(.*\))$/\1/p' "$SLURM_CONF")
 # The GPUs that Kubernetes gave to this pod. Without AutoDetect=off slurmd finds all of the machine's, also in a pod that has none.
 echo "AutoDetect=off" > /tmp/slurm/conf/gres.conf
 if (( SLURM_MIO_GPUS > 0 )); then
-    for device in /dev/nvidia[0-9]*; do
-        [[ -c $device ]] && echo "Name=gpu ${SLURM_MIO_GPU_TYPE:+Type=$SLURM_MIO_GPU_TYPE }File=$device"
-    done >> /tmp/slurm/conf/gres.conf
-    found=$(grep -c '^Name=gpu' /tmp/slurm/conf/gres.conf)
-    (( found == SLURM_MIO_GPUS )) || log "asked for $SLURM_MIO_GPUS GPUs, and the pod shows $found: $(ls /dev/nvidia* 2>&1 | tr '\n' ' ')"
+    gpus=()
+    for device in /dev/nvidia[0-9]*; do [[ -c $device ]] && gpus+=("File=$device"); done
+    # Slices of one GPU (MIG) share its file, which Slurm takes only once. Then each slice is known by its UUID, which Slurm puts into CUDA_VISIBLE_DEVICES. The two files
+    # are there because Slurm wants some; it does not use them. Only then: with a UUID PyTorch starts CUDA when it counts the GPUs, and programs that fork after it fail, such as some with vLLM
+    if (( ${#gpus[@]} < SLURM_MIO_GPUS )); then
+        mapfile -t slices < <(timeout 30 nvidia-smi -L 2>/dev/null | sed -n 's|.*UUID: \(MIG-[^)]*\)).*|MultipleFiles=/dev/nvidiactl,/dev/nvidia-uvm Flags=env_uuid UUID=\1|p')
+        # Without the variable NCCL refuses to join slices of one GPU, and with it torchrun and the like. The job gets it through pod.env, below.
+        # In a batch job of several pods the steps have only what the first pod says, so there the script has to set it. Not in every pod: then NCCL no longer says that two ranks took the same GPU by mistake
+        (( ${#slices[@]} )) && gpus=("${slices[@]}") && export NCCL_MULTI_RANK_GPU_ENABLE=1
+    fi
+    (( ${#gpus[@]} )) && printf "Name=gpu ${SLURM_MIO_GPU_TYPE:+Type=$SLURM_MIO_GPU_TYPE }%s\n" "${gpus[@]}" >> /tmp/slurm/conf/gres.conf
+    (( ${#gpus[@]} == SLURM_MIO_GPUS )) || log "asked for $SLURM_MIO_GPUS GPUs, and the pod shows ${#gpus[@]}: $(ls /dev/nvidia* 2>&1 | tr '\n' ' ')"
 fi
 
 # The addresses of the gang's nodes; task-prolog.sh adds the others'. DNS may lag, and one name that does not resolve blocks the whole job.

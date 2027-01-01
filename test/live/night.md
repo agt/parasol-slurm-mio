@@ -10,7 +10,7 @@ Nothing here has been tried with a second user yet (`docs/plan.md`), so it begin
 - **Test accounts** that are used for nothing else, with the rights and the quota of a student, in one course. `night.sh stop` cancels all jobs of these accounts. Never put a student's account on the list.
 - You can run commands as each of them, such as with a key for `ssh` that is there for these accounts (`AS` in `night.conf`).
 - `slurm-mio` from a release on the login node, with `galends_classes` as it will be, and with `job_limit.pods` of 4 for the gangs of several pods:
-  `SETTINGS='{"galends_classes": ["xlarge"], "job_limit": {"pods": 4}}'` in `site.conf`. Without that set `GANG_PODS=1`.
+  `SETTINGS='{"galends_classes": ["large", "xlarge"], "job_limit": {"pods": 4}}'` in `site.conf`. Without that set `GANG_PODS=1`.
 - For `watch.py` over all users somebody who may list pods and Jobs in all namespaces.
 - A time that is agreed on. With 50 users this fills the GPUs for about an hour, and students get less. Leases count against the group of the course.
 

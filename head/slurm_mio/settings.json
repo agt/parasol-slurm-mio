@@ -15,7 +15,7 @@
     "user_limit": {"pods": 40, "cpus": 512, "memory_mb": 2097152, "gpus": 16},
     "overhead_mb": 100,
     "waiting_deadline_seconds": 1209600,
-    "inactive_seconds": 300,
+    "inactive_seconds": 3600,
     "idle_seconds": 1800,
     "notice_seconds": 30,
     "partial_wait_seconds": 600,
@@ -23,5 +23,5 @@
     "image_wait_seconds": 300,
     "deadline_margin_seconds": 120,
     "labels": {},
-    "job_env": {"TZ": "PST8PDT", "XDG_CACHE_HOME": "/tmp/xdg-cache"}
+    "job_env": {"TZ": "PST8PDT", "XDG_CACHE_HOME": "/tmp/xdg-cache", "OMPI_MCA_coll_ucc_enable": "0"}
 }

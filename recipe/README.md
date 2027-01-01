@@ -3,11 +3,11 @@
 | File | What it is |
 |---|---|
 | `build-slurm.sh` | fetches, checks, patches and builds; everything else here only serves it |
-| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker. Built, but not yet run in a head pod |
+| `Dockerfile.head` | the image of slurm-mio: Slurm, `kubectl`, python3 and the broker |
 | `client.sh` | packs `client/` for the login node, with the name of the image in it |
 | `build-client.sh` | makes a Debian package and a zip file of that |
-| `patches/` | four small changes to slurmctld and its Lua plugin |
-| `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, and `seff` |
+| `patches/` | five small changes to Slurm |
+| `sacct/` | the plugin with which Slurm's `sacct` reads the file of jobs that the head writes, `seff`, and what `sacctmgr` and `sreport` say |
 | `libjwt-base64.h` | replaces one file of libjwt that has a licence which does not go with Slurm's |
 
 ## Build
@@ -81,7 +81,7 @@ makes `slurm-mio-client-26.11.1.deb` and `slurm-mio-client-26.11.1.zip` in a sec
 - What a site changes, such as `SETTINGS`, belongs in `site.conf` beside `client.conf`. An upgrade replaces `client.conf` without a question.
   Else dpkg would keep an old one, and with it the image of an old build. `site.conf` stays, also when the package is removed.
 
-## Changes to slurmctld
+## Changes to Slurm
 
 A crash of slurmctld must lose nothing that a user has been told. So it is built with `SAVE_MAX_WAIT=0`, which the source allows: it writes a change of
 its state at once, and not after up to 5 s. The patches do the rest:
@@ -92,7 +92,11 @@ its state at once, and not after up to 5 s. The patches do the rest:
 - `0006` `job_submit.lua` can read the signal of `--signal`, `SBATCH_SIGNAL` and the like. Stock: Slurm shows it nowhere, and the broker, which sends it when Kubernetes ends a pod,
   has to look for it in the command line and the script. There it misses what came from the environment.
 
-They change only slurmctld and a plugin that it alone loads, and nothing in the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
+They change only slurmctld and a plugin that it alone loads. Another one goes with `MpiDefault=pmix`, which `slurm.conf` has so that plain `srun` starts a program with Open MPI:
+
+- `0007` `srun --container=IMAGE` with PMIx. Stock: each one ends with "launch failed: Unspecified error", with MPI in the program or without. There is no `oci.conf` here, and `mpi/pmix` takes for granted that there is one.
+
+None changes the protocol. The numbers 0001 and 0003 are gone: the first is `SAVE_MAX_WAIT` now, and the second was for the
 backfill scheduler, which is not used here. It does not save a start at once, so a job would run twice after a crash. Do not turn it on without that patch.
 
 ## Licences
@@ -120,6 +124,7 @@ This is a reading by an engineer, not legal advice.
 2. The patches go on with `--fuzz=0`. If one stops, look at the place by hand. Ask each time whether they are still needed:
    `grep -n SAVE_MAX_WAIT src/slurmctld/state_save.c`; is there a `schedule_job_save()` after a cancel (`_slurm_rpc_kill_job`,
    `_slurm_rpc_kill_jobs` in `proc_req.c`)? Is there a `warn_signal` in `src/plugins/job_submit/lua/job_submit_lua.c`?
+   For `0007`: `test/live/check.sh DIR/run srun_other_image`.
 3. The change log: anything about dynamic nodes, stepmgr, requeue, state. In 27.05 every job is to get a step manager by default. Then a typed srun
    whose pod dies waits for ever again, unless it is switched off for those: `test/live/check.sh DIR/run srun_memory salloc_memory` shows it.
 4. A head that already runs keeps its image, and so do the pods of its jobs. The new version comes with the next head. It may still have jobs whose pods run

@@ -67,6 +67,18 @@ class Config(unittest.TestCase):
         """Slurm looks for the first time after this many seconds. With 10, sacct had no MaxRSS for a step of 8."""
         self.assertIn("JobAcctGatherFrequency=2\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
+    def test_a_stopped_srun_reads_its_messages_later(self):
+        """After fg, which may come days after Ctrl-Z. Slurm refuses a message that is older than 60 s if nothing else is said, and then srun waits for ever for the end of a program that has ended."""
+        self.assertRegex(conf.slurm_conf(self.CLUSTER, settings.load()), r"(?m)^AuthInfo=ttl=604800$")
+
+    def test_plain_srun_of_a_program_with_mpi(self):
+        """Without a default each task was a program of its own."""
+        self.assertIn("MpiDefault=pmix\n", conf.slurm_conf(self.CLUSTER, settings.load()))
+
+    def test_two_pods_of_a_job_on_one_machine(self):
+        """UCC takes them for one, and then programs with Open MPI hang."""
+        self.assertEqual(settings.load()["job_env"]["OMPI_MCA_coll_ucc_enable"], "0")
+
     def test_job_pods_find_the_head_by_its_service(self):
         self.assertIn("SlurmctldHost=c-head(svc-c.u.svc.cluster.local)\n", conf.slurm_conf(self.CLUSTER, settings.load()))
 
@@ -146,6 +158,14 @@ class Manifest(unittest.TestCase):
     def test_the_head_is_told_the_name_of_its_service(self):
         for cluster in self.clusters():
             self.assertEqual([self.env("slurmctld", cluster)["SLURM_MIO_SERVICE"]], self.services(cluster))
+
+    def test_jobs_find_the_head_by_the_name_of_its_pod(self):
+        """The mpirun of MPICH tells its helpers that name, when it is started with "salloc -N 2 mpirun"."""
+        for cluster in self.clusters():
+            head_pod = next(i for i in self.items(cluster) if i["kind"] == "Pod")
+            service = next(i for i in self.items(cluster) if i["kind"] == "Service" and i["metadata"]["name"] == head_pod["spec"]["hostname"])
+            self.assertLessEqual(service["spec"]["selector"].items(), head_pod["metadata"]["labels"].items())
+            self.assertEqual((service["spec"]["clusterIP"], service["spec"]["publishNotReadyAddresses"]), ("None", True))
 
     def test_the_two_containers_meet_in_one_directory(self):
         """slurmctld says there who the user is, and leaves slurm.conf there. Without it no command in the shell works."""

@@ -124,7 +124,7 @@ P
     (( wrong == 0 )) && echo "ok      srun: $COUNT, and slurmctld lost $lost times" || no "srun: $wrong of $COUNT wrong"
 }
 
-# An srun is gone, because this side or its stream is gone, or with the pod of the head: so is its job, soon, or it would hold a GPU until its time is up
+# An srun is gone, because this side or its stream is gone, or with the pod of the head: so is its job, soon with the limit of cluster.sh, or it would hold a GPU until its time is up
 f_gone() {
     local p start how
     for how in side stream pod; do

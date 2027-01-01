@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (397), a minute
+test/run.sh                                                             # all unit tests (412), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records test_watch  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -44,7 +44,7 @@ slurm-mio-runtime/client/slurm-mio                     # then, on dsmlp-login, i
 It copies `client/`, `head/` and `job/` to DIR, and builds Slurm there in a pod of Ubuntu 20.04 if there is none. `DIR/data` takes the
 place of `~/private/.slurm-mio`. The cluster has a name of its own, made from the workspace and DIR, and its gangs begin with that name:
 two heads with the same name but other data would delete each other's pods. `ONLY_WORKSPACE` in its `client.conf` refuses other
-workspaces, whose pods would not see DIR. After a change call it again, then `slurm-mio --stop`. It has not been run on the cluster yet.
+workspaces, whose pods would not see DIR. After a change call it again, then `slurm-mio --stop`. After one in `recipe/` call it with `--build`, or the old Slurm stays. It has not been run on the cluster yet.
 
 The live checks run only on a real cluster: from a pod in the user's namespace, or from any machine that shows the
 workspace at the same path as the pods, with `kubectl` and `jq`, with a built Slurm in `SLURM_TREE`, and with `COURSE` set
@@ -116,7 +116,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    For a GPU class in `galends_classes` the gang is made asleep (`suspend: true`), and the controller of the GPU reservation system
    wakes it when a booking or a lease covers all its pods (`galends.py`; `docs/SLURM-INTEGRATION.md` in the repository
    `gpu-reservation-controller` is the other side). `--reservation` says which: `res-42`, `on-demand`, which is also the default, or
-   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens.
+   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens; that controller then treats each pod alone, as on demand for an hour.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,
@@ -192,18 +192,22 @@ found is fixed together with the test that shows it.
   the image's `BASH_ENV` has several. `initenv-createhomedir.sh` stays the third word, where `kubesh` looks for it.
 - **Files are written whole or not at all**: a new file, then a rename (`conf.write`).
 - `slurmctld` and the shell use the pod's host name (`local_conf`). All other pods reach the head by the Service, an
-  ordinary one with an address of its own; a headless one was slower when a head was replaced. A waiting srun is called
+  ordinary one with an address of its own; a headless one was slower when a head was replaced. The headless `CLUSTER-head` only makes the
+  name of its pod known, which MPICH's `mpirun` gives to its helpers. A waiting srun is called
   back by slurmctld, so pods must reach each other directly, and under their own addresses.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
-  GPUs until its time is up.
+  GPUs until its time is up. It cannot tell one that Ctrl-Z has stopped from one that is gone, so it is an hour
+  (`inactive_seconds`), and the manual page says so. After `fg` a stopped srun reads what came meanwhile, so `AuthInfo` lets messages be old.
 - **Only batch jobs have a step manager** (`job_submit.lua`; not `enable_stepmgr` in `slurm.conf`, which gives one to every
   job). If a job has one, `slurmctld` tells nobody else that a pod is lost. If that is the pod of the step manager itself, a
   typed srun or salloc would wait for ever, and it is enough that its program takes too much memory. Without one the command
   comes back as soon as its node is down. So when Kubernetes ends a pod and there is time, the broker does not set the node
   down but cancels the job (`notice`): then the last words of the program still come, and its status.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
-  twice. `SAVE_MAX_WAIT=0` and two of the four patches in `recipe/patches/` make slurmctld save at once, so that a crash
-  loses nothing; `0004` changes the reason shown for a job that waits for pods, and `0006` lets `job_submit.lua` see `--signal`.
+  twice. `SAVE_MAX_WAIT=0` and two of the patches in `recipe/patches/` make slurmctld save at once, so that a crash
+  loses nothing; `0004` changes the reason shown for a job that waits for pods, `0006` lets `job_submit.lua` see `--signal`,
+  and `0007` is for `MpiDefault=pmix`: without it a typed `srun --container` fails. What else the default breaks is under MPI on
+  the manual page: version 5 of MPICH and MVAPICH, `--async`, and programs with MPI in a job that a step has submitted. None of it is silent, so there is no patch for it.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
   `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in
@@ -269,6 +273,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
   repository; when a policy changes there, it has to change here. But a job may run for any time: the longest times of `launch.sh`
   were left out on purpose, because the reservation system decides that. `job_limit.pods` is 1 until jobs of several pods
   (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
+  `job_env` goes into each job pod. `OMPI_MCA_coll_ucc_enable=0` there keeps Open MPI from using UCC, which takes two pods on one machine
+  for one. To turn off only its shared memory was not enough: when two programs had the same process number, it still hung.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.
   `SLURM_MIO_SETTINGS` names another file; the live checks make one with jq.
 - An upgrade of the Debian package replaces `client.conf`, so that `HEAD_IMAGE` is always that of the same build. So it is no conffile, and what a site
@@ -292,7 +298,7 @@ There are no modules: `module load NAME` looks whether the image has what the na
 - `test_prolog.py` runs `job/task-prolog.sh` with an environment and a pod's variables, and looks at what the job gets.
 - `test_modules.py` runs scripts with `job/modules` as slurmd starts them, with a directory in the place of `/tmp/slurm` and images that are lists of facts.
 - `test_survey.py` runs `client/slurm-mio-survey` with the kubectl of `test_client.py`. An image is a directory with programs there.
-- `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack.
+- `test_steps.py` runs `job/common.sh` with processes that are named like those of Slurm, and without the tools that some images lack. It also runs the lines of `node-entry.sh` that tell Slurm which GPUs the pod has.
 - `test_head.py` tests what the controller's container does besides the broker: its files, what stops it, and its end.
 - `test_records.py` tests the record of the jobs, with tables that stand in the file, and what a pod says of its use. `test_sacct.py` is skipped without a `SLURM_TREE` that has our `sacct`.
 - `test_watch.py` tests `test/live/watch.py`, with lists of pods and Jobs that stand in the file.

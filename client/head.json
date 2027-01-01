@@ -314,6 +314,30 @@
           }
         }
       }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "@CLUSTER@-head",
+        "namespace": "@NAMESPACE@",
+        "labels": {
+          "slurm-mio/cluster": "@CLUSTER@"
+        }
+      },
+      "spec": {
+        "clusterIP": "None",
+        "selector": {
+          "slurm-mio/cluster": "@CLUSTER@",
+          "slurm-mio/role": "head"
+        },
+        "publishNotReadyAddresses": true,
+        "ports": [
+          {
+            "port": 6817
+          }
+        ]
+      }
     }
   ]
 }
