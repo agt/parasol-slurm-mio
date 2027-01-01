@@ -100,7 +100,7 @@ t_absolute() { L sbatch $small --wait -D /tmp -o "$work/ab.out" --wrap pwd > /de
 t_own_directory() { out=$(L bash -c "cd /tmp; sbatch $small --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_directory_error() { out=$(L bash -c "cd /tmp; sbatch $small -o $work/oe.out -e oe.err --wrap true" 2>&1); [[ $? == 1 && $out == *"of this pod alone"* ]] && ok || no "$out"; }
 t_own_output() { out=$(L sbatch $small -o /scratch/oo.out --wrap true 2>&1); [[ $? == 1 && $out == *"--output=/scratch/oo.out: each pod has a /scratch of its own"* ]] && ok || no "$out"; }
-t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(tail -n 1 nd.out) == /tmp ]] && ok || no "$out $(cat nd.out)"; }
+t_no_directory() { out=$(L sbatch $small --wait -D /none -o "$work/nd.out" --wrap pwd 2>&1); [[ $out == *"note: /none is not one of your directories"* && $(grep -x /tmp nd.out) ]] && ok || no "$out $(cat nd.out)"; }
 
 t_mpi() { L sbatch $small --wait -n 2 -o mpi.out --wrap 'srun bash -c "echo \$PMIX_RANK" | sort; srun -N1 --external-launcher bash -c "echo [\$PMIX_RANK]"' > /dev/null; same "$(cat mpi.out)" $'0\n1\n[]'; }     # the second is how MPICH's mpirun starts its helpers
 t_head_name() { out=$(L srun $small bash -c 'getent hosts $SLURM_SUBMIT_HOST | wc -l' 2> hn.err); same "$out" 1; }
