@@ -52,7 +52,21 @@ class Config(unittest.TestCase):
     def test_each_gpu_model_has_a_template(self):
         text = conf.slurm_conf(self.CLUSTER, settings.load())
         for kind in settings.load()["gpu_types"]:
-            self.assertRegex(text, rf"(?m)^NodeName=template-{kind}-1 .*Gres=gpu:{kind}:8 State=FUTURE$")
+            self.assertRegex(text, rf"(?m)^NodeName=template-{kind}-\[1-8\] .*Gres=gpu:{kind}:8 State=FUTURE$")
+
+    def test_a_job_may_have_as_many_pods_as_there_are_templates(self):
+        """sbatch refuses a job with more nodes than the partition has, before the broker can say why."""
+        for pods, nodes in ((1, "template-any-1"), (8, "template-any-[1-8]")):
+            ours = settings.load()
+            text = conf.slurm_conf(self.CLUSTER, {**ours, "job_limit": {**ours["job_limit"], "pods": pods}})
+            self.assertIn(f"NodeName={nodes} ", text)
+
+    def test_what_needs_a_reservation(self):
+        """A name that is no class would be ignored without a word, and the jobs would run without a reservation."""
+        ours = settings.load()
+        self.assertEqual(ours["galends_classes"], ["medium", "large", "xlarge"])
+        self.assertLessEqual(set(ours["galends_classes"]), set(ours["gpu_classes"]))
+        self.assertNotIn(ours["default_gpu_class"], ours["galends_classes"])
 
     def test_not_every_job_gets_a_step_manager(self):
         """job_submit.lua gives it to batch jobs only. That needs Contain."""

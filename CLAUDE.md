@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (412), a minute
+test/run.sh                                                             # all unit tests (414), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records test_watch  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -116,7 +116,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    For a GPU class in `galends_classes` the gang is made asleep (`suspend: true`), and the controller of the GPU reservation system
    wakes it when a booking or a lease covers all its pods (`galends.py`; `docs/SLURM-INTEGRATION.md` in the repository
    `gpu-reservation-controller` is the other side). `--reservation` says which: `res-42`, `on-demand`, which is also the default, or
-   `wait` for whichever booking of the user fits. The list is empty as delivered, and then nothing of this happens; that controller then treats each pod alone, as on demand for an hour.
+   `wait` for whichever booking of the user fits. The list has `medium`, `large` and `xlarge`. For a class that is not in it nothing of this happens; that controller then treats each pod alone, as on demand for an hour.
 6. `task-prolog.sh` puts the environment of the job together: that of the shell, with the machine's part from the pod.
    `PARASOL_IMAGE`, which each pod sets, tells it whether the whole environment has come or only what `--export` names, and
    whether the shell has another image than the job. It also takes the model out of `SLURM_GPUS=MODEL:n`, which `srun` would read as an option of its own,
@@ -271,8 +271,8 @@ There are no modules: `module load NAME` looks whether the image has what the na
   says when somebody was last in the shell.
 - `head/slurm_mio/settings.json` has the limits and defaults, with the same values as `launch.sh` in the `launch-sh`
   repository; when a policy changes there, it has to change here. But a job may run for any time: the longest times of `launch.sh`
-  were left out on purpose, because the reservation system decides that. `job_limit.pods` is 1 until jobs of several pods
-  (C3). `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
+  were left out on purpose, because the reservation system decides that. `job_limit.pods` is 8, and the other numbers of `job_limit`
+  count for all pods of a job together. `request_divisor` counts only for pods with the mark `share`. `gpu_type_class` is a guess.
   `job_env` goes into each job pod. `OMPI_MCA_coll_ucc_enable=0` there keeps Open MPI from using UCC, which takes two pods on one machine
   for one. To turn off only its shared memory was not enough: when two programs had the same process number, it still hung.
   `galends_classes` are the classes that need a reservation; `default_lease_minutes` is the lease of a job without `--time`.

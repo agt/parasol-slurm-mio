@@ -16,7 +16,7 @@ In the middle `sabotage.sh` kills `slurmctld` five times, and some of the pods t
 
 ## Before
 
-**This takes the machines from everybody else.** Do it in a time that is agreed on and announced, best with a booking of all GPUs of class `xlarge`. Jobs in class `medium` need no reservation, so students can be in their way,
+**This takes the machines from everybody else.** Do it in a time that is agreed on and announced, best with a booking of all GPUs of class `xlarge`. The smaller classes run on demand, too, so students can be in their way,
 and the other way round. Leases and bookings count against your group in Galends.
 
 These limits are not ours, and have to be raised for the user of the test:
@@ -39,7 +39,7 @@ In a pod of the namespace, in a clean checkout, as for `use-cases.md`:
 unset BASH_ENV ENV
 W=~/slurm-probes/film-$(date +%F); mkdir -p $W
 SLURM_TREE=/opt/slurm-mio/slurm HEAD_IMAGE=ghcr.io/agt/slurm-head:TAG IDLE=7200 SETTINGS='
-    .galends_classes=["large", "xlarge"] | .gpu_types=[] | .job_env.NVIDIA_DRIVER_CAPABILITIES="all"
+    .gpu_types=[] | .job_env.NVIDIA_DRIVER_CAPABILITIES="all"
     | .user_limit={pods:450, cpus:3200, memory_mb:8000000, gpus:60} | .job_limit={pods:12, cpus:384, memory_mb:2400000, gpus:48}' \
     test/live/cluster.sh TRACK $W/TRACK
 test/live/film/setup.sh $W/film                 # Blender and ffmpeg, 1.5 GB

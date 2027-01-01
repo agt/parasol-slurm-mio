@@ -212,7 +212,7 @@ class World(unittest.TestCase):
     def setUp(self):
         self.time = self.began = time.time()
         self.slurm, self.kube, self.messages = FakeSlurm(self), FakeKube(self), []
-        self.settings = {**settings.load(), "job_limit": {"pods": 4, "cpus": 64, "memory_mb": 400000, "gpus": 8}}
+        self.settings = {**settings.load(), "job_limit": {"pods": 4, "cpus": 64, "memory_mb": 400000, "gpus": 8}, "galends_classes": []}
         self.restart_head()
 
     def restart_head(self):
@@ -1561,7 +1561,7 @@ class Manifest(unittest.TestCase):
         text = conf.slurm_conf(CLUSTER, settings.load())
         self.assertIn("SchedulerType=sched/builtin\n", text)
         self.assertIn("SlurmctldHost=slurm-mio-head(svc-slurm-mio.u.svc.cluster.local)\n", text)
-        self.assertTrue(re.search(r"^NodeName=template-any-1 .*Gres=gpu:8 State=FUTURE$", text, re.M))
+        self.assertTrue(re.search(r"^NodeName=template-any-\[1-8\] .*Gres=gpu:8 State=FUTURE$", text, re.M))
 
 
 class Shapes(unittest.TestCase):

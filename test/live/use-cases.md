@@ -30,13 +30,13 @@ unset BASH_ENV ENV
 git fetch --tags origin && git switch -c claude/use-case-results origin/main
 W=~/slurm-probes/use-cases-$(date +%F); mkdir -p $W
 SLURM_TREE=/opt/slurm-mio/slurm HEAD_IMAGE=ghcr.io/agt/slurm-head:TAG IDLE=3600 \
-    SETTINGS='.job_limit.pods=4 | .galends_classes=["xlarge"]' test/live/cluster.sh TRACK $W/TRACK
+    test/live/cluster.sh TRACK $W/TRACK
 $W/TRACK/run sinfo
 ```
 
 - `TAG` is the newest tag whose image is published. `cluster.sh` takes `client/`, `head/` and `job/` from the checkout and only Slurm itself from the image. If `git diff TAG origin/main -- recipe` shows a change, say so in the results.
 - `$W/TRACK/run COMMAND` runs a command as it is typed in the shell of the head. Several `sbatch` belong into one script: `run bash submit.sh`.
-- As delivered, a job may have one pod (`job_limit.pods` is 1). This run allows 4, with a GPU in each if the case needs it. Mark these in the results as "needs several pods".
+- The settings are those as delivered: a job may have 8 pods, and `medium`, `large` and `xlarge` go through Galends, on demand if the job says nothing. In this run use at most 4 pods, with a GPU in each if the case needs it.
 - Two images: the default one, `ghcr.io/ucsd-ets/scipy-ml-notebook:stable`, and `ghcr.io/ucsd-ets/parasol-nvidia-dl:latest` through `--container`, which has CUDA 13 and Open MPI 5. Class `small` needs the default one, `medium` the other.
 
 Scripts and results of the runs before are on the cluster. Copy what you use into `$W`, and do not write into the old directories:
@@ -112,7 +112,7 @@ Workflow tools and patterns:
 
 ### May a job have several pods?
 
-Whether `job_limit.pods` can go up from 1 for everyone depends on what these cases show, so give the answer a part of its own in the results. For a class in `galends_classes`
+Since 1 January a job may have 8 (`job_limit.pods`). What these cases show says whether that stays right, so give it a part of its own in the results. For a class in `galends_classes`
 there is little to fear: Galends releases a gang as a whole, and only when there are GPUs for all its pods. In the other classes, and without GPUs, some pods can run while the others find no
 room, and the first ones keep their CPUs and GPUs for nothing. The broker gives them all back after 10 minutes (`partial_wait_seconds`) and holds the job after 3 such tries.
 
