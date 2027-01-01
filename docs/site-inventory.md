@@ -421,9 +421,21 @@ The labels and the priority are also in two smaller pods: the one of `client/slu
 This is an idea, and nothing is decided. The two pods do different work, so neither should be made from the other. But if this is ever made for other sites, what belongs to the site could be
 in one small template that both read: the labels, the start command, the mounts and the identity of the user, the preference among machines and tolerations, the priority, and the site's variables.
 
-One thing has to be solved for that: the login node has only bash and `kubectl`. So either the template is text that bash can fill in, as it does with `client/head.json` now, or both are made from
-it when the client and the image are built. The second has a price: a site could then not change it without a build. The plan in pull request 10 chose a third way for the same reason,
-a whole `head.json` for each site and a test that compares it with the settings.
+**The login node may be required to have `jq`** (Adam, 1 January). Today the client has only bash and `kubectl`, and can do no more than put texts in the place of names. With `jq` it can put the site's part
+into `client/head.json` as JSON, and no build is needed for a change. The Debian package would then depend on `jq`, and a user who takes the zip file needs it, too. Without `jq` the ways were a template that bash can fill in, making both
+descriptions at the build, or, as in the plan of pull request 10, a whole `head.json` for each site and a test that compares it with the settings.
+
+**A ConfigMap could keep the template between the login node and the head** (Adam, 1 January). The site's file is on the login node, which the head does not see. Today `SETTINGS` goes to the head as a variable in its
+manifest. With a ConfigMap the client would make the head's pod from the template, and the broker the pods of jobs from the same one. It stays when the head's pod goes, as the Services do.
+
+Open questions for that:
+
+| Question | What is known |
+|---|---|
+| One in each user's namespace, or one for all? | *One in each namespace:* the client writes it, and the head's pod can mount it, without new rights for its service account. But it can be out of date until the client writes it again, and the user can change it. *One in a shared namespace:* there is one truth, which only the site can change. But a pod cannot mount a ConfigMap of another namespace, so each user and each service account needs the right to read it |
+| Does it matter that a user can change it? | Not more than today: `SETTINGS` is no lock, either, and users can change their own Slurm. What must hold has to be enforced by the cluster (area 15) |
+| When does a change count? | Today a head keeps the settings with which it was started. If the broker read the template anew while it runs, the head's pod and the pods of jobs could differ |
+| What if the client and the image are of different ages? | The template needs the rule that `SETTINGS` has: a name that the image does not know does nothing |
 
 ## What we expect of any cluster
 
