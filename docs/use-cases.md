@@ -5,8 +5,8 @@ result, 1 fails, and 1 was not run. A case has the word of its worst part, and w
 25, 19, 4, 7, 4 and 1. Then its faults were cured on the branch `claude/use-case-faults`, and the cases that they touch were run again. The cures need a new image of the head.
 
 What is left: a script that says `--mpi=pmi2` and runs Open MPI still starts N separate programs in place of one (X02, X03), and so does plain `srun` with an older MPICH or MVAPICH
-(E06). GPU programs that do not fit the driver or the GPU hide it (T06, X09). `--res=tpx` asks for a mode of AMD's GPUs, which PARASOL does not have (C05). And class `large` had no
-free GPU on that day, so nothing has run there.
+(E06). GPU programs that do not fit the driver or the GPU hide it (T06, X09). `--res=tpx` asks for a mode of AMD's GPUs, which PARASOL does not have (C05). And class `large` gives
+a job one GPU, no more (U04, E08).
 
 ## What was tested
 
@@ -28,6 +28,7 @@ free GPU on that day, so nothing has run there.
   `all/final/`.
 - It found that the first cure for Open MPI's hang was not enough. So the jobs up to t144/1035 and all of t143 had that one, and the later ones of t144 and all of t147 the final
   one.
+- Three jobs on class `large` came last, when Adam had allowed them (t148/1000 to 1002, in `all/large/`).
 - The report of the first run, with its faults as they were, is in the history of this file.
 
 ## Faults that are left, the worst first
@@ -43,10 +44,13 @@ free GPU on that day, so nothing has run there.
    of 3 (1291, 1296, 1303). TensorFlow 2.17 computes on the CPU on n06, 2 of 2, and on the GPU on n05, 1 of 1. The cause: n06 has driver 535 and n05 has 580. For an older driver
    NVIDIA's tools load a library of the image that is to help it, and that does not work on a GeForce. Neither is a fault of this project, and driver 580 on n06, too, would cure
    T06. The manual page now shows how a user sees it (DOES THE PROGRAM USE THE GPU?).
-4. **Class `large` has no free GPU** (U04, E08, E09, E13). The first run took the empty list `galends_classes` for the cause of the long wait. That was wrong: Galends lets such
-   pods in with an empty list, too. Of the 8 L40S of n49 and n50, Kubernetes offered 2, and others were using them. Nothing of ours cures that, and no case has run to its end
-   there. The empty list has another price: Galends does not hear of `--time`, guarantees each job about an hour, and can stop it after that. And `--reservation` is refused. The
-   manual page shows how a site fills the list.
+4. **Class `large` gives a job one GPU** (U04, E08). For a job with two, here one in each of two pods, the reservation service refused the lease a second after `sbatch`: "On-demand
+   GPU lease for 2 x large was denied by the reservation service: Exceeds limit of 1 GPU(s) per reservation. Waiting will not change this". `squeue` shows these words, and the job
+   stays there until `scancel` (t148/1001). That two GPUs in one pod are refused, too, was not tried. It is a rule of the reservation service, not of this project. But the manual
+   page has `sbatch -p large --gpus=2` as its example for several GPUs. With one GPU, jobs started within seconds and were right (t148/1000, 1002). The first run took the empty
+   list `galends_classes` for the cause of its long wait. That was wrong: Galends lets such pods in with an empty list, too, and there was no free GPU then. The empty list has
+   another price: Galends does not hear of `--time`, guarantees each job about an hour, and can stop it after that. And `--reservation` is refused. The manual page shows how a site
+   fills the list.
 5. **`mpirun` of Open MPI is slow if another pod on the machine uses it, too**, one of the same job or of another. It ties its tasks to the first cores of the machine. A program
    that talks much did not end within 60 seconds with two pods, and took 2.7 with `mpirun --bind-to none`. Two separate jobs took 3.0 seconds instead of 1.1. A setting for all
    would break `mpirun --map-by slot:PE=2`, so it is a sentence on the manual page. `srun` does not do it.
@@ -98,7 +102,7 @@ Better:
 
 Worse, and by the look of it all from changes of the cluster, not of this project:
 
-- Class `large` needs Galends, and has few GPUs (U04, E09).
+- Class `large` needs Galends, which gives a job one GPU there (U04, E08).
 - TensorFlow 2.17 on `small` depends on the machine (T06).
 - Ray wants a token now (U12, U20).
 
@@ -143,7 +147,7 @@ minutes, so what happens then is still not tested.
 | U01 Serial script | `works` | Nothing. For MATLAB there is no image | Python and R ran, also with `set -e` (1002 to 1005). `module load R/4.3.1`: "note: R/4.3.1: this image has R 4.3.3". In the image without R: "error: R/4.3.1: this image does not have it", the image that has it, and the option for it (1006). MATLAB: "no other image is known here that has it" (1007) |
 | U02 Several threads | `works` | Nothing | numpy and PyTorch start 4 threads with `-c 4` and `--mem-per-cpu=2G`, in the script and in `srun`, in both images (1010, 1011). Four busy processes with `-c 2` got 2.00 CPUs (1012) |
 | U03 One GPU | `works with changes` | The class and, for `medium`, the image. `--gpus-per-task=1` needs `-n 1`, as with any Slurm | One GPU each, and the loss went from 62.6 to 0.004 (`small`: 1013 to 1016, 1021) and from 69.7 to 0.004 (`medium`: 1017, 1018, 1022). `--gpus-per-task=1` alone: "used without either --gpus or -n/--ntasks is not allowed". The wrong image ends as `FAILED` with "no kernel image is available for execution on the device" (1019, 1020). Nothing is said at submission |
-| U04 Several GPUs on one node | `works with changes` | Another class than `large`, and a venv for Lightning | On `large` both jobs waited for 15 minutes and were cancelled (1027, 1028), because no GPU was free. On `medium` two ranks with a slice each and a falling loss, with Lightning (t144/1021, 1025, 1027) and with `torchrun` (t144/1022, 1026, 1028), also with two slices of one GPU (t144/1021). The same on `small` (t144/1023, 1024) |
+| U04 Several GPUs on one node | `works with changes` | Another class than `large`, and a venv for Lightning | On `large` both jobs waited for 15 minutes and were cancelled (1027, 1028), because no GPU was free. Two GPUs for one job are more than the reservation service allowed later: see the faults. With one L40S Lightning is right (t148/1002). On `medium` two ranks with a slice each and a falling loss, with Lightning (t144/1021, 1025, 1027) and with `torchrun` (t144/1022, 1026, 1028), also with two slices of one GPU (t144/1021). The same on `small` (t144/1023, 1024) |
 | U05 Arrays | `works` | Nothing | Never more than 3 ran at once. The merge job started 7 seconds after the last element and found 10 files (1029, 1030). A cancelled element does not disturb the others (1040). The merge job behind such an array is cancelled (1044, 1045) |
 | U06 Interactive | `works` | Nothing | Ctrl-Z stops `srun` and keeps the job: after 6 minutes and `fg` the output was whole and the job `COMPLETED` (t144/1004), with a limit of 30 seconds for an `srun` that is gone. Also with `bg`, in `srun --pty bash`, and with Ctrl-C after `fg` (t144/1016 to 1019). If the shell ends, the job ends at once (t144/1020). The status comes back from `srun --pty bash` (7), `salloc` (5), `salloc COMMAND` (9) and `srun` (3). One Ctrl-C shows the state, two within a second end the job and the program's handler runs (t144/1002). Out of memory: "Out of memory: the job used more than its 512M", and the prompt comes back, with `srun`, `srun --pty bash` and `salloc` (t144/1003, 1015, 1012) |
 | U07 Several runs in one job | `works` | Nothing. `--mem-per-cpu` instead of `--mem`, or the runs go one after another | 4 runs of 5 s took 5 s with 4 CPUs (1023), 10 s with 2 (1025) and 20 s with `--mem` for the whole job (1024). With two GPUs each run had one in `CUDA_VISIBLE_DEVICES`, but `nvidia-smi` shows both (1026) |
@@ -191,11 +195,11 @@ only with `--hold`, and ran smaller ones.
 | E06 Shared node, 8 tasks | `wrong result` | `--mpi=pmi2` for MVAPICH and MPICH; nothing for Open MPI, which the deep learning image has | As printed, without `--mpi`. The page loads MVAPICH2; the nearest that could be had, MVAPICH 3.0, gives eight times "rank 0/1", `COMPLETED`, without a message (t143/1162), and so does an older MPICH (t143/1027, 1028). MPICH 5 and MVAPICH 5 stop with an error that names PMIx (t143/1018, 1160). With `--mpi=pmi2` all are right (t143/1020, 1029, 1030, 1161, 1163). Open MPI is right as printed (t143/1019) |
 | E07 Large memory | `works with changes` | `#!/bin/bash` in the first line, and less than 640 GB | Without that line: "This does not look like a batch script". The printed example is only the header. By the code 2 TB are cancelled with "Refused: it asks for 2055638 MB of memory in one pod, and the limit is 655360". With 4 tasks and 16 GB it ran (1237) |
 | E08 AMBER on 4 GPUs | `works with a substitute` | OpenMM for AMBER, and class `medium` instead of `large` | Four slices of `medium`: 832 to 841 ns/day, energy steady, 3 of 3, each with two slices of one GPU (t144/1029, 1031, 1033). Slurm had refused such pods. One slice alone gives 1,048 ns/day (T08), so for this program more slices are slower. On four GTX 1080 Ti: 478 ns/day (1254) |
-| E09 AMBER on shared GPUs | `works with a substitute` | OpenMM for AMBER, and class `medium` instead of `large` | Two slices: 565 to 603 ns/day, energy steady, 3 of 3 (t144/1030, 1032, 1034) |
+| E09 AMBER on shared GPUs | `works with a substitute` | OpenMM for AMBER, and class `medium`, or `large` with one GPU | Two slices: 565 to 603 ns/day, energy steady, 3 of 3 (t144/1030, 1032, 1034). One L40S of `large`: 1,829 ns/day (t148/1002) |
 | E10 `--constraint=` | `works` | Nothing | All four forms run, with a note: "ignoring --constraint=...: PARASOL's machines have no features. To choose a GPU: -p CLASS or --gpus=MODEL:N" (t143/1042 to 1045) |
 | E11 `--no-requeue` | `works` | Nothing | Ran, `Requeue=0` (1238) |
 | E12 `--dependency=afterok` | `works` | Nothing | The second job started 9 s after the end of the first (1240, 1241) |
-| E13 `--gpus=h100:1` | `works with changes` | `--gpus=1 -p medium` | It waits, and the user reads "Waiting for Kubernetes: no machine with GPU model h100 takes this job now" before Kubernetes' own words (t143/1053, cancelled after 2 minutes). With `-p medium` it ran (t144/1035) |
+| E13 `--gpus=h100:1` | `works with changes` | `--gpus=1 -p medium`, or `-p large` | It waits, and the user reads "Waiting for Kubernetes: no machine with GPU model h100 takes this job now" before Kubernetes' own words (t143/1053, cancelled after 2 minutes). With `-p medium` it ran (t144/1035), and with `-p large` on an L40S after some seconds (t148/1000) |
 | E14 PyTorch sample | `not run` | | Still only under `/cm/shared/examples` on Expanse. The guide and SDSC's public repositories do not have it |
 
 ### SDSC: TSCC
@@ -246,6 +250,6 @@ only with `--hold`, and ran smaller ones.
 - **AMD GPUs** (C03). PARASOL has none.
 - **The printed sizes** of E02, E03, E04, E05, E07, E08, E09, X02, X04, X07 and X08. I submitted the scripts with `--hold` to see what `sbatch` says, and ran smaller ones. What
   such a job says after its release I know from the code and from T04.
-- **Class `large`** beyond waiting: no GPU was free. And `xlarge` with a booking or with `--reservation=wait`, which the instructions leave out.
+- **Class `large`** with more than one GPU: the reservation service refuses it. And `xlarge` with a booking or with `--reservation=wait`, which the instructions leave out.
 - **An image with the cures.** The second run had the new Slurm beside the image rc6.
 - **A start in part** that lasts for minutes, of a job with several pods. It would have needed a full cluster.
