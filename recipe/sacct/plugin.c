@@ -56,19 +56,16 @@ extern list_t *acct_storage_p_get_tres(void *db_conn, slurmdb_tres_cond_t *tres_
 	return jobs_tres();
 }
 
-/* What --qos means on PARASOL. The numbers are those in records.py */
+/* There is only one QOS here. Its number is the one in records.py */
 extern list_t *acct_storage_p_get_qos(void *db_conn, slurmdb_qos_cond_t *qos_cond)
 {
-	static const char *names[] = { "normal", "low" };
 	list_t *all = list_create(slurmdb_destroy_qos_rec);
+	slurmdb_qos_rec_t *qos = xmalloc(sizeof(*qos));
 
-	for (int i = 0; i < ARRAY_SIZE(names); i++) {
-		slurmdb_qos_rec_t *qos = xmalloc(sizeof(*qos));
-		slurmdb_init_qos_rec(qos, false, NO_VAL);
-		qos->id = i + 1;
-		qos->name = xstrdup(names[i]);
-		list_append(all, qos);
-	}
+	slurmdb_init_qos_rec(qos, false, NO_VAL);
+	qos->id = 1;
+	qos->name = xstrdup("normal");
+	list_append(all, qos);
 	return all;
 }
 

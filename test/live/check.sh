@@ -43,7 +43,6 @@ t_module_shell() { out=$(L bash -c 'module load python && echo "$LOADEDMODULES"'
 t_module_sh() { printf '#!/bin/sh\nmodule load gcc && echo yes\n' > ms.sh; L sbatch $small --export=NONE --wait -o ms.out ms.sh > /dev/null; same "$(cat ms.out)" yes; }
 t_module_probe() { out=$(L module probe "$OTHER_IMAGE" 2>&1); again=$(L module spider python 2>&1); [[ $out == *"python/"* && $again == *"$OTHER_IMAGE"* ]] && ok || no "$out $again"; }
 t_module_batch_memory() { j=$(L sbatch --mem=100M -t 5 --wait -o mm.out --wrap 'module load python && echo yes' | job); [[ $(tail -n 1 mm.out) == yes ]] && ok || no "$(state "$j") $(cat mm.out)"; }
-t_low_priority() { j=$(L sbatch $small --qos=low --wrap true | job); sleep 4; c=$(kubectl get pods -l "slurm-mio/job=$j" -o jsonpath='{.items[0].spec.priorityClassName}'); L scancel "$j"; same "$c" low; }
 t_unknown_model() { out=$(L sbatch $small --gpus=k80:1 --wrap true 2>&1); [[ $? != 0 && $out == *"there is no GPU model k80 here. There are: 1080, "*"Requested operation not supported on this system"* ]] && ok || no "$out"; }
 t_foreign_partition() { out=$(L sbatch $small -p gpu-a100 --wrap true 2>&1); j=$(job <<< "$out"); L scancel "$j"; [[ $out == *"note: ignoring --partition=gpu-a100"* && -n $j ]] && ok || no "$out"; }
 t_foreign_features() { out=$(L sbatch $small -C 'lustre&ib' --prefer=ib --wait --wrap true 2>&1); [[ $? == 0 && $out == *"note: ignoring --constraint=lustre&ib: "*"note: ignoring --prefer=ib: "* ]] && ok || no "$out"; }

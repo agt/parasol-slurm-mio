@@ -35,7 +35,7 @@ NO_VAL, INFINITE = 0xfffffffe, 0xffffffff
 BATCH, INTERACTIVE = -5, -6                                     # the steps "batch" and "interactive"
 TRES = {"cpu": 1, "mem": 2, "energy": 3, "node": 4, "billing": 5, "fs/disk": 6, "vmem": 7, "pages": 8, "pids": 9}
 OUR_TRES = 1001                                                 # and up: the GPUs
-QOS = {"normal": 1, "low": 2}                                   # and in recipe/sacct/plugin.c
+QOS = 1                                                         # "normal", the only one: recipe/sacct/plugin.c
 MEMORY = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1 << 20, "P": 1 << 30}
 STEP_NUMBERS = {"time_start", "time_end", "state", "exit_code", "timelimit", "task_cnt", "task_dist", "nodes_alloc", "user_sec", "user_usec", "sys_sec", "sys_usec"}
 STEP_TEXTS = {"nodelist", "step_name", "cwd", "std_err", "std_in", "std_out", "submit_line"}
@@ -300,7 +300,7 @@ class Records:
             "time_end": number(job["end_time"]) if ended else 0,            # and of one that runs, when its time is up
             "timelimit": minutes(job["time_limit"]), "cpus_req": number(job["cpus"]), "mem_req": requested_memory(job),
             "nodes_alloc": number(job["node_count"]) if state else 0, "nodelist": job["nodes"] or "None assigned",
-            "partition": job["partition"], "constraints": job["features"] or "", "id_qos": QOS.get(marks.get("prio"), 1), "id_resv": self.reservation(marks.get("resv"), submitted),
+            "partition": job["partition"], "constraints": job["features"] or "", "id_qos": QOS, "id_resv": self.reservation(marks.get("resv"), submitted),
             "tres_req": self.tres_text(with_gpus(job["tres_req_str"], asked_gpus(job))), "tres_alloc": self.allocated(job, submitted) if state else "",
             "derived_es": job["comment"] or None, "admin_comment": comment or None, "extra": job["extra"] or None, "system_comment": job["system_comment"] or None,
             "submit_line": job["submit_line"] or None, "work_dir": job["current_working_directory"] or "",

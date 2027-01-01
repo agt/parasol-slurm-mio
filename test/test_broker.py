@@ -404,9 +404,9 @@ class Fault1(World):
 
 class Life(World):
     def test_the_marks_from_the_submission_stay(self):
-        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium prio=low share=1 resv=42 untimed=1 signal=B:10")
+        gang = self.start(extra="image=ghcr.io/x/y:1 class=medium share=1 resv=42 untimed=1 signal=B:10")
         marks = broker.marks_of(self.slurm.jobs["1000"])
-        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "low", "1", "42", "1", "B:10", "slurm-1000-t1"])
+        self.assertEqual([marks[m] for m in (*broker.OURS, "gang")], ["ghcr.io/x/y:1", "medium", "1", "42", "1", "B:10", "slurm-1000-t1"])
         self.assertEqual(self.kube.jobs[gang]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"], {"cpu": "500m", "memory": "1074Mi"})
 
     def test_a_pod_is_lost(self):
@@ -811,11 +811,10 @@ class Life(World):
     def test_a_job_may_run_as_long_as_it_likes(self):
         """How long is for the reservation system to say. The pods must not end before the job: 14 days were once the most."""
         for limit, seconds in (n(10), 720), (n(60 * 24 * 60), 60 * 86400 + 120), (FOREVER, 2**31 - 1):
-            for prio in "", "prio=low":
-                with self.subTest(limit=limit, prio=prio):
-                    self.setUp()
-                    self.start(time_limit=limit, extra=prio)
-                    self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - seconds), 5)
+            with self.subTest(limit=limit):
+                self.setUp()
+                self.start(time_limit=limit)
+                self.assertLess(abs(self.kube.pods[0]["spec"]["activeDeadlineSeconds"] - seconds), 5)
 
     def test_one_strange_job_does_not_hide_an_error(self):
         self.slurm.job(1000, extra=None)
@@ -1521,10 +1520,10 @@ class Manifest(unittest.TestCase):
         self.assertNotIn("initContainers", spec)
         self.assertNotIn("slurm", [v["name"] for v in spec["volumes"]])
 
-    def test_workspace_class_type_priority(self):
-        m = self.make({"class": "medium", "prio": "low", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
+    def test_workspace_class_type(self):
+        m = self.make({"class": "medium", "image": "img"}, gpus=1, gpu_type="a30")["spec"]["template"]
         self.assertEqual((m["metadata"]["labels"]["dsmlp/course"], m["metadata"]["labels"]["gpu-class"]), ("ORG_A", "medium"))
-        self.assertEqual((m["spec"]["nodeSelector"], m["spec"]["priorityClassName"], m["spec"]["containers"][0]["image"]), ({"gputype": "a30"}, "low", "img"))
+        self.assertEqual((m["spec"]["nodeSelector"], m["spec"]["priorityClassName"], m["spec"]["containers"][0]["image"]), ({"gputype": "a30"}, "normal", "img"))
 
     def test_a_job_gets_the_image_of_the_shell(self):
         """What is set up in the shell then works in the job. The job is told which image it has, for its TaskProlog."""
