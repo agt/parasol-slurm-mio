@@ -152,8 +152,8 @@ What it costs:
 Adam decided this on the same day. Galends, the GPU reservation system, keeps the machines of
 some GPU classes for those who have a reservation. Before, this Slurm knew nothing of it: a job for
 such a class would have waited for ever. Which classes these are is the list `galends_classes` in
-`settings.json`. It is empty as delivered, and then nothing of this happens. Adam wants it so (31 December): a site
-names its classes with `SETTINGS` in `client.conf`. Seen on that day: Galends lets a job of one pod in all the same (class xlarge), as
+`settings.json`. It was empty as delivered until 1 January, when Adam chose `medium`, `large` and `xlarge`. A site
+with other classes, or none, says so with `SETTINGS` in `site.conf`. With an empty list nothing of this happens. Seen on 31 December, with an empty list: Galends lets a job of one pod in all the same (class xlarge), as
 on demand and for 1 hour, although `--time` was 5 minutes. Without the list a job is safe for that hour only, whatever `--time`
 says, each pod for itself, and `--reservation`, the note at submission, and the words and warnings of Galends are missing.
 
@@ -529,8 +529,8 @@ other's own addresses.
 | **C0** | The base: the broker makes real workspace pods by itself; the Slurm 26.11.1 build; the cures for the four faults that can lose a user's work, each shown by the test that found it; everything that needs a GPU, tried once | Nobody |
 | **C1** | Jobs of one pod: what C0 leaves open of the head, the broker, the client and the rules; limits, thread counts, `module`, the other open faults; what was decided on 21 December, except the NetworkPolicy | Volunteers, once the checks below have passed |
 | **C2** | Arrays, chains, requeue with the preemption notice, `sacct`, `seff`, the out-of-memory message, `salloc`, `sinfo`, pruning; the NetworkPolicy | Everyone |
-| **C3** | Jobs of several pods, as a plain Kubernetes Job, for users who opt in (D11) | Those who opt in |
-| **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27). The opt-in is no longer needed | Everyone, once production has v1.38 |
+| **C3** | Jobs of several pods, as a plain Kubernetes Job. Since 1 January a job may have 8 pods (`job_limit.pods`), and nobody has to opt in (D11): Adam decided it | Everyone who has this Slurm |
+| **C4** | All-or-nothing start for jobs of several pods, with a `PodGroup` (D27) | Everyone, once production has v1.38 |
 
 **The four faults that come first:**
 
@@ -797,7 +797,7 @@ Before volunteers get it (C1):
 - the same with a student's rights and quota, and two users side by side;
 - a GPU job in the default image;
 - `slurm-mio-survey` with the images of the site;
-- before `galends_classes` gets its first class: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
+- because `galends_classes` has classes as delivered: the controller of Galends with `JOB_ADMISSION_ENABLED=true` (it is off as
   delivered, and nobody would wake the jobs), and with it a job of each of the three kinds, a booking that ends or is
   cancelled under a job, a warning, and a job of two pods of which one gets no place;
 - a job that waits for hours, and a job and an `srun` that run for hours;
@@ -842,7 +842,7 @@ Slurm does not know these, so the rules or the broker keep them.
 |---|---|
 | 2 GB for each CPU when nothing is said (D3) | `slurm.conf` |
 | Unknown partitions are ignored with a warning; a GPU class stays, also on a job without a GPU, with a notice (D4) | Rules |
-| `--nodes` above 1 is refused until C3, and then needs the opt-in until C4 (D6, D11) | Broker |
+| `--nodes` above 8 is refused (`job_limit.pods`). It was 1 until 1 January, and the opt-in that was planned until C4 is gone (D6, D11) | Broker |
 | Requeue after a loss only with `--requeue` (D8) | `slurm.conf`, broker |
 | At preemption the job's own signal first, `SIGTERM` later (D9). Also one from `SBATCH_SIGNAL`, `SALLOC_SIGNAL` or `SLURM_SIGNAL` | Rules, broker |
 | The pod's deadline is the job's limit plus two minutes (D13) | Broker |
