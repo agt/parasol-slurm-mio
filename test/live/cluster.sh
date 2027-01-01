@@ -22,7 +22,7 @@ data=$HOME/private/slurm-probes/$track/data code=${data%/data}/code
 mkdir -p "$code"
 rm -rf "${code:?}"/* && cp -r "$here/head" "$here/job" "$code/"             # the pods may not see this working copy
 
-# A job whose srun is gone ends after about a minute, instead of 7 to 11
+# A job whose srun is gone ends after about a minute, instead of one and a half to two hours
 jq --arg t "$track" --argjson idle "${IDLE:-1800}" \
     '.labels["slurm-probe"]=$t | .idle_seconds=$idle | .inactive_seconds=30 | '"${SETTINGS:-.}" "$here/head/slurm_mio/settings.json" > "$code/settings.json"
 cat > "$code/in-head" <<I

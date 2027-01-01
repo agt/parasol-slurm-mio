@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 6 |
+| Patches | 5 | 5 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -477,10 +477,11 @@ moment `sbatch` says "Required partition not available (inactive or drain)", and
 
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then
-whether it is still there (`InactiveLimit`), and ends the job after 7 to 11 minutes
-without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either, but it can still be
-reached, and one that is gone cannot. With patch `0009` that is enough, and its job stays until `fg` or its time limit,
-or for nearly five days: the kernel keeps 4,096 questions for `srun`, and there is one every 100 s. Then it counts as gone.
+whether it is still there (`InactiveLimit`), and ends the job after 80 to 120 minutes
+without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either, and Slurm cannot tell the two apart.
+So the limit is an hour: within it, `fg` goes on with the job. It was 5 minutes before, and a break cost the job.
+One case needs no limit: when `srun` still waits for its pods and is stopped at the moment when they are there, Slurm
+cancels the job. Both are on the manual page. A patch to Slurm could tell them apart, but each new Slurm would need it again.
 
 **In a job** all commands are Slurm's own, and talk to the head through its Service.
 The rules for `sbatch` are the same there, because they are in `slurmctld`.
@@ -496,7 +497,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has six small patches; without two of them a
+`slurmctld` writes each change at once and has five small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -1055,7 +1056,7 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to Slurm.** Six, about thirty lines, carried to each
+- **Private patches to Slurm.** Five, about twenty lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.

@@ -193,8 +193,8 @@ found is fixed together with the test that shows it.
   name of its pod known, which MPICH's `mpirun` gives to its helpers. A waiting srun is called
   back by slurmctld, so pods must reach each other directly, and under their own addresses.
 - `InactiveLimit` ends the job of an srun or salloc that is gone, perhaps with its pod. Without it the job would hold its
-  GPUs until its time is up. One that Ctrl-Z has stopped keeps its job: the kernel still takes the pings for it, and patch `0009` counts
-  that as an answer. It reads them after `fg`, so `AuthInfo` lets messages be old.
+  GPUs until its time is up. It cannot tell one that Ctrl-Z has stopped from one that is gone, so it is an hour
+  (`inactive_seconds`), and the manual page says so. After `fg` a stopped srun reads what came meanwhile, so `AuthInfo` lets messages be old.
 - **Only batch jobs have a step manager** (`job_submit.lua`; not `enable_stepmgr` in `slurm.conf`, which gives one to every
   job). If a job has one, `slurmctld` tells nobody else that a pod is lost. If that is the pod of the step manager itself, a
   typed srun or salloc would wait for ever, and it is enough that its program takes too much memory. Without one the command
