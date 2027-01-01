@@ -97,7 +97,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
    There is also the socket on which `slurmctld` confirms who the user is, so no `sackd` is needed.
 3. `slurmctld` calls `job_submit.lua` for each sbatch, srun and salloc, from the shell or from a job, after Slurm has read
    the options. `conf.submit_rules` puts the GPU classes and models before its text. It takes PARASOL's own meanings out
-   (`-p` as a GPU class, `--container` as the image, `--qos=low`, `--reservation` as a GPU booking), stores them in the job's Extra field, puts the job into
+   (`-p` as a GPU class, `--container` as the image, `--reservation` as a GPU booking), stores them in the job's Extra field, puts the job into
    partition `batch`, and refuses what would go wrong without a message. `--oversubscribe` leaves the mark `share`, because
    Slurm does not show it to the broker.
 4. The job waits in partition `batch`, whose nodes are `State=FUTURE` templates, one for each GPU type, that never exist
@@ -132,7 +132,7 @@ The scripts start with `#!/bin/bash -p`, so a user's `BASH_ENV` and exported fun
 Much of the design is there to cure the faults in `docs/plan.md`, and these points hold it together. A fault that is
 found is fixed together with the test that shows it.
 
-- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class prio share resv untimed signal` from
+- **The broker keeps no state of its own.** What it knows is in the Slurm job. `Extra` holds marks: `image class share resv untimed signal` from
   `job_submit.lua` (`untimed`: no `--time` was given, which nobody can see later; `signal`: what `--signal` or `SBATCH_SIGNAL` said, as a number, with `B:` before it if only the script gets it), then `gang serial bad restart rq user` from the broker, `oom`, the gang that ran out of memory first (with `--requeue` a job gets one more run after that), and `warned` when it has sent a job its own signal early. `AdminComment` holds the message for the user,
   which `squeue` shows as its last column (`SQUEUE_FORMAT2` in `head.json`). It is never empty, or squeue would print
   "(null)". The mark is written before the gang is made, so a crash between the two repairs itself. A new head carries on

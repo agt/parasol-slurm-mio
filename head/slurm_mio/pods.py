@@ -91,7 +91,7 @@ def job_manifest(name, sid, shape, marks, cluster, settings, features, terms=Non
     }
     spec = {
         "restartPolicy": "Never",
-        "priorityClassName": marks.get("prio") or "normal",
+        "priorityClassName": "normal",
         "activeDeadlineSeconds": deadline(time_limit, settings),
         "enableServiceLinks": False,                            # no variables for every Service of the namespace
         "affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [     # special machines only if nothing else is free
