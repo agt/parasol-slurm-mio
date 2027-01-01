@@ -203,8 +203,8 @@ found is fixed together with the test that shows it.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
   twice. `SAVE_MAX_WAIT=0` and two of the patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods, `0006` lets `job_submit.lua` see `--signal`,
-  and `0007` is for `MpiDefault=pmix`: without it a typed `srun --container` fails. What else the default breaks (version 5 of MPICH, see MPI on the
-  manual page) ends with an error that the page explains. So there is no patch for it.
+  and `0007` is for `MpiDefault=pmix`: without it a typed `srun --container` fails. What else the default breaks is under MPI on
+  the manual page: version 5 of MPICH and MVAPICH, `--async`, and programs with MPI in a job that a step has submitted. None of it is silent, so there is no patch for it.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
   `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in

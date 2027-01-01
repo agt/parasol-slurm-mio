@@ -61,7 +61,7 @@ def slurm_conf(cluster, settings):
         "JobSubmitPlugins=lua",                         # PARASOL's rules: job_submit.lua
         "SlurmdTimeout=30",
         "KillWait=10",
-        # A job ends when its srun or salloc has been gone for about one and a half to two times as long, perhaps with its pod. One that Ctrl-Z has stopped looks the same, so not too soon
+        # A job ends when its srun or salloc has been gone for about one and a third to two times as long, perhaps with its pod. One that Ctrl-Z has stopped looks the same, so not too soon
         f"InactiveLimit={settings['inactive_seconds']}",
         "MinJobAge=14400",
         f"FirstJobId={cluster.get('first_job', FIRST_JOB)}",

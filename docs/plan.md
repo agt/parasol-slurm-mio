@@ -478,10 +478,10 @@ moment `sbatch` says "Required partition not available (inactive or drain)", and
 **When an `srun` or `salloc` is gone** together with the pod of the head, its job
 would hold its GPUs until its time is up. So Slurm asks each of them now and then
 whether it is still there (`InactiveLimit`), and ends the job after 80 to 120 minutes
-without an answer. An `srun` that is stopped with Ctrl-Z gives no answer either, and Slurm cannot tell the two apart.
+without an answer. The clock starts with the next head, so somebody has to call `slurm-mio`. An `srun` that is stopped with Ctrl-Z gives no answer either, and Slurm cannot tell the two apart.
 So the limit is an hour: within it, `fg` goes on with the job. It was 5 minutes before, and a break cost the job.
 One case needs no limit: when `srun` still waits for its pods and is stopped at the moment when they are there, Slurm
-cancels the job. Both are on the manual page. A patch to Slurm could tell them apart, but each new Slurm would need it again.
+ends the job (`FAILED`). Both are on the manual page. A patch to Slurm could tell them apart, but each new Slurm would need it again.
 
 **In a job** all commands are Slurm's own, and talk to the head through its Service.
 The rules for `sbatch` are the same there, because they are in `slurmctld`.
@@ -590,7 +590,7 @@ The faults (`test/live/faults.sh`), first the four that could lose work:
 | 4. `srun` runs twice | 60 runs, `slurmctld` killed 17 times | All ran once and to the end, with their whole output and exit status |
 | A program in the shell takes too much memory | One that takes all it can get | It is killed. `slurmctld` does not notice, a running job goes on, and the shell is back at once |
 | The connection to the shell is gone | `slurm-mio` killed, with a terminal and without, while an `srun` ran | The `srun` and its job ended within 2 seconds |
-| The pod of the head is gone with an `srun` in it | The pod deleted without notice | The job ended after 105 seconds, by `InactiveLimit`, which was 30 s instead of 300 s for this |
+| The pod of the head is gone with an `srun` in it | The pod deleted without notice | The job ended after 105 seconds, by `InactiveLimit`, which was 30 s for this |
 | The machine of the head is lost | Its `kubelet` and `containerd` stopped, and its containers left running | Kubernetes made a new head after 5 minutes and a half. It waited for the lock until the old `slurmctld` was gone, and answered 4 seconds later. The job on the other machine went on |
 
 The rest:

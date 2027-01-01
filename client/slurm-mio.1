@@ -177,18 +177,39 @@ A job that runs cannot get more time, so ask for enough with
 .BR \-\-time .
 .PP
 .B Ctrl-Z
-stops
-.BR srun ,
-but not the program in the job.
+stops an
+.B srun
+that you have typed in the shell of
+.BR slurm-mio ,
+but not the program in its job.
 Go on with
 .B fg
 or
 .B bg
 within an hour.
-Later the job is cancelled, because Slurm then takes
+Later Slurm takes
 .B srun
-for gone.
+for gone and ends the job, with the words
+.IR "DUE TO TIME LIMIT" .
+If you stop it again within 20 minutes after
+.BR fg ,
+the hour counts from the first time.
 The job keeps its GPUs all the time, also when the program has ended.
+.PP
+While
+.B srun
+still waits for the job to start, use
+.B bg
+at once.
+If it is still stopped when the job starts, the job ends as
+.IR FAILED ,
+without any output.
+With
+.B salloc
+use
+.BR fg :
+in the background it would end your shell.
+.PP
 .B fg
 shows what the program has written since, and gives its exit status.
 A program that writes much waits for
@@ -197,13 +218,21 @@ The last output may be missing if the time of the job has run out before
 .BR fg ,
 or if the program wrote much and ended more than a minute before.
 So let it write what you must not lose to a file of its own.
-While
+.PP
+When you leave the shell while
 .B srun
-still waits for the job to start, use
+is stopped, the job ends.
+After
 .B bg
-at once.
-If it is still stopped when the job starts, the job is cancelled.
-When you leave the shell, the job ends.
+it goes on if you leave with
+.BR exit ,
+but not if the terminal is closed or the connection is lost.
+If Slurm itself was lost while
+.B srun
+ran,
+.B squeue
+still shows the job in the next shell.
+Cancel it, or it may keep its GPUs for two more hours.
 .SH GPU RESERVATIONS
 Some sites keep the GPUs of some classes for those who have a reservation.
 If the GPUs that a job asks for need one,
@@ -521,7 +550,7 @@ srun \-\-mpi=pmi2 ./program
 Without it, version 5 of both stops with an error that has the word
 .IR PMIx .
 .PP
-With the wrong one of the two, or with an older MPICH or MVAPICH and none, every task can be a program of its own that says it is rank 0 of 1.
+With the wrong one of the two, or with none and an older MPICH or MVAPICH or Intel MPI, every task can be a program of its own that says it is rank 0 of 1.
 The job still ends as
 .IR COMPLETED .
 So a script from another cluster that has
@@ -534,14 +563,21 @@ take it out, or write
 shows
 .I libmpi.so.40
 if it is Open MPI.
+For Python,
+.B python \-c 'from mpi4py import MPI; print(MPI.Get_library_version())'
+names it.
 .PP
 .B mpirun
 is the way for Intel MPI, and works with the others, too.
+It starts the tasks in the pods of the job by itself, so write no
+.B srun
+before it.
 Version 5 of MPICH and MVAPICH needs a variable before it:
 .PP
 .in +4n
 .EX
 SLURM_MPI_TYPE=none mpirun ./program
+SLURM_MPI_TYPE=none salloc \-N 2 \-n 8 mpirun ./program
 .EE
 .in
 .PP
@@ -559,21 +595,23 @@ does not do that.
 .PP
 .B srun
 treats all that it starts as a program with MPI.
-So start a shell in which you use version 5 of MPICH or MVAPICH with
-.BR "srun \-\-mpi=none \-\-pty bash" ,
-and a script that calls their
-.B mpirun
-or that submits jobs with MPI with
-.BR "srun \-\-mpi=none ./script" .
-The shell of
-.B salloc
-needs nothing.
-.PP
-With
-.BR \-\-async ,
+So use version 5 of MPICH or MVAPICH by hand in the shell of
+.BR salloc ,
+or in one from
+.BR "srun \-\-mpi=none \-\-pty bash" .
+For a shell or a script that submits jobs with MPI, give
 .B srun
+this option, too.
+Else these programs stop with the same error, or crash.
+In a shell that runs already,
+.B \%unset ${!PMIX_*}
+helps.
+.PP
+.B srun \-\-async
 needs
-.BR \-\-mpi=none .
+.BR \-\-mpi=none ,
+and a job that was started with
+.BR \-\-stepmgr .
 A step of a program without MPI starts in half the time with
 .BR \-\-mpi=none ,
 which counts if a script has hundreds of short ones.

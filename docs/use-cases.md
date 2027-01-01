@@ -8,20 +8,23 @@ What is left: a script that says `--mpi=pmi2` and runs Open MPI still starts N s
 (E06). GPU programs that do not fit the driver or the GPU hide it (T06, X09). `--res=tpx` asks for a mode of AMD's GPUs, which PARASOL does not have (C05). And class `large` gives
 a job one GPU, no more (U04, E08).
 
+Two things are left to the manual page on purpose, in place of a patch to Slurm each: version 5 of MPICH and MVAPICH needs a variable before `mpirun`, and Ctrl-Z keeps a job for
+an hour.
+
 ## What was tested
 
 **The first run**, on the morning of 31 December 2026:
 
 - `main` at b34211e, with the image `ghcr.io/agt/slurm-head:26.11.1-rc6`. `recipe/` did not change between that tag and this commit.
 - A bare-pod head from `test/live/cluster.sh`, on a track of its own (t108). Different from the settings as delivered: `job_limit.pods` is 4, `galends_classes` is `["xlarge"]`, the
-  head stays for an hour, and a job whose `srun` is gone ends after 30 seconds (`inactive_seconds`, delivered: 300).
+  head stays for an hour, and a job whose `srun` is gone ends after 30 seconds (`inactive_seconds`; 300 were delivered then, and 3600 are now).
 - GPUs: `small` (GTX 1080 Ti), `medium` (slices of 24 GB of RTX PRO 6000), `xlarge` once, on demand. `large` was asked for, and never given.
 - Jobs 1000 to 1315. Images: the default one (PyTorch 2, CUDA 12), and `ghcr.io/ucsd-ets/parasol-nvidia-dl:latest` (CUDA 13, Open MPI 5), called the deep learning image below.
 - Scripts and outputs are in `~/slurm-probes/use-cases-2026-12-31/`.
 
 **The second run**, on the afternoon of the same day, with the cures:
 
-- The branch on `main` at b2401d9, and Slurm built with all seven patches. No image was built: the head was rc6, with the new Slurm beside it. `galends_classes` was `["large",
+- The branch on `main` at b2401d9, and Slurm built with the seven patches that it had then. No image was built: the head was rc6, with the new Slurm beside it. `galends_classes` was `["large",
   "xlarge"]`, the rest as in the first run.
 - U04, U06, U08, U10, U13, U16 (only its checkpoint), U21, E03, E05, E06, E08, E09, E10, E13, T03, T10, C01, C04, C05, X02, X03 and X05. The other rows are those of the first run.
 - Its jobs have the name of their cluster before the number, as in t143/1001. Scripts and outputs are in `~/slurm-probes/fault-fixes-2026-12-31/all/cases/`, those of t147 in
@@ -29,6 +32,8 @@ a job one GPU, no more (U04, E08).
 - It found that the first cure for Open MPI's hang was not enough. So the jobs up to t144/1035 and all of t143 had that one, and the later ones of t144 and all of t147 the final
   one.
 - Three jobs on class `large` came last, when Adam had allowed them (t148/1000 to 1002, in `all/large/`).
+- **In the evening** two of the patches went again, for MPICH with `MpiDefault=pmix` and for Ctrl-Z. What they touch was tried once more without them: seven MPIs in scripts and in
+  shells (t149, t151, t152), and Ctrl-Z with a limit of an hour (t150). `check.sh` passes on the final code, 97 of 97, and so do 11 cases with GPUs. Outputs are in `all/b/`.
 - The report of the first run, with its faults as they were, is in the history of this file.
 
 ## Faults that are left, the worst first
@@ -39,7 +44,8 @@ a job one GPU, no more (U04, E08).
 2. **Plain `srun` splits a program with an older MPICH or MVAPICH** (E06; seen for U10 and T03, too). MPICH 3.4.3 and 4.1.2 and MVAPICH 3.0 do not notice that Slurm offers them
    PMIx: eight times "rank 0/1", `COMPLETED`, no message (t143/1027, 1028, 1162). Version 5 of both stops with an error. MPICH and MVAPICH are right with `--mpi=pmi2` (t143/1020,
    1029, 1030, 1161, 1163). A default of `pmi2` would do the same harm to Open MPI, which the deep learning image has. MVAPICH2 2.3, which SDSC has, was not to be had. Intel MPI
-   from pip splits as well, and says only that there is no `libpmix.so`. It needs `mpirun`.
+   from pip splits as well, and says only that there is no `libpmix.so`. It needs `mpirun`. `--mpi=pmi2` was right with one installation (t149/1012, 1013), and an error with
+   another.
 3. **GPU programs that do not fit, and hide it** (X09, T06). A program compiled for CUDA 13 does nothing on the GTX 1080 Ti of `small`, and SDSC's example ends with exit code 0, 3
    of 3 (1291, 1296, 1303). TensorFlow 2.17 computes on the CPU on n06, 2 of 2, and on the GPU on n05, 1 of 1. The cause: n06 has driver 535 and n05 has 580. For an older driver
    NVIDIA's tools load a library of the image that is to help it, and that does not work on a GeForce. Neither is a fault of this project, and driver 580 on n06, too, would cure
@@ -54,14 +60,25 @@ a job one GPU, no more (U04, E08).
 5. **`mpirun` of Open MPI is slow if another pod on the machine uses it, too**, one of the same job or of another. It ties its tasks to the first cores of the machine. A program
    that talks much did not end within 60 seconds with two pods, and took 2.7 with `mpirun --bind-to none`. Two separate jobs took 3.0 seconds instead of 1.1. A setting for all
    would break `mpirun --map-by slot:PE=2`, so it is a sentence on the manual page. `srun` does not do it.
-6. **After Ctrl-Z the end of the output can be missing** without a message, if the program wrote more than about half a megabyte and ended more than a minute before `fg`: 5 of 5
+6. **Version 5 of MPICH and MVAPICH needs more than other MPIs.** Before `mpirun` it needs `SLURM_MPI_TYPE=none`, and a shell from `srun --pty` needs `--mpi=none`, or even `srun
+   --mpi=pmi2` fails in it. The shell of `salloc` is right as it is. Without them they stop with status 16 and the word `PMIX_NAMESPACE`, in 2 of 2 jobs each (t149/1002, 1003,
+   1008, 1009), and with them all are right. MPICH 3.4 and 4.1, MVAPICH 3.0, Intel MPI and Open MPI need nothing for `mpirun`. It is the price of `MpiDefault=pmix`, and it is on
+   the manual page. So is this: a job that a step of plain `srun` has submitted gets the variables of that step, and there a program with Open MPI crashes if neither `srun` nor
+   `mpirun` starts it (1 of 1).
+7. **Ctrl-Z for more than an hour loses the job**, after 80 to 120 minutes, and so does an `srun` that is still stopped when its job starts (5 of 5: `FAILED` after ten seconds). Slurm
+   cannot tell a stopped `srun` from one that is gone. The job of one that is really gone, with the pod of the head, keeps its GPUs for as long. The manual page says all this.
+8. **After Ctrl-Z the end of the output can be missing** without a message, if the program wrote more than about half a megabyte and ended more than a minute before `fg`: 5 of 5
    with 1.3 MB. `main` does the same. The manual page says so.
-7. **Small things.** They were not looked into, unless it says so:
+9. **Small things.** They were not looked into, unless it says so:
    - A job with GPUs that submits a job without: each `srun` in the second fails with "Invalid generic resource (gres) specification", because it gets the first one's variables.
      `unset ${!SLURM_GPUS*} ${!SLURM_TRES*}` before `sbatch` helps.
    - If two slices of a job are of one GPU, vLLM needs `VLLM_WORKER_MULTIPROC_METHOD=spawn`, and NCCL in a job of several pods needs `NCCL_MULTI_RANK_GPU_ENABLE=1`. Without them
      they stop with an error. The manual page says so.
    - `-B` is accepted on hold and refused otherwise, in Slurm's words, which do not say that the line can go (X05).
+   - When the webhook's course lookup fails for more than 15 seconds, the jobs that want pods in that time are refused for good: "course lookup failed for dsmlp/course=..." ended two
+     typed `salloc` at 20:18 (t152/1031, 1032), and new ones started again shortly after. By its code `main` does the same.
+   - MVAPICH 3.0 ties its tasks to the first cores by itself, with `srun`, too. `MV2_ENABLE_AFFINITY=0` prevents it under `srun`, and `MVP_ENABLE_AFFINITY=0` under both (t152/1062,
+     1064, 1065).
    - After two Ctrl-C the terminal shows lines "--task-epilog failed status=9". Nothing is wrong.
    - Out of memory is `NODE_FAIL` in `squeue` and `scontrol`, and `OUT_OF_MEMORY` in `sacct`. The manual page says so (U21).
 
@@ -69,13 +86,13 @@ a job one GPU, no more (U04, E08).
 
 | Fault, and the cases | What it was | The cure | Seen after it |
 |---|---|---|---|
-| Plain `srun` split an MPI program without a message (U08, U10, E06, T03) | `slurm.conf` had no `MpiDefault` | `MpiDefault=pmix`, and a section on the manual page. MPICH needs `--mpi=pmi2`. The default alone would stop MPICH's `mpirun`, and programs with MPICH in a shell from `srun --pty` or `salloc`: patch `0008` cures that, and a line in `task-prolog.sh` cures jobs that a step of another job submits. The price: a step of one task takes 0.28 s to start and end, not 0.13, and `srun --async` needs `--mpi=none` | Open MPI was never split again, but for `--mpi=pmi2`. MPICH 5 stops with an error |
+| Plain `srun` split an MPI program without a message (U08, U10, E06, T03) | `slurm.conf` had no `MpiDefault` | `MpiDefault=pmix`, and a section on the manual page. MPICH needs `--mpi=pmi2`, and version 5 a little more: see the faults that are left. The price: a step of one task takes 0.28 s to start and end, not 0.13, and `srun --async` needs `--mpi=none` | Open MPI was never split again, but for `--mpi=pmi2`. MPICH 5 stops with an error |
 | `srun --container=IMAGE --mpi=pmix` failed: "Unspecified error" (U08, X03) | Slurm's PMIx plugin takes for granted that there is an `oci.conf` | Patch `0007`, two lines. Nobody has to `unset SRUN_CONTAINER` | 4 of 4 typed lines, and 9 of 9 sessions of `salloc` |
 | Open MPI hung with several pods on one machine (U10, C04, X02) | UCC takes the pods for one, by the machine's boot id: it tries to share memory between them, and if two programs have the same process number it stops in some of them | `OMPI_MCA_coll_ucc_enable=0` for all jobs, in `settings.json`. A small allreduce between two machines takes about 135 µs for it, not 75. To turn off only its shared memory was not enough: 3 of 18 jobs with three pods still hung | 27 of 27 jobs like X02 on one machine, and 18 of 18 steps with the same process number on purpose |
-| MPICH's `mpirun`, typed after `salloc -N 2`, hung (U10) | The name of the head's pod was not in the cluster's DNS | A third Service, `slurm-mio-head`. Who has used slurm-mio before gets it with the next head | 4 of 4 |
+| MPICH's `mpirun`, typed after `salloc -N 2`, hung (U10) | The name of the head's pod was not in the cluster's DNS | A third Service, `slurm-mio-head`. Who has used slurm-mio before gets it with the next head | 4 of 4. Version 5 needs `SLURM_MPI_TYPE=none` before `salloc`, and was right with it (t152/1004) |
 | Rarely, a step could not find the second pod (U10) | The cluster has two DNS servers. The wait for the names was over when one knew them, and the other could still say "no" for five seconds | The prolog looks for the addresses in the Service of all pods, and does not ask for names | 0 of 18 jobs in a burst, 7 of 18 before |
 | Several GPUs of class `medium`: Slurm refused the pods (E08) | Two slices of one GPU have one device file, and the files were counted | Where there are too few files, the slices come from `nvidia-smi -L` | 12 of 12 jobs with two or four slices; in five of them two slices were of one GPU |
-| Ctrl-Z in an `srun` lost the job (U06) | Slurm took an `srun` that does not answer for gone | Patch `0009`: one that can be reached is there. It keeps its job until `fg` or its time limit. `AuthInfo` lets it read its messages later | Stopped for 6 minutes with a limit of 30 seconds, and for 12 minutes with the 300 seconds as delivered: whole output, right status |
+| Ctrl-Z in an `srun` lost the job after 7 to 11 minutes (U06) | Slurm takes an `srun` that does not answer for gone, and its limit was 5 minutes | `InactiveLimit` is an hour now. `AuthInfo` lets `srun` read its messages later | Stopped for 13 minutes: whole output and right status, also when the program had ended 12 minutes before `fg` (t150/1001, 1002), and for 58 minutes: all 3,900 lines (t150/1000) |
 | `--gpus=h100:1` showed only Kubernetes' words (E13) | | "no machine with GPU model h100 takes this job now" stands before them | 1 of 1 |
 | `--constraint=` was refused (E10) | | It is ignored with a note, as a partition is that does not exist | 4 of 4 forms |
 | `sacctmgr` and `sreport` spoke of a plugin (T10) | | A short script in their place: "there are no accounts here, and no job needs one" | 7 of 7 forms |
@@ -149,9 +166,9 @@ minutes, so what happens then is still not tested.
 | U03 One GPU | `works with changes` | The class and, for `medium`, the image. `--gpus-per-task=1` needs `-n 1`, as with any Slurm | One GPU each, and the loss went from 62.6 to 0.004 (`small`: 1013 to 1016, 1021) and from 69.7 to 0.004 (`medium`: 1017, 1018, 1022). `--gpus-per-task=1` alone: "used without either --gpus or -n/--ntasks is not allowed". The wrong image ends as `FAILED` with "no kernel image is available for execution on the device" (1019, 1020). Nothing is said at submission |
 | U04 Several GPUs on one node | `works with changes` | Another class than `large`, and a venv for Lightning | On `large` both jobs waited for 15 minutes and were cancelled (1027, 1028), because no GPU was free. Two GPUs for one job are more than the reservation service allowed later: see the faults. With one L40S Lightning is right (t148/1002). On `medium` two ranks with a slice each and a falling loss, with Lightning (t144/1021, 1025, 1027) and with `torchrun` (t144/1022, 1026, 1028), also with two slices of one GPU (t144/1021). The same on `small` (t144/1023, 1024) |
 | U05 Arrays | `works` | Nothing | Never more than 3 ran at once. The merge job started 7 seconds after the last element and found 10 files (1029, 1030). A cancelled element does not disturb the others (1040). The merge job behind such an array is cancelled (1044, 1045) |
-| U06 Interactive | `works` | Nothing | Ctrl-Z stops `srun` and keeps the job: after 6 minutes and `fg` the output was whole and the job `COMPLETED` (t144/1004), with a limit of 30 seconds for an `srun` that is gone. Also with `bg`, in `srun --pty bash`, and with Ctrl-C after `fg` (t144/1016 to 1019). If the shell ends, the job ends at once (t144/1020). The status comes back from `srun --pty bash` (7), `salloc` (5), `salloc COMMAND` (9) and `srun` (3). One Ctrl-C shows the state, two within a second end the job and the program's handler runs (t144/1002). Out of memory: "Out of memory: the job used more than its 512M", and the prompt comes back, with `srun`, `srun --pty bash` and `salloc` (t144/1003, 1015, 1012) |
+| U06 Interactive | `works` | Nothing | Ctrl-Z stops `srun` and keeps the job for an hour: after 13 minutes and `fg` the output was whole and the status right (t150/1001, 1002). Also with `bg`, in `srun --pty bash`, and with Ctrl-C after `fg` (t144/1016 to 1019). If the shell ends while `srun` is stopped, the job ends at once (t144/1020, t152/1013); after `bg` it goes on (t152/1012). If `srun` still waits for its pod, only `bg` at once keeps the job (t150/1003 to 1007). The status comes back from `srun --pty bash` (7), `salloc` (5), `salloc COMMAND` (9) and `srun` (3). One Ctrl-C shows the state, two within a second end the job and the program's handler runs (t144/1002). Out of memory: "Out of memory: the job used more than its 512M", and the prompt comes back, with `srun`, `srun --pty bash` and `salloc` (t144/1003, 1015, 1012) |
 | U07 Several runs in one job | `works` | Nothing. `--mem-per-cpu` instead of `--mem`, or the runs go one after another | 4 runs of 5 s took 5 s with 4 CPUs (1023), 10 s with 2 (1025) and 20 s with `--mem` for the whole job (1024). With two GPUs each run had one in `CUDA_VISIBLE_DEVICES`, but `nvidia-smi` shows both (1026) |
-| U08 MPI on one node | `works` | Nothing but the image, the deep learning one: the default image has no MPI. An MPICH of your own needs `--mpi=pmi2` | With Open MPI plain `srun`, `srun --mpi=pmix` and `mpirun` give 4 of 4 ranks: in a script (t143/1000), typed with `--container=IMAGE` (t143/1087 to 1090), and in `salloc --container=IMAGE` (t143/1091) |
+| U08 MPI on one node | `works` | Nothing but the image, the deep learning one: the default image has no MPI. An MPICH of your own needs `--mpi=pmi2`, and version 5 `SLURM_MPI_TYPE=none` before `mpirun` | With Open MPI plain `srun`, `srun --mpi=pmix` and `mpirun` give 4 of 4 ranks: in a script (t143/1000), typed with `--container=IMAGE` (t143/1087 to 1090), and in `salloc --container=IMAGE` (t143/1091) |
 | U09 Server and clients in one job | `works` | Nothing | vLLM with Qwen2.5-0.5B on `medium`. The server answered after 64 s, three answers came, and the job ended by itself (1053) |
 
 ### Common uses, several pods
@@ -160,7 +177,7 @@ All of these need several pods, so `job_limit.pods` above 1.
 
 | Case | Result | What a user has to change | What happened |
 |---|---|---|---|
-| U10 MPI across nodes | `works with changes` | Open MPI: nothing but the image, the deep learning one. MPICH: `--mpi=pmi2` with each `srun` | Open MPI: plain `srun`, `srun --mpi=pmix` and `mpirun` give 4 ranks on 2 hosts (t143/1001 to 1003), and with both pods on one machine (t143/1004 to 1006, t144/1080 to 1082), also typed after `salloc -N 2` (t143/1099 to 1104). MPICH 5: `--mpi=pmi2` and `mpirun` are right, in a script (t143/1007 to 1009) and typed: `mpirun` after `salloc -N 2` (t143/1093 to 1096), and `srun -N 2 --mpi=pmi2` (t143/1097). Plain `srun` stops with exit code 16 and "Runtime environment uses unsupported PMI version PMIx" (t143/1098). An older MPICH is worse off: see the faults |
+| U10 MPI across nodes | `works with changes` | Open MPI: nothing but the image, the deep learning one. MPICH: `--mpi=pmi2` with each `srun`, and `SLURM_MPI_TYPE=none` before the `mpirun` of version 5 | Open MPI: plain `srun`, `srun --mpi=pmix` and `mpirun` give 4 ranks on 2 hosts (t143/1001 to 1003), and with both pods on one machine (t143/1004 to 1006, t144/1080 to 1082), also typed after `salloc -N 2` (t143/1099 to 1104). MPICH 5: `--mpi=pmi2` is right in a script (t149/1003) and typed (t143/1097), and so is `mpirun` with the variable, in a script and after `salloc -N 2` (t149/1003, t152/1004). Without it `mpirun` stops with status 16 (t152/1000). Plain `srun` stops with exit code 16 and "Runtime environment uses unsupported PMI version PMIx" (t143/1098). An older MPICH is worse off: see the faults |
 | U11 PyTorch on several nodes | `works with changes` | Class, image and a venv. Accelerate with one GPU in each pod needs `--multi_gpu` and `--machine_rank` | World size 2 and a falling loss with `torchrun` (1084) and Lightning (1086). Accelerate's script with one GPU for each node ran as two separate trainings, "rank 0/1", and ended as `COMPLETED` (1085). That is Accelerate's own rule: it goes distributed by itself only if it sees more than one GPU on a machine. With two GPUs in each pod it stops without `--machine_rank` (1133). With both options it is right (1098) |
 | U12 Ray and Dask | `works with changes` | `export RAY_AUTH_MODE=disabled` for Ray | Ray without the variable: "Token authentication is enabled on this client, but it has no token" (1081). With it 2 nodes and tasks on both (1082). dask-mpi: 2 workers, with `mpirun` and with `srun --mpi=pmix`, and errors only while it ends (1083, 1097). dask-jobqueue from the shell of the head: 2 workers after 14 s, and no job left after it closed (1115, 1116) |
 
@@ -208,7 +225,7 @@ only with `--hold`, and ran smaller ones.
 |---|---|---|---|
 | T01 Header of a batch script | `works with changes` | `--qos` for `--QOS`, a fault of the guide | "unrecognized option '--QOS=hotel'". With small letters it ran; the QOS is ignored without a word (1255) |
 | T02 Interactive job on `hotel` | `works` | Nothing | A prompt (1266) |
-| T03 `srun --overlap -n 8` inside it | `works with changes` | `--ntasks-per-node=8` for the session, a fault of the guide. `--mpi=pmi2` for MPICH | In the session of T02: "More processors requested than permitted" (t143/1082). With 8 tasks plain `srun` gives 8 of 8 with Open MPI (t143/1081). MPICH 5 stops with an error, and is right with `--mpi=pmi2` (t143/1080). Without `--overlap` it waits, as the guide says |
+| T03 `srun --overlap -n 8` inside it | `works with changes` | `--ntasks-per-node=8` for the session, a fault of the guide. `--mpi=pmi2` for MPICH, and for version 5 `--mpi=none` for the session, too | In the session of T02: "More processors requested than permitted" (t143/1082). With 8 tasks plain `srun` gives 8 of 8 with Open MPI (t143/1081). MPICH 5 stops with an error in the session as printed, also with `--mpi=pmi2` (t149/1016). In one from `srun --mpi=none --pty` it is right with `--mpi=pmi2` (t149/1019). Without `--overlap` it waits, as the guide says |
 | T04 Two nodes, interactive | `works` | Nothing for the first | I gave `--mem=4G`. `-n 2 -c 60`: a prompt, 60 CPUs in each of two pods (1268). The other two end at once with a reason. `-n 128`: "Refused: it takes 128 CPUs, your Slurm itself takes 0.5, and your quota is 128" (1269). `-n 129`: "Refused: it asks for 130 CPUs for one job, and the limit is 128" (1270) |
 | T05 Python hello | `works` | Nothing | "Hello, World!", and "python/3.8: this image has python3 3.11.9" (1256) |
 | T06 TensorFlow with Singularity | `wrong result` | `--container=` instead of `singularity exec`, and an image that fits the driver | As printed: "singularity: command not found", and `module` names the way: "let the whole job run in it: sbatch --container=IMAGE" (1257). On the GPU: 2.9.1-gpu on `small` (1264), NVIDIA's image on `medium` (1260), 2.17.0-gpu on one of the two machines of `small` (1262). The part that is wrong: on the other machine 2.17.0-gpu computed on the CPU, 2 of 2, and ended as `COMPLETED` (1258, 1263). In its output: "forward compatibility was attempted on non supported HW". That machine has driver 535, the other 580 |
