@@ -130,7 +130,7 @@ other pods of PARASOL do not carry a Slurm. Each pod pays for it with a copy at 
 |---|---|---|
 | Lines of code that run, without the table of options | 3,015 | 1,936 |
 | Builds of Slurm | 2 | 1 |
-| Patches | 5 | 7 |
+| Patches | 5 | 6 |
 | Paths | relative ones, inside the workspace | any that the job can see |
 
 What it costs:
@@ -496,7 +496,7 @@ than the head would never register, and the job would be held with a message tha
 **The build.** One build runs in every course image with glibc 2.31 or newer (14
 of 14 tried), and in Docker jobs also ran with 2.27 (Ubuntu 18.04)
 and 2.28 (Rocky 8). It is made on Ubuntu 20.04, and takes nothing but glibc from the image.
-`slurmctld` writes each change at once and has seven small patches; without two of them a
+`slurmctld` writes each change at once and has six small patches; without two of them a
 crash loses what was submitted or cancelled in the last seconds.
 
 **Service and head.** `slurm.conf` names the head by the Service, and job pods
@@ -1055,7 +1055,7 @@ there and not under `private/`.
   comparing test is the guard. It compares the GPU models, the default time limit, the time zone
   and the request divisor, not the limits on jobs and users, and it runs only beside a copy
   of `launch-sh`. So it is run by hand before each release.
-- **Private patches to Slurm.** Seven, about thirty-five lines, carried to each
+- **Private patches to Slurm.** Six, about thirty lines, carried to each
   version. The tests that show why they are needed are run at each upgrade.
 - **Running Slurm in a way that SchedMD does not support:** not as root, without
   cgroups.

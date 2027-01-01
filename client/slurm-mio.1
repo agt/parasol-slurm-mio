@@ -521,32 +521,43 @@ shows
 if it is Open MPI.
 .PP
 .B mpirun
-works with both, and is the way for Intel MPI: in a script, in the shell of
-.B salloc
-and in one from
-.BR "srun \-\-pty bash" .
+is the way for Intel MPI, and works with the others, too.
+Version 5 of MPICH and MVAPICH needs a variable before it:
+.PP
+.in +4n
+.EX
+SLURM_MPI_TYPE=none mpirun ./program
+.EE
+.in
+.PP
+Without it, they stop with an error that has the word
+.IR PMIX_NAMESPACE .
+Do not export the variable, or a plain
+.B srun
+starts programs with Open MPI as tasks that are all rank 0 of 1.
+.PP
 With Open MPI write
 .BR "mpirun \-\-bind\-to none" .
 Else it ties the tasks to the first cores of the machine, where those of other pods may be, too, and all of them get very slow.
 .B srun
 does not do that.
 .PP
-A script that you start with
 .B srun
-and that calls the
+treats all that it starts as a program with MPI.
+So start a shell in which you use version 5 of MPICH or MVAPICH with
+.BR "srun \-\-mpi=none \-\-pty bash" ,
+and a script that calls their
 .B mpirun
-of MPICH needs
+or that submits jobs with MPI with
 .BR "srun \-\-mpi=none ./script" .
-Else MPICH 5 stops there, too.
+The shell of
+.B salloc
+needs nothing.
 .PP
 With
-.BR \-\-pty ,
+.BR \-\-async ,
 .B srun
-starts a shell and no program with MPI, unless you give it
-.BR \-\-mpi .
-With
-.B \-\-async
-it needs
+needs
 .BR \-\-mpi=none .
 A step of a program without MPI starts in half the time with
 .BR \-\-mpi=none ,

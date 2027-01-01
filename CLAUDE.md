@@ -18,7 +18,7 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 ## Commands
 
 ```sh
-test/run.sh                                                             # all unit tests (408), a minute
+test/run.sh                                                             # all unit tests (407), a minute
 test/run.sh test_rules test_prolog test_modules test_survey test_steps test_broker test_settings test_head test_kube test_records  # all but those of the client and of install.sh, some seconds
 test/run.sh test_install                                                # test/live/install.sh
 test/run.sh test_package                                                # the packages of the client, and its manual page
@@ -203,8 +203,8 @@ found is fixed together with the test that shows it.
 - `SchedulerType=sched/builtin`, not backfill: backfill does not save a start at once, so after a crash the job runs
   twice. `SAVE_MAX_WAIT=0` and two of the patches in `recipe/patches/` make slurmctld save at once, so that a crash
   loses nothing; `0004` changes the reason shown for a job that waits for pods, `0006` lets `job_submit.lua` see `--signal`,
-  and `0007` and `0008` are for `MpiDefault=pmix`: without them a typed `srun --container` fails, and so do MPICH's `mpirun` and
-  MPICH in a shell from `srun --pty`.
+  and `0007` is for `MpiDefault=pmix`: without it a typed `srun --container` fails. What else the default breaks (version 5 of MPICH, see MPI on the
+  manual page) ends with an error that the page explains. So there is no patch for it.
 - **The pods get Slurm from the image of their own head.** An init container `slurm` in that image copies `/opt/slurm-mio/slurm` into a volume, for
   the shell (`head.json`) and for each job pod (`pods.bring_slurm`); the two must stay the same. The webhook adds an init container of its own, for
   `/opt/k8s-support`. The command must work as the user, on a volume of root's, and twice: try it in Docker after a change. In a job pod ours has the resources of the job's container without the GPUs, or the pod would not be Guaranteed. If `SLURM` in
