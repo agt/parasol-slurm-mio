@@ -17,6 +17,9 @@ to probe notes in `~/slurm-probes/` on the cluster. Neither is in this repositor
 
 `docs/site-inventory.md` lists what here is PARASOL's own, where it is, and what it would be on another cluster (1 January 2027).
 
+`docs/site-template.md` is a design, not built: these things move into one file that a site installs in a ConfigMap. `docs/site-nrp.md` holds it
+and today's code against the documentation of NRP, a likely second cluster.
+
 ## Commands
 
 ```sh
